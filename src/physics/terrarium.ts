@@ -7,8 +7,11 @@ import {
   TERRARIUM_TILE_SIZE,
   TERRARIUM_URL_TEMPLATE,
 } from './constants';
+import { haversineDistanceMeters } from './radarMath';
 
-export type DemZoom = 8 | 9 | 10;
+export type DemZoom = 8 | 9 | 10 | 11;
+
+export const MAX_ROUTE_Z11_TILES = 36;
 
 export interface TileCoord {
   readonly z: number;
@@ -86,7 +89,7 @@ export function decodeTerrariumRgbaTile(
 /**
  * Chooses adaptive DEM zoom (z8–z10) based on the largest effective radar range.
  */
-export function selectDemZoom(maxEffectiveRangeKm: number): DemZoom {
+export function selectDemZoom(maxEffectiveRangeKm: number): 8 | 9 | 10 {
   if (maxEffectiveRangeKm <= 60) {
     return 10;
   }
@@ -284,4 +287,111 @@ export function sampleDemBilinear(source: DemTileSource, point: GeoPoint): numbe
  */
 export function createDemElevationSampler(source: DemTileSource): ElevationSampler {
   return (point: GeoPoint): number => sampleDemBilinear(source, point);
+}
+
+/**
+ * Checks whether all 4 bilinear corner texels around `point` exist in `source`.
+ */
+export function hasTileCoverage(source: DemTileSource, point: GeoPoint): boolean {
+  const tileSize = source.tileSize ?? TERRARIUM_TILE_SIZE;
+  const tileCount = 2 ** source.zoom;
+  const maxWorldY = tileCount * tileSize - 1;
+  const worldWidth = tileCount * tileSize;
+  const coord = geoToTileFractional(point, source.zoom, tileSize);
+
+  const x0 = Math.floor(coord.worldPixelX - 0.5);
+  const y0 = Math.floor(coord.worldPixelY - 0.5);
+
+  for (let dy = 0; dy <= 1; dy++) {
+    const cy = Math.min(maxWorldY, Math.max(0, y0 + dy));
+    const tileY = Math.floor(cy / tileSize);
+    for (let dx = 0; dx <= 1; dx++) {
+      const wx = (((x0 + dx) % worldWidth) + worldWidth) % worldWidth;
+      const tileX = Math.floor(wx / tileSize);
+      if (!source.getTile(source.zoom, tileX, tileY)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Hybrid dual-zoom DEM sampler: samples high-resolution `hiResSource` (e.g. z11 ~75 m)
+ * whenever all 4 bilinear corner texels are cached, and falls back seamlessly to
+ * `fallbackSource` (e.g. z8–z10) in the far field.
+ */
+export function createHybridDemElevationSampler(
+  hiResSource: DemTileSource,
+  fallbackSource: DemTileSource,
+): ElevationSampler {
+  return (point: GeoPoint): number => {
+    if (hasTileCoverage(hiResSource, point)) {
+      return sampleDemBilinear(hiResSource, point);
+    }
+    return sampleDemBilinear(fallbackSource, point);
+  };
+}
+
+/**
+ * Collects unique DEM tile coordinates strictly along a 1D multi-waypoint route strip
+ * (sampling every ~2 km + 1-tile neighbor margin at junctions) so high-res `z11` stays
+ * bounded and never fetches bloated 2D diagonal bounding boxes.
+ */
+export function collect1DRouteStripTiles(
+  waypoints: readonly GeoPoint[],
+  zoom: number,
+): readonly TileCoord[] {
+  if (waypoints.length === 0) {
+    return [];
+  }
+  const unique = new Map<string, TileCoord>();
+  const addPt = (pt: GeoPoint): void => {
+    const c = geoToTileFractional(pt, zoom);
+    const key = tileKey(zoom, c.tileX, c.tileY);
+    if (!unique.has(key)) {
+      unique.set(key, { z: zoom, x: c.tileX, y: c.tileY });
+    }
+  };
+
+  for (let i = 0; i < waypoints.length; i++) {
+    const a = waypoints[i];
+    if (!a) continue;
+    addPt(a);
+    const b = waypoints[i + 1];
+    if (!b) continue;
+    const legM = haversineDistanceMeters(a, b);
+    const steps = Math.max(1, Math.ceil(legM / 2000));
+    for (let s = 1; s < steps; s++) {
+      const frac = s / steps;
+      addPt({
+        lat: a.lat + (b.lat - a.lat) * frac,
+        lng: a.lng + (b.lng - a.lng) * frac,
+      });
+    }
+  }
+  return Array.from(unique.values());
+}
+
+/**
+ * Selects the high-resolution zoom level for the 1D route strip:
+ * prefers `z11` (~75 m) whenever the 1D strip fits within `maxZ11Tiles` (default 36),
+ * falling back gracefully to `z10` (or `baseZoom`) on very long routes.
+ */
+export function selectRouteStripZoom(
+  waypoints: readonly GeoPoint[],
+  baseZoom: DemZoom,
+  maxZ11Tiles: number = MAX_ROUTE_Z11_TILES,
+): { readonly zoom: DemZoom; readonly tiles: readonly TileCoord[] } {
+  const z11Tiles = collect1DRouteStripTiles(waypoints, 11);
+  if (z11Tiles.length > 0 && z11Tiles.length <= maxZ11Tiles) {
+    return { zoom: 11, tiles: z11Tiles };
+  }
+  if (baseZoom < 10) {
+    const z10Tiles = collect1DRouteStripTiles(waypoints, 10);
+    if (z10Tiles.length > 0 && z10Tiles.length <= maxZ11Tiles) {
+      return { zoom: 10, tiles: z10Tiles };
+    }
+  }
+  return { zoom: baseZoom, tiles: [] };
 }

@@ -318,7 +318,11 @@ export class AttackPanel {
     }
 
     const s = interp.sample;
-    if (s.state === 'locked') {
+    if (s.inDopplerNotch) {
+      this.cursorStatusEl.textContent = 'DOPPLER NOTCH';
+      this.cursorStatusEl.className =
+        'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-violet-500/20 text-violet-200 border border-violet-400/45';
+    } else if (s.state === 'locked') {
       this.cursorStatusEl.textContent = 'SAM LOCKED';
       this.cursorStatusEl.className =
         'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-red-500/20 text-red-300 border border-red-500/45';

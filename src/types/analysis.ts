@@ -30,6 +30,7 @@ export interface PathSample {
   readonly remoteLockingRadarIds: readonly string[];
   readonly cueingSensorLabels: readonly string[];
   readonly nearestDetectingRangeKm: number | null;
+  readonly inDopplerNotch?: boolean;
 }
 
 export type TrackState = 'none' | 'tentative' | 'firm' | 'coasting' | 'dropped';
@@ -119,5 +120,6 @@ export interface PathAnalysisResult {
   readonly interceptorFlights: readonly LaunchedInterceptor[];
   readonly threatDestroyedTimeSec: number | null;
   readonly firstFirmTrackTimeSec: number | null;
+  readonly routeDemZoom?: 8 | 9 | 10 | 11;
   readonly computeTimeMs: number;
 }

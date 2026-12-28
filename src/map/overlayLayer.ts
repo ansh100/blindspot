@@ -1,6 +1,11 @@
 import type { GeoJSONSource, ImageSource, Map as MapLibreMap, MapSourceDataEvent } from 'maplibre-gl';
-import { destinationPoint, effectiveRangeKmForRcs, generateBrochureEnvelope } from '../physics';
-import type { OverlayCorners, RadarSite } from '../types';
+import {
+  type BrochureRangeOptions,
+  destinationPoint,
+  effectiveStaticRadarRangeKm,
+  generateBrochureEnvelope,
+} from '../physics';
+import type { AtmospherePreset, OverlayCorners, RadarSite, TargetProfile, ThreatProfile } from '../types';
 
 const VIEWSHED_SOURCE_ID = 'blindspot-viewshed-source';
 const VIEWSHED_LAYER_ID = 'blindspot-viewshed-layer';
@@ -19,13 +24,17 @@ interface PendingViewshed {
 
 interface PendingBrochure {
   readonly radars: readonly RadarSite[];
-  readonly targetRcsM2: number;
+  readonly target: TargetProfile;
+  readonly atmosphere: AtmospherePreset;
+  readonly threat?: ThreatProfile;
 }
 
 interface PendingSectorPreview {
   readonly radars: readonly RadarSite[];
-  readonly targetRcsM2: number;
+  readonly target: TargetProfile;
   readonly selectedRadarId: string | null;
+  readonly atmosphere: AtmospherePreset;
+  readonly threat?: ThreatProfile;
 }
 
 interface LineFeature {
@@ -67,14 +76,17 @@ interface SectorFeatureCollection {
 
 function buildBrochureGeoJson(
   radars: readonly RadarSite[],
-  targetRcsM2: number,
+  target: TargetProfile,
+  atmosphere: AtmospherePreset,
+  threat?: ThreatProfile,
 ): LineFeatureCollection {
+  const opts: BrochureRangeOptions = { target, atmosphere, threat };
   const features: LineFeature[] = [];
   for (const radar of radars) {
     if (!radar.enabled) {
       continue;
     }
-    const envelope = generateBrochureEnvelope(radar, targetRcsM2, 128);
+    const envelope = generateBrochureEnvelope(radar, target.rcsM2, 128, opts);
     if (envelope.ring.length < 2) {
       continue;
     }
@@ -95,15 +107,18 @@ function buildBrochureGeoJson(
 
 function buildSectorPreviewGeoJson(
   radars: readonly RadarSite[],
-  targetRcsM2: number,
+  target: TargetProfile,
   selectedRadarId: string | null,
+  atmosphere: AtmospherePreset,
+  threat?: ThreatProfile,
 ): SectorFeatureCollection {
+  const opts: BrochureRangeOptions = { target, atmosphere, threat };
   const features: SectorFeature[] = [];
   for (const radar of radars) {
     if (!radar.enabled || !radar.sectorEnabled || radar.sectorWidthDeg >= 360) {
       continue;
     }
-    const envelope = generateBrochureEnvelope(radar, targetRcsM2, 96);
+    const envelope = generateBrochureEnvelope(radar, target.rcsM2, 96, opts);
     if (envelope.ring.length < 4) {
       continue;
     }
@@ -117,11 +132,7 @@ function buildSectorPreviewGeoJson(
       },
     });
 
-    const effKm = effectiveRangeKmForRcs(
-      radar.refRangeKm,
-      targetRcsM2,
-      radar.maxInstrumentalRangeKm,
-    );
+    const effKm = effectiveStaticRadarRangeKm(radar, target, atmosphere, threat);
     if (effKm > 0) {
       const tip = destinationPoint(radar.position, radar.sectorAzimuthDeg, effKm * 1000);
       features.push({
@@ -201,13 +212,19 @@ export class OverlayLayer {
     if (this.pendingSectorPreview) {
       const next = this.pendingSectorPreview;
       this.pendingSectorPreview = null;
-      this.applySectorPreview(next.radars, next.targetRcsM2, next.selectedRadarId);
+      this.applySectorPreview(
+        next.radars,
+        next.target,
+        next.selectedRadarId,
+        next.atmosphere,
+        next.threat,
+      );
     }
 
     if (this.pendingBrochure) {
       const next = this.pendingBrochure;
       this.pendingBrochure = null;
-      this.applyBrochureGeoJson(next.radars, next.targetRcsM2);
+      this.applyBrochureGeoJson(next.radars, next.target, next.atmosphere, next.threat);
     }
 
     if (this.pendingViewshed) {
@@ -444,50 +461,64 @@ export class OverlayLayer {
 
   updateSectorPreview(
     radars: readonly RadarSite[],
-    targetRcsM2: number,
+    target: TargetProfile,
     selectedRadarId: string | null,
+    atmosphere: AtmospherePreset = 'standard',
+    threat?: ThreatProfile,
   ): void {
     if (this.destroyed) {
       return;
     }
     if (!this.styleReady) {
-      this.pendingSectorPreview = { radars, targetRcsM2, selectedRadarId };
+      this.pendingSectorPreview = { radars, target, selectedRadarId, atmosphere, threat };
       return;
     }
-    this.applySectorPreview(radars, targetRcsM2, selectedRadarId);
+    this.applySectorPreview(radars, target, selectedRadarId, atmosphere, threat);
   }
 
   private applySectorPreview(
     radars: readonly RadarSite[],
-    targetRcsM2: number,
+    target: TargetProfile,
     selectedRadarId: string | null,
+    atmosphere: AtmospherePreset,
+    threat?: ThreatProfile,
   ): void {
     this.ensureSectorPreviewLayers();
     const source = this.map.getSource<GeoJSONSource>(SECTOR_PREVIEW_SOURCE_ID);
     if (!source) {
       return;
     }
-    source.setData(buildSectorPreviewGeoJson(radars, targetRcsM2, selectedRadarId));
+    source.setData(buildSectorPreviewGeoJson(radars, target, selectedRadarId, atmosphere, threat));
   }
 
-  updateBrochureRings(radars: readonly RadarSite[], targetRcsM2: number): void {
+  updateBrochureRings(
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    atmosphere: AtmospherePreset = 'standard',
+    threat?: ThreatProfile,
+  ): void {
     if (this.destroyed) {
       return;
     }
     if (!this.styleReady) {
-      this.pendingBrochure = { radars, targetRcsM2 };
+      this.pendingBrochure = { radars, target, atmosphere, threat };
       return;
     }
-    this.applyBrochureGeoJson(radars, targetRcsM2);
+    this.applyBrochureGeoJson(radars, target, atmosphere, threat);
   }
 
-  private applyBrochureGeoJson(radars: readonly RadarSite[], targetRcsM2: number): void {
+  private applyBrochureGeoJson(
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    atmosphere: AtmospherePreset,
+    threat?: ThreatProfile,
+  ): void {
     this.ensureBrochureLayer();
     const source = this.map.getSource<GeoJSONSource>(BROCHURE_SOURCE_ID);
     if (!source) {
       return;
     }
-    source.setData(buildBrochureGeoJson(radars, targetRcsM2));
+    source.setData(buildBrochureGeoJson(radars, target, atmosphere, threat));
   }
 
   setBrochureVisible(visible: boolean): void {

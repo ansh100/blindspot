@@ -15,6 +15,8 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     unitCostUsdK: 1200,
     isExpendable: true,
     maxManeuverG: 1.5,
+    aspectRcs: { nose: 1.0, beam: 6.0, tail: 3.0 },
+    vhfResonanceMultiplier: 2.5,
     description: 'Low-altitude terrain-hugging subsonic penetration missile.',
   },
   supersonic_cruise: {
@@ -29,6 +31,8 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     unitCostUsdK: 2800,
     isExpendable: true,
     maxManeuverG: 2.5,
+    aspectRcs: { nose: 1.0, beam: 6.0, tail: 3.0 },
+    vhfResonanceMultiplier: 2.5,
     description: 'Mach 2.8 ramjet sea/terrain-skimming strike missile.',
   },
   stealth_jet: {
@@ -43,6 +47,8 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     unitCostUsdK: 85000,
     isExpendable: false,
     maxManeuverG: 7.5,
+    aspectRcs: { nose: 1.0, beam: 20.0, tail: 8.0 },
+    vhfResonanceMultiplier: 25,
     description: 'Very-low-observable high-altitude tactical strike aircraft.',
   },
   fighter_4_5: {
@@ -57,6 +63,8 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     unitCostUsdK: 65000,
     isExpendable: false,
     maxManeuverG: 9.0,
+    aspectRcs: { nose: 1.0, beam: 3.5, tail: 2.0 },
+    vhfResonanceMultiplier: 1.2,
     description: 'Fast conventional multirole strike package.',
   },
   owa_drone: {
@@ -71,6 +79,8 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     unitCostUsdK: 45,
     isExpendable: true,
     maxManeuverG: 1.5,
+    aspectRcs: { nose: 1.0, beam: 2.5, tail: 1.5 },
+    vhfResonanceMultiplier: 1.5,
     description: 'Slow, low-RCS one-way attack loitering munition.',
   },
 };

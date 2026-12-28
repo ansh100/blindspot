@@ -1,6 +1,24 @@
 import type { ViewshedStats } from '../types/analysis';
-import type { GeoPoint, RadarSite, TargetProfile } from '../types/domain';
-import { destinationPoint, effectiveRangeKmForRcs, normalizeDegrees } from './radarMath';
+import type {
+  AtmospherePreset,
+  GeoPoint,
+  RadarSite,
+  TargetProfile,
+  ThreatProfile,
+} from '../types/domain';
+import {
+  destinationPoint,
+  effectiveRangeKmForRcs,
+  effectiveStaticRadarRangeKm,
+  getAtmosphereParams,
+  normalizeDegrees,
+} from './radarMath';
+
+export interface BrochureRangeOptions {
+  readonly target?: TargetProfile;
+  readonly atmosphere?: AtmospherePreset;
+  readonly threat?: ThreatProfile;
+}
 
 export interface BrochureEnvelope {
   readonly radarId: string;
@@ -16,6 +34,30 @@ export interface UndergroundMslHint {
   readonly reason: 'zero_coverage' | 'below_terrain' | null;
 }
 
+function resolveBrochureRangeKm(
+  radar: RadarSite,
+  targetRcsM2: number,
+  options?: BrochureRangeOptions,
+): number {
+  if (options?.target) {
+    return effectiveStaticRadarRangeKm(
+      radar,
+      options.target,
+      options.atmosphere ?? 'standard',
+      options.threat,
+    );
+  }
+  const baseKm = effectiveRangeKmForRcs(
+    radar.refRangeKm,
+    targetRcsM2,
+    radar.maxInstrumentalRangeKm,
+  );
+  const rainFactor = getAtmosphereParams(options?.atmosphere ?? 'standard').bandRangeFactor[
+    radar.radarBand
+  ];
+  return baseKm * rainFactor;
+}
+
 /**
  * Generates a closed GeoPoint ring representing the flat-Earth theoretical
  * "Brochure Circle" (or directional sector wedge) for a radar site at a given target RCS.
@@ -24,12 +66,9 @@ export function generateBrochureEnvelope(
   radar: RadarSite,
   targetRcsM2: number,
   segments = 128,
+  options?: BrochureRangeOptions,
 ): BrochureEnvelope {
-  const effectiveRangeKm = effectiveRangeKmForRcs(
-    radar.refRangeKm,
-    targetRcsM2,
-    radar.maxInstrumentalRangeKm,
-  );
+  const effectiveRangeKm = resolveBrochureRangeKm(radar, targetRcsM2, options);
   const rangeMeters = effectiveRangeKm * 1000;
   const isSector = radar.sectorEnabled && radar.sectorWidthDeg < 360;
 
@@ -75,12 +114,12 @@ export function generateBrochureEnvelope(
  * Computes the single-radar theoretical flat-Earth brochure area in km²
  * accounting for RCS range scaling and optional directional sector clipping.
  */
-export function theoreticalRadarBrochureAreaKm2(radar: RadarSite, targetRcsM2: number): number {
-  const rangeKm = effectiveRangeKmForRcs(
-    radar.refRangeKm,
-    targetRcsM2,
-    radar.maxInstrumentalRangeKm,
-  );
+export function theoreticalRadarBrochureAreaKm2(
+  radar: RadarSite,
+  targetRcsM2: number,
+  options?: BrochureRangeOptions,
+): number {
+  const rangeKm = resolveBrochureRangeKm(radar, targetRcsM2, options);
   if (rangeKm <= 0) {
     return 0;
   }

@@ -200,7 +200,8 @@ export class ProfileChart {
           : verdict.level === 'marginal'
             ? 'font-mono-tabular text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 truncate'
             : 'font-mono-tabular text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-200 truncate';
-      this.titleMetaEl.textContent = `${analysis?.totalDistanceKm.toFixed(0) ?? 0} km · drag chart to scrub`;
+      const demTag = analysis?.routeDemZoom ? `DEM z${analysis.routeDemZoom} · ` : '';
+      this.titleMetaEl.textContent = `${demTag}${analysis?.totalDistanceKm.toFixed(0) ?? 0} km · drag chart to scrub`;
     } else {
       this.togglePillEl.innerHTML =
         '<span class="w-2 h-2 rounded-full bg-slate-500"></span><span>2D Profile</span>';

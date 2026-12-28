@@ -29,6 +29,8 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     activeSeekerRangeKm: 0,
     dualPulse: false,
     commonModeFailureRate: 0.06,
+    radarBand: 's',
+    maxElevationDeg: 75,
   },
   kusha_m1: {
     id: 'kusha_m1',
@@ -55,6 +57,8 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     activeSeekerRangeKm: 15,
     dualPulse: true,
     commonModeFailureRate: 0.05,
+    radarBand: 's',
+    maxElevationDeg: 78,
   },
   kusha_m2: {
     id: 'kusha_m2',
@@ -81,6 +85,8 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     activeSeekerRangeKm: 16,
     dualPulse: true,
     commonModeFailureRate: 0.05,
+    radarBand: 's',
+    maxElevationDeg: 78,
   },
   kusha_m3: {
     id: 'kusha_m3',
@@ -107,6 +113,8 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     activeSeekerRangeKm: 18,
     dualPulse: true,
     commonModeFailureRate: 0.05,
+    radarBand: 's',
+    maxElevationDeg: 78,
   },
   patriot_pac3: {
     id: 'patriot_pac3',
@@ -133,6 +141,8 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     activeSeekerRangeKm: 15,
     dualPulse: false,
     commonModeFailureRate: 0.05,
+    radarBand: 'c',
+    maxElevationDeg: 75,
   },
   barak_8: {
     id: 'barak_8',
@@ -159,6 +169,8 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     activeSeekerRangeKm: 14,
     dualPulse: true,
     commonModeFailureRate: 0.05,
+    radarBand: 's',
+    maxElevationDeg: 80,
   },
   akash_ng: {
     id: 'akash_ng',
@@ -185,6 +197,8 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     activeSeekerRangeKm: 13,
     dualPulse: true,
     commonModeFailureRate: 0.06,
+    radarBand: 'x',
+    maxElevationDeg: 78,
   },
   qrsam: {
     id: 'qrsam',
@@ -211,6 +225,8 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     activeSeekerRangeKm: 12,
     dualPulse: false,
     commonModeFailureRate: 0.06,
+    radarBand: 's',
+    maxElevationDeg: 80,
   },
   hq9b: {
     id: 'hq9b',
@@ -237,6 +253,8 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     activeSeekerRangeKm: 0,
     dualPulse: false,
     commonModeFailureRate: 0.06,
+    radarBand: 'c',
+    maxElevationDeg: 75,
   },
   pantsir_shorad: {
     id: 'pantsir_shorad',
@@ -263,6 +281,36 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     activeSeekerRangeKm: 0,
     dualPulse: false,
     commonModeFailureRate: 0.08,
+    radarBand: 'x',
+    maxElevationDeg: 82,
+  },
+  ewr_vhf: {
+    id: 'ewr_vhf',
+    name: 'VHF Early Warning (Nebo-M / P-18)',
+    shortName: 'VHF EWR',
+    category: 'ewr',
+    refRangeKm: 360,
+    engagementRangeKm: 0,
+    maxInstrumentalRangeKm: 450,
+    minRangeKm: 2,
+    maxCeilingMeters: 35000,
+    defaultMountHeightMeters: 18,
+    mountReference: 'agl',
+    supports40V6MMast: false,
+    defaultSectorWidthDeg: 360,
+    supportsSectorRotation: false,
+    missileSpeedMps: 0,
+    reactionTimeSec: 12,
+    basePk: 0,
+    magazineSize: 0,
+    maxChannels: 0,
+    interceptorCostUsdK: 0,
+    guidanceType: 'command',
+    activeSeekerRangeKm: 0,
+    dualPulse: false,
+    commonModeFailureRate: 0.08,
+    radarBand: 'vhf',
+    maxElevationDeg: 75,
   },
   awacs: {
     id: 'awacs',
@@ -289,6 +337,8 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     activeSeekerRangeKm: 0,
     dualPulse: false,
     commonModeFailureRate: 0.08,
+    radarBand: 's',
+    maxElevationDeg: 90,
   },
   custom: {
     id: 'custom',
@@ -315,6 +365,8 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     activeSeekerRangeKm: 14,
     dualPulse: false,
     commonModeFailureRate: 0.06,
+    radarBand: 'c',
+    maxElevationDeg: 80,
   },
 };
 
@@ -329,6 +381,7 @@ export const RADAR_PRESET_LIST: readonly RadarPreset[] = [
   RADAR_PRESETS.qrsam,
   RADAR_PRESETS.hq9b,
   RADAR_PRESETS.pantsir_shorad,
+  RADAR_PRESETS.ewr_vhf,
   RADAR_PRESETS.awacs,
   RADAR_PRESETS.custom,
 ];
@@ -372,5 +425,7 @@ export function createRadarFromPreset(
     activeSeekerRangeKm: overrides.activeSeekerRangeKm ?? preset.activeSeekerRangeKm,
     dualPulse: overrides.dualPulse ?? preset.dualPulse,
     commonModeFailureRate: overrides.commonModeFailureRate ?? preset.commonModeFailureRate,
+    radarBand: overrides.radarBand ?? preset.radarBand,
+    maxElevationDeg: overrides.maxElevationDeg ?? preset.maxElevationDeg,
   };
 }

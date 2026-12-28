@@ -1,13 +1,244 @@
 import { S400_40V6M_MOUNT_M } from '../data/radarPresets';
-import type { GeoPoint, RadarSite, TargetProfile } from '../types/domain';
+import type {
+  AtmospherePreset,
+  GeoPoint,
+  RadarBand,
+  RadarSite,
+  TargetProfile,
+  ThreatProfile,
+} from '../types/domain';
 import {
   DEG_TO_RAD,
+  DOPPLER_NOTCH_MAX_AGL_M,
+  DOPPLER_NOTCH_MDV_MPS,
+  DOPPLER_NOTCH_MIN_FACTOR,
+  DOPPLER_NOTCH_MIN_TERRAIN_M,
   EARTH_RADIUS_M,
   EFFECTIVE_EARTH_RADIUS_M,
+  MARITIME_DUCTING_EARTH_RADIUS_M,
   MAX_MERCATOR_LAT,
   RAD_TO_DEG,
   REFERENCE_RCS_M2,
 } from './constants';
+
+export interface AtmosphereParams {
+  readonly preset: AtmospherePreset;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly kFactor: number;
+  readonly effectiveEarthRadiusM: number;
+  readonly bandRangeFactor: Readonly<Record<RadarBand, number>>;
+  readonly bandPkFactor: Readonly<Record<RadarBand, number>>;
+}
+
+const ATMOSPHERE_TABLE: Readonly<Record<AtmospherePreset, AtmosphereParams>> = {
+  standard: {
+    preset: 'standard',
+    label: 'Standard 4/3-Earth',
+    shortLabel: 'STD 4/3',
+    kFactor: 4 / 3,
+    effectiveEarthRadiusM: EFFECTIVE_EARTH_RADIUS_M,
+    bandRangeFactor: { vhf: 1.0, s: 1.0, c: 1.0, x: 1.0 },
+    bandPkFactor: { vhf: 1.0, s: 1.0, c: 1.0, x: 1.0 },
+  },
+  maritime_ducting: {
+    preset: 'maritime_ducting',
+    label: 'Maritime Ducting (k=2.0)',
+    shortLabel: 'DUCTING k=2.0',
+    kFactor: 2.0,
+    effectiveEarthRadiusM: MARITIME_DUCTING_EARTH_RADIUS_M,
+    bandRangeFactor: { vhf: 1.0, s: 1.0, c: 1.0, x: 1.0 },
+    bandPkFactor: { vhf: 1.0, s: 1.0, c: 1.0, x: 1.0 },
+  },
+  monsoon_rain: {
+    preset: 'monsoon_rain',
+    label: 'Heavy Monsoon Rain',
+    shortLabel: 'MONSOON RAIN',
+    kFactor: 4 / 3,
+    effectiveEarthRadiusM: EFFECTIVE_EARTH_RADIUS_M,
+    bandRangeFactor: { vhf: 1.0, s: 0.97, c: 0.9, x: 0.78 },
+    bandPkFactor: { vhf: 1.0, s: 1.0, c: 0.93, x: 0.93 },
+  },
+};
+
+/**
+ * Returns pure RF atmospheric propagation parameters for the active weather preset.
+ */
+export function getAtmosphereParams(atmosphere: AtmospherePreset = 'standard'): AtmosphereParams {
+  return ATMOSPHERE_TABLE[atmosphere];
+}
+
+/**
+ * Resolves the VHF resonance multiplier for static viewsheds & brochure envelopes
+ * from the active TargetProfile (and optional ThreatProfile), keeping Myth vs. Reality
+ * and VHF EWR coverage overlays 1:1 aligned.
+ */
+export function resolveVhfResonanceForTarget(
+  target: TargetProfile,
+  threat?: ThreatProfile,
+): number {
+  if (
+    threat &&
+    Math.abs(target.rcsM2 - threat.defaultRcsM2) <= Math.max(1e-4, threat.defaultRcsM2 * 0.15)
+  ) {
+    return Math.max(1, threat.vhfResonanceMultiplier);
+  }
+  if (target.rcsPresetId === 'stealth_jet' || target.rcsM2 <= 0.01) {
+    return 25;
+  }
+  if (target.rcsPresetId === 'owa_drone' || target.rcsM2 <= 0.05) {
+    return 1.5;
+  }
+  if (target.rcsPresetId === 'cruise_missile' || target.rcsM2 <= 0.25) {
+    return 2.5;
+  }
+  return 1.2;
+}
+
+/**
+ * Computes static effective radar detection range (km) for 2D viewsheds & brochure rings,
+ * applying fourth-root RCS scaling, VHF stealth resonance (for VHF-band radars), and
+ * atmospheric rain attenuation by radar frequency band.
+ */
+export function effectiveStaticRadarRangeKm(
+  radar: RadarSite,
+  target: TargetProfile,
+  atmosphere: AtmospherePreset = 'standard',
+  threat?: ThreatProfile,
+): number {
+  const vhfMult =
+    radar.radarBand === 'vhf' ? resolveVhfResonanceForTarget(target, threat) : 1.0;
+  const baseScaled = effectiveRangeKmForRcs(
+    radar.refRangeKm,
+    target.rcsM2 * vhfMult,
+    radar.maxInstrumentalRangeKm,
+  );
+  const rainFactor = getAtmosphereParams(atmosphere).bandRangeFactor[radar.radarBand];
+  return baseScaled * rainFactor;
+}
+
+/**
+ * Computes exact aspect angle in degrees [0, 180] from target nose toward the radar
+ * (0° = nose-on, 90° = beam/flank, 180° = tail-on) using geodesic initial bearing
+ * from targetPoint to radarPoint.
+ */
+export function computeTargetAspectDeg(
+  targetPoint: GeoPoint,
+  targetHeadingDeg: number,
+  radarPoint: GeoPoint,
+): number {
+  const bearingTargetToRadar = initialBearingDeg(targetPoint, radarPoint);
+  return Math.abs(shortestAngularDifferenceDeg(bearingTargetToRadar, targetHeadingDeg));
+}
+
+/**
+ * Smooth 3-zone aspect-dependent RCS (m²) using C¹-continuous cos²/sin² interpolation
+ * across nose (0°), beam (90°), and tail (180°), plus VHF stealth resonance when `radarBand === 'vhf'`.
+ */
+export function computeEffectiveRcsM2(
+  baseRcsM2: number,
+  threat: ThreatProfile,
+  radarBand: RadarBand,
+  aspectDeg: number,
+): number {
+  if (!Number.isFinite(baseRcsM2) || baseRcsM2 <= 0) {
+    return 0;
+  }
+  const clampedDeg = Math.min(180, Math.max(0, Number.isFinite(aspectDeg) ? aspectDeg : 0));
+  const rad = clampedDeg * DEG_TO_RAD;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const cosSq = cos * cos;
+  const sinSq = sin * sin;
+
+  const { nose, beam, tail } = threat.aspectRcs;
+  const aspectMult = clampedDeg <= 90 ? nose * cosSq + beam * sinSq : tail * cosSq + beam * sinSq;
+  const vhfMult = radarBand === 'vhf' ? Math.max(1, threat.vhfResonanceMultiplier) : 1.0;
+  return baseRcsM2 * Math.max(0.1, aspectMult) * vhfMult;
+}
+
+/**
+ * Computes peak possible effective detection range (km) across all target aspects (nose/beam/tail)
+ * and VHF resonance for safe DEM tile prefetching along curved routes.
+ */
+export function computePeakEffectiveRangeKm(
+  radar: RadarSite,
+  baseRcsM2: number,
+  threat: ThreatProfile,
+  atmosphere: AtmospherePreset = 'standard',
+): number {
+  const peakAspectMult = Math.max(
+    threat.aspectRcs.nose,
+    threat.aspectRcs.beam,
+    threat.aspectRcs.tail,
+  );
+  const vhfMult = radar.radarBand === 'vhf' ? Math.max(1, threat.vhfResonanceMultiplier) : 1.0;
+  const scaled = effectiveRangeKmForRcs(
+    radar.refRangeKm,
+    baseRcsM2 * peakAspectMult * vhfMult,
+    radar.maxInstrumentalRangeKm,
+  );
+  return scaled * getAtmosphereParams(atmosphere).bandRangeFactor[radar.radarBand];
+}
+
+/**
+ * Tests whether a target falls inside a radar's maximum elevation angle (outside its
+ * overhead cone of silence). AWACS (`maxElevationDeg >= 89.9`) has no overhead blind hole.
+ */
+export function isWithinElevationCone(
+  targetAltMsl: number,
+  radarAltMslValue: number,
+  distanceMeters: number,
+  maxElevationDeg: number,
+  effectiveRadiusMeters: number = EFFECTIVE_EARTH_RADIUS_M,
+): boolean {
+  if (!Number.isFinite(maxElevationDeg) || maxElevationDeg >= 89.9) {
+    return true;
+  }
+  if (distanceMeters < 1) {
+    return targetAltMsl <= radarAltMslValue;
+  }
+  const angleRad = elevationAngleRad(
+    targetAltMsl,
+    radarAltMslValue,
+    distanceMeters,
+    effectiveRadiusMeters,
+  );
+  return angleRad <= maxElevationDeg * DEG_TO_RAD + 1e-9;
+}
+
+/**
+ * Pulse-Doppler ground clutter notch degradation factor in [0.30, 1.0].
+ * Applies only to non-VHF radars tracking low-altitude (< 1500 m AGL) targets over land
+ * (> 5 m MSL) whose radial closing velocity falls below MDV (`25 m/s`, ~90 km/h).
+ */
+export function computeDopplerNotchFactor(
+  radarBand: RadarBand,
+  targetAglMeters: number,
+  terrainElevationM: number,
+  threatSpeedMps: number,
+  aspectDeg: number,
+): number {
+  if (radarBand === 'vhf') {
+    return 1.0;
+  }
+  if (
+    !Number.isFinite(targetAglMeters) ||
+    targetAglMeters >= DOPPLER_NOTCH_MAX_AGL_M ||
+    !Number.isFinite(terrainElevationM) ||
+    terrainElevationM <= DOPPLER_NOTCH_MIN_TERRAIN_M
+  ) {
+    return 1.0;
+  }
+  const rad = Math.min(180, Math.max(0, Number.isFinite(aspectDeg) ? aspectDeg : 0)) * DEG_TO_RAD;
+  const vRadial = Math.abs(threatSpeedMps) * Math.abs(Math.cos(rad));
+  if (vRadial >= DOPPLER_NOTCH_MDV_MPS) {
+    return 1.0;
+  }
+  const ratio = Math.max(0, vRadial / DOPPLER_NOTCH_MDV_MPS);
+  const smooth = 0.5 * (1 - Math.cos(Math.PI * ratio));
+  return DOPPLER_NOTCH_MIN_FACTOR + (1 - DOPPLER_NOTCH_MIN_FACTOR) * smooth;
+}
 
 /** Normalized Web Mercator coordinate in [0, 1] x [0, 1]. */
 export interface MercatorPoint {

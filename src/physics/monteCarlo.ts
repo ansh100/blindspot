@@ -1,6 +1,7 @@
 import { RADAR_PRESETS } from '../data/radarPresets';
 import { DECOY_UNIT_COST_USD_K } from '../data/threatPresets';
 import type {
+  AtmospherePreset,
   BatteryKillSummary,
   DefendedTarget,
   FailureReasonKey,
@@ -9,6 +10,7 @@ import type {
   MonteCarloResult,
   PathAnalysisResult,
   PathSample,
+  RadarBand,
   RadarSite,
   TargetProfile,
   ThreatProfile,
@@ -32,7 +34,10 @@ import {
   resolveKeepOutMode,
 } from './intercept';
 import {
-  effectiveRangeKmForRcs,
+  computeDopplerNotchFactor,
+  computePeakEffectiveRangeKm,
+  computeTargetAspectDeg,
+  getAtmosphereParams,
   haversineDistanceMeters,
   radarAltitudeMsl,
 } from './radarMath';
@@ -40,6 +45,7 @@ import type { ElevationSampler } from './terrarium';
 
 export interface MonteCarloRunOptions {
   readonly precomputedPath?: PathAnalysisResult;
+  readonly atmosphere?: AtmospherePreset;
   readonly shouldCancel?: () => boolean;
   readonly onProgress?: (completedTrials: number, totalTrials: number) => void;
 }
@@ -51,6 +57,7 @@ interface WindowSampleMetric {
   readonly aglMeters: number;
   readonly insideKeepOut: boolean;
   readonly isRemoteCued: boolean;
+  readonly notchFactor: number;
 }
 
 interface BatteryLockWindow {
@@ -142,6 +149,8 @@ export function computeDynamicPk(
   isRemoteCued = false,
   targetMaxManeuverG = 1.5,
   aspectCos = -1.0,
+  radarBand: RadarBand = 's',
+  atmosphere: AtmospherePreset = 'standard',
 ): number {
   if (basePk <= 0) {
     return 0;
@@ -159,9 +168,13 @@ export function computeDynamicPk(
     1000,
     aspectCos,
   );
+  const fRain = getAtmosphereParams(atmosphere).bandPkFactor[radarBand];
   const fDatalink = isRemoteCued ? IACCS_PK_MODIFIER : 1.0;
 
-  return Math.min(0.95, Math.max(0.05, basePk * fRange * fClutter * fSpeed * fNez * fDatalink));
+  return Math.min(
+    0.95,
+    Math.max(0.05, basePk * fRange * fClutter * fSpeed * fNez * fRain * fDatalink),
+  );
 }
 
 function findSampleAtOrAfterTime(
@@ -198,10 +211,16 @@ function findNearestSampleAtTime(
 function extractBatteryLockWindows(
   pathSamples: readonly PathSample[],
   batteries: readonly ActiveSamBattery[],
+  allRadars: readonly RadarSite[],
+  threatSpeedMps: number,
   defendedTarget: DefendedTarget | null,
   effectiveKeepOutKm: number,
 ): readonly BatteryLockWindow[] {
   const keepOutM = effectiveKeepOutKm > 0 && defendedTarget ? effectiveKeepOutKm * 1000 : 0;
+  const radarById = new Map<string, RadarSite>();
+  for (const r of allRadars) {
+    radarById.set(r.id, r);
+  }
   const windows: BatteryLockWindow[] = [];
 
   for (let bIdx = 0; bIdx < batteries.length; bIdx++) {
@@ -227,6 +246,45 @@ function extractBatteryLockWindows(
             : false;
         const isRemoteCued = sample.remoteLockingRadarIds.includes(battery.radar.id);
 
+        let notchFactor: number;
+        if (!isRemoteCued) {
+          const aspectDeg = computeTargetAspectDeg(
+            sample.position,
+            sample.headingDeg,
+            battery.radar.position,
+          );
+          notchFactor = computeDopplerNotchFactor(
+            battery.radar.radarBand,
+            aglMeters,
+            sample.terrainElevationM,
+            threatSpeedMps,
+            aspectDeg,
+          );
+        } else {
+          // Under IACCS remote cueing, use the best (highest) non-notched detecting sensor factor
+          let bestFactor = 0.3;
+          for (const rid of sample.detectingRadarIds) {
+            const sensor = radarById.get(rid);
+            if (!sensor) continue;
+            const aspectDeg = computeTargetAspectDeg(
+              sample.position,
+              sample.headingDeg,
+              sensor.position,
+            );
+            const f = computeDopplerNotchFactor(
+              sensor.radarBand,
+              aglMeters,
+              sample.terrainElevationM,
+              threatSpeedMps,
+              aspectDeg,
+            );
+            if (f > bestFactor) {
+              bestFactor = f;
+            }
+          }
+          notchFactor = bestFactor;
+        }
+
         currentMetrics.push({
           timeSec: sample.timeSec,
           slantRangeM,
@@ -234,6 +292,7 @@ function extractBatteryLockWindows(
           aglMeters,
           insideKeepOut,
           isRemoteCued,
+          notchFactor,
         });
       } else if (currentMetrics.length > 0) {
         const first = currentMetrics[0];
@@ -311,6 +370,8 @@ export function runMonteCarloSimulation(
   const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const shouldCancel = options?.shouldCancel;
   const networkedIaccs = config.networkedIaccs ?? false;
+  const atmosphere = options?.atmosphere ?? 'standard';
+  const threatSpeedMps = Math.max(1, (threat.speedKmh * 1000) / 3600);
 
   const trials = Math.max(1, Math.min(2000, Math.floor(config.trials)));
   const raidSize = Math.max(1, Math.min(24, Math.floor(config.raidSize)));
@@ -330,6 +391,7 @@ export function runMonteCarloSimulation(
       engagementMode: 'fast_screening',
       defendedTarget,
       effectiveKeepOutKm,
+      atmosphere,
       shouldCancel,
     });
   if (!pathAnalysis) {
@@ -344,6 +406,7 @@ export function runMonteCarloSimulation(
     const preset = RADAR_PRESETS[radar.presetId];
     if (
       preset.category === 'airborne' ||
+      preset.category === 'ewr' ||
       radar.missileSpeedMps <= 0 ||
       radar.basePk <= 0 ||
       radar.magazineSize <= 0 ||
@@ -354,7 +417,7 @@ export function runMonteCarloSimulation(
     const groundElevM = sampleElevation(radar.position);
     const antennaAltMsl = radarAltitudeMsl(radar, groundElevM);
     const effectiveRangeM =
-      effectiveRangeKmForRcs(radar.refRangeKm, target.rcsM2, radar.maxInstrumentalRangeKm) * 1000;
+      computePeakEffectiveRangeKm(radar, target.rcsM2, threat, atmosphere) * 1000;
     const engagementRangeKm =
       radar.engagementRangeKm > 0 ? radar.engagementRangeKm : radar.refRangeKm;
     const engagementRangeM = engagementRangeKm * 1000;
@@ -373,6 +436,8 @@ export function runMonteCarloSimulation(
   const lockWindows = extractBatteryLockWindows(
     pathAnalysis.samples,
     batteries,
+    radars,
+    threatSpeedMps,
     defendedTarget,
     effectiveKeepOutKm,
   );
@@ -403,6 +468,7 @@ export function runMonteCarloSimulation(
       threat,
       kin,
       sampleElevation,
+      atmosphere,
       dtSec: 1.0,
       recordTrack: false,
     });
@@ -505,9 +571,10 @@ export function runMonteCarloSimulation(
         const scanHits: boolean[] = [];
         for (let scanT = win.startTimeSec; scanT <= win.endTimeSec; scanT += SCAN_REVISIT_SEC) {
           const scanMetric = findNearestSampleAtTime(win.samples, scanT) ?? firstMetric;
-          const scanPd = scanMetric.isRemoteCued
+          const baseScanPd = scanMetric.isRemoteCued
             ? 0.96
             : computeScanPd(scanMetric.rangeRatio);
+          const scanPd = baseScanPd * scanMetric.notchFactor;
           scanHits.push(rng() < scanPd);
           if (scanHits.length > 3) {
             scanHits.shift();

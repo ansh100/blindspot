@@ -1,21 +1,25 @@
 import {
   analyzeAttackPath,
   compositeViewsheds,
+  computePeakEffectiveRangeKm,
   computeRadarPolarViewshed,
   computeVulnerabilityRose,
   createDemElevationSampler,
+  createHybridDemElevationSampler,
   destinationPoint,
-  effectiveRangeKmForRcs,
+  effectiveStaticRadarRangeKm,
   getTilesForBounds,
   haversineDistanceMeters,
   optimizeGapFillerSites,
   type RadarPolarViewshed,
   runMonteCarloSimulation,
   selectDemZoom,
+  selectRouteStripZoom,
   type TileCoord,
   tileKey,
 } from '../physics';
 import type {
+  AtmospherePreset,
   DefendedTarget,
   GeoPoint,
   KeepOutMode,
@@ -73,6 +77,8 @@ function buildPolarCacheKey(
   target: TargetProfile,
   demZoom: number,
   quality: ViewshedQuality,
+  atmosphere: AtmospherePreset,
+  threat?: ThreatProfile,
 ): string {
   return [
     radar.id,
@@ -86,9 +92,14 @@ function buildPolarCacheKey(
     radar.sectorEnabled ? 1 : 0,
     radar.sectorWidthDeg,
     radar.sectorAzimuthDeg,
+    radar.radarBand,
+    radar.maxElevationDeg,
     target.altitudeMeters,
     target.altitudeReference,
     target.rcsM2,
+    target.rcsPresetId,
+    atmosphere,
+    threat?.id ?? 'none',
     demZoom,
     quality,
   ].join('|');
@@ -96,17 +107,15 @@ function buildPolarCacheKey(
 
 function collectRequiredTiles(
   radars: readonly RadarSite[],
-  targetRcsM2: number,
+  target: TargetProfile,
   demZoom: number,
+  atmosphere: AtmospherePreset,
+  threat?: ThreatProfile,
 ): readonly TileCoord[] {
   const unique = new Map<string, TileCoord>();
 
   for (const radar of radars) {
-    const rangeKm = effectiveRangeKmForRcs(
-      radar.refRangeKm,
-      targetRcsM2,
-      radar.maxInstrumentalRangeKm,
-    );
+    const rangeKm = effectiveStaticRadarRangeKm(radar, target, atmosphere, threat);
     const rangeM = rangeKm * 1000;
     if (rangeM <= 0) {
       continue;
@@ -145,6 +154,8 @@ function collectPathRequiredTiles(
   waypoints: readonly GeoPoint[],
   radars: readonly RadarSite[],
   targetRcsM2: number,
+  threat: ThreatProfile,
+  atmosphere: AtmospherePreset,
   demZoom: number,
 ): readonly TileCoord[] {
   if (waypoints.length === 0) {
@@ -182,12 +193,12 @@ function collectPathRequiredTiles(
     }
   }
 
-  // Include enabled radars that could plausibly reach any sampled point along the route.
+  // Include enabled radars sized by peak possible aspect + VHF resonance effective range
+  // so flanking stealth jets and VHF EWRs never sample unloaded DEM tiles.
   for (const radar of radars) {
     if (!radar.enabled) continue;
     const searchRangeM =
-      effectiveRangeKmForRcs(radar.refRangeKm, targetRcsM2, radar.maxInstrumentalRangeKm) *
-      1000;
+      computePeakEffectiveRangeKm(radar, targetRcsM2, threat, atmosphere) * 1000;
     const engageRangeM = radar.engagementRangeKm * 1000;
     const rangeM = Math.max(searchRangeM, engageRangeM);
     if (rangeM <= 0) continue;
@@ -223,6 +234,8 @@ function collectRoseRequiredTiles(
   corridorLengthKm: number,
   radars: readonly RadarSite[],
   targetRcsM2: number,
+  threat: ThreatProfile,
+  atmosphere: AtmospherePreset,
   demZoom: number,
 ): readonly TileCoord[] {
   const radiusM = Math.max(40, corridorLengthKm) * 1000;
@@ -242,7 +255,7 @@ function collectRoseRequiredTiles(
   for (const radar of radars) {
     if (!radar.enabled) continue;
     const rangeM =
-      effectiveRangeKmForRcs(radar.refRangeKm, targetRcsM2, radar.maxInstrumentalRangeKm) * 1000;
+      computePeakEffectiveRangeKm(radar, targetRcsM2, threat, atmosphere) * 1000;
     if (rangeM <= 0) continue;
     if (haversineDistanceMeters(radar.position, center) <= radiusM + rangeM) {
       if (radar.position.lat < minLat) minLat = radar.position.lat;
@@ -386,6 +399,7 @@ export class ViewshedWorkerEngine {
         request.networkedIaccs ?? false,
         request.defendedTarget ?? null,
         request.effectiveKeepOutKm ?? 0,
+        request.atmosphere ?? 'standard',
       );
       return;
     }
@@ -399,6 +413,7 @@ export class ViewshedWorkerEngine {
         request.waypoints,
         request.defendedTarget,
         request.config,
+        request.atmosphere ?? 'standard',
       );
       return;
     }
@@ -414,6 +429,7 @@ export class ViewshedWorkerEngine {
         request.enforceKeepOut,
         request.keepOutMode,
         request.networkedIaccs,
+        request.atmosphere ?? 'standard',
       );
       return;
     }
@@ -427,6 +443,7 @@ export class ViewshedWorkerEngine {
         request.defendedTarget,
         request.config,
         request.baselineRose ?? null,
+        request.atmosphere ?? 'standard',
       );
       return;
     }
@@ -436,6 +453,8 @@ export class ViewshedWorkerEngine {
       request.radars,
       request.target,
       request.quality,
+      request.atmosphere ?? 'standard',
+      request.threat,
     );
   }
 
@@ -449,6 +468,7 @@ export class ViewshedWorkerEngine {
     enforceKeepOut: boolean,
     keepOutMode: KeepOutMode | undefined,
     networkedIaccs: boolean,
+    atmosphere: AtmospherePreset,
   ): Promise<void> {
     if (requestId < this.latestRoseRequestId || this.cancelledRoseIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'rose' });
@@ -464,6 +484,8 @@ export class ViewshedWorkerEngine {
         corridorLengthKm,
         radars,
         target.rcsM2,
+        threat,
+        atmosphere,
         demZoom,
       );
 
@@ -488,6 +510,7 @@ export class ViewshedWorkerEngine {
           enforceKeepOut,
           keepOutMode,
           networkedIaccs,
+          atmosphere,
           shouldCancel: () => this.isRoseStale(requestId),
           onProgress: (completed, total) => {
             if (!this.isRoseStale(requestId)) {
@@ -538,6 +561,7 @@ export class ViewshedWorkerEngine {
     defendedTarget: DefendedTarget,
     config: SiteOptimizerConfig,
     baselineRose: VulnerabilityRoseResult | null,
+    atmosphere: AtmospherePreset,
   ): Promise<void> {
     if (requestId < this.latestOptimizerRequestId || this.cancelledOptimizerIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'optimizer' });
@@ -553,6 +577,8 @@ export class ViewshedWorkerEngine {
         Math.max(config.corridorLengthKm, config.maxRadiusKm + 20),
         radars,
         target.rcsM2,
+        threat,
+        atmosphere,
         demZoom,
       );
 
@@ -575,6 +601,7 @@ export class ViewshedWorkerEngine {
         sampler,
         {
           baselineRose,
+          atmosphere,
           shouldCancel: () => this.isOptimizerStale(requestId),
           onProgress: (completed, total) => {
             if (!this.isOptimizerStale(requestId)) {
@@ -625,6 +652,7 @@ export class ViewshedWorkerEngine {
     waypoints: readonly GeoPoint[],
     defendedTarget: DefendedTarget | null,
     config: MonteCarloConfig,
+    atmosphere: AtmospherePreset,
   ): Promise<void> {
     if (requestId < this.latestSimRequestId || this.cancelledSimIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'simulation' });
@@ -635,22 +663,29 @@ export class ViewshedWorkerEngine {
 
     try {
       const enabledRadars = radars.filter(
-        (r) =>
-          r.enabled &&
-          effectiveRangeKmForRcs(r.refRangeKm, target.rcsM2, r.maxInstrumentalRangeKm) > 0,
+        (r) => r.enabled && computePeakEffectiveRangeKm(r, target.rcsM2, threat, atmosphere) > 0,
       );
       const maxRangeKm =
         enabledRadars.length > 0
           ? Math.max(
               ...enabledRadars.map((r) =>
-                effectiveRangeKmForRcs(r.refRangeKm, target.rcsM2, r.maxInstrumentalRangeKm),
+                computePeakEffectiveRangeKm(r, target.rcsM2, threat, atmosphere),
               ),
             )
           : 100;
-      const demZoom = selectDemZoom(maxRangeKm);
+      const baseDemZoom = selectDemZoom(maxRangeKm);
+      const baseTiles = collectPathRequiredTiles(
+        waypoints,
+        enabledRadars,
+        target.rcsM2,
+        threat,
+        atmosphere,
+        baseDemZoom,
+      );
+      const stripSpec = selectRouteStripZoom(waypoints, baseDemZoom);
+      const allTiles = stripSpec.tiles.length > 0 ? [...baseTiles, ...stripSpec.tiles] : baseTiles;
 
-      const tiles = collectPathRequiredTiles(waypoints, enabledRadars, target.rcsM2, demZoom);
-      const batch = await this.tileCache.ensureTiles(tiles, {
+      const batch = await this.tileCache.ensureTiles(allTiles, {
         shouldCancel: () => this.isSimStale(requestId),
       });
 
@@ -659,7 +694,15 @@ export class ViewshedWorkerEngine {
         return;
       }
 
-      const sampler = createDemElevationSampler(this.tileCache.asDemTileSource(demZoom));
+      const baseSource = this.tileCache.asDemTileSource(baseDemZoom);
+      const sampler =
+        stripSpec.zoom > baseDemZoom && stripSpec.tiles.length > 0
+          ? createHybridDemElevationSampler(
+              this.tileCache.asDemTileSource(stripSpec.zoom),
+              baseSource,
+            )
+          : createDemElevationSampler(baseSource);
+
       const result = runMonteCarloSimulation(
         waypoints,
         radars,
@@ -669,6 +712,7 @@ export class ViewshedWorkerEngine {
         config,
         sampler,
         {
+          atmosphere,
           shouldCancel: () => this.isSimStale(requestId),
           onProgress: (completed, total) => {
             if (!this.isSimStale(requestId)) {
@@ -720,6 +764,7 @@ export class ViewshedWorkerEngine {
     networkedIaccs: boolean,
     defendedTarget: DefendedTarget | null,
     effectiveKeepOutKm: number,
+    atmosphere: AtmospherePreset,
   ): Promise<void> {
     if (requestId < this.latestPathRequestId || this.cancelledPathIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'path' });
@@ -730,22 +775,29 @@ export class ViewshedWorkerEngine {
 
     try {
       const enabledRadars = radars.filter(
-        (r) =>
-          r.enabled &&
-          effectiveRangeKmForRcs(r.refRangeKm, target.rcsM2, r.maxInstrumentalRangeKm) > 0,
+        (r) => r.enabled && computePeakEffectiveRangeKm(r, target.rcsM2, threat, atmosphere) > 0,
       );
       const maxRangeKm =
         enabledRadars.length > 0
           ? Math.max(
               ...enabledRadars.map((r) =>
-                effectiveRangeKmForRcs(r.refRangeKm, target.rcsM2, r.maxInstrumentalRangeKm),
+                computePeakEffectiveRangeKm(r, target.rcsM2, threat, atmosphere),
               ),
             )
           : 100;
-      const demZoom = selectDemZoom(maxRangeKm);
+      const baseDemZoom = selectDemZoom(maxRangeKm);
+      const baseTiles = collectPathRequiredTiles(
+        waypoints,
+        enabledRadars,
+        target.rcsM2,
+        threat,
+        atmosphere,
+        baseDemZoom,
+      );
+      const stripSpec = selectRouteStripZoom(waypoints, baseDemZoom);
+      const allTiles = stripSpec.tiles.length > 0 ? [...baseTiles, ...stripSpec.tiles] : baseTiles;
 
-      const tiles = collectPathRequiredTiles(waypoints, enabledRadars, target.rcsM2, demZoom);
-      const batch = await this.tileCache.ensureTiles(tiles, {
+      const batch = await this.tileCache.ensureTiles(allTiles, {
         shouldCancel: () => this.isPathStale(requestId),
       });
 
@@ -754,12 +806,22 @@ export class ViewshedWorkerEngine {
         return;
       }
 
-      const sampler = createDemElevationSampler(this.tileCache.asDemTileSource(demZoom));
+      const useHybridHiRes = stripSpec.zoom > baseDemZoom && stripSpec.tiles.length > 0;
+      const baseSource = this.tileCache.asDemTileSource(baseDemZoom);
+      const sampler = useHybridHiRes
+        ? createHybridDemElevationSampler(
+            this.tileCache.asDemTileSource(stripSpec.zoom),
+            baseSource,
+          )
+        : createDemElevationSampler(baseSource);
+
       const analysis = analyzeAttackPath(waypoints, radars, target, threat, sampler, {
         sampleCount: 300,
         networkedIaccs,
         defendedTarget,
         effectiveKeepOutKm,
+        atmosphere,
+        routeDemZoom: useHybridHiRes ? stripSpec.zoom : baseDemZoom,
         shouldCancel: () => this.isPathStale(requestId),
       });
 
@@ -794,6 +856,8 @@ export class ViewshedWorkerEngine {
     radars: readonly RadarSite[],
     target: TargetProfile,
     quality: ViewshedQuality,
+    atmosphere: AtmospherePreset,
+    threat?: ThreatProfile,
   ): Promise<void> {
     if (requestId < this.latestViewshedRequestId || this.cancelledViewshedIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'viewshed' });
@@ -807,11 +871,7 @@ export class ViewshedWorkerEngine {
       const activeRadars = radars.filter(
         (radar) =>
           radar.enabled &&
-          effectiveRangeKmForRcs(
-            radar.refRangeKm,
-            target.rcsM2,
-            radar.maxInstrumentalRangeKm,
-          ) > 0,
+          effectiveStaticRadarRangeKm(radar, target, atmosphere, threat) > 0,
       );
 
       if (activeRadars.length === 0) {
@@ -847,15 +907,11 @@ export class ViewshedWorkerEngine {
 
       const maxRangeKm = Math.max(
         ...activeRadars.map((radar) =>
-          effectiveRangeKmForRcs(
-            radar.refRangeKm,
-            target.rcsM2,
-            radar.maxInstrumentalRangeKm,
-          ),
+          effectiveStaticRadarRangeKm(radar, target, atmosphere, threat),
         ),
       );
       const demZoom = selectDemZoom(maxRangeKm);
-      const tiles = collectRequiredTiles(activeRadars, target.rcsM2, demZoom);
+      const tiles = collectRequiredTiles(activeRadars, target, demZoom, atmosphere, threat);
 
       const batchStats = await this.tileCache.ensureTiles(tiles, {
         shouldCancel: () => this.isViewshedStale(requestId),
@@ -903,13 +959,15 @@ export class ViewshedWorkerEngine {
           total: activeRadars.length,
         });
 
-        const polarKey = buildPolarCacheKey(radar, target, demZoom, quality);
+        const polarKey = buildPolarCacheKey(radar, target, demZoom, quality, atmosphere, threat);
         let polar = batchStats.errors === 0 ? this.getPolarCached(polarKey) : undefined;
 
         if (!polar) {
           const computed = computeRadarPolarViewshed(radar, target, sampler, {
             numRays: profile.numRays,
             numSteps: profile.numSteps,
+            atmosphere,
+            threat,
             shouldCancel: () => this.isViewshedStale(requestId),
           });
           if (!computed) {

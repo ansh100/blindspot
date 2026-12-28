@@ -59,9 +59,15 @@ export function buildTacticalCardSummary(state: ScenarioState): TacticalCardSumm
   const mythHeadline = state.stats
     ? `${state.stats.coverageAreaKm2.toLocaleString()} km² · ${state.stats.coverageVsBrochurePct.toFixed(1)}% of brochure`
     : 'Computing viewshed…';
+  const atmNote =
+    state.atmosphere === 'maritime_ducting'
+      ? 'Maritime Duct k=2.0 (12,742 km)'
+      : state.atmosphere === 'monsoon_rain'
+        ? 'Monsoon Rain · 4/3-Earth'
+        : '4/3-Earth R_eff 8,495 km';
   const mythSubline = state.stats
-    ? `vs. ${state.stats.brochureAreaKm2.toLocaleString()} km² flat-Earth brochure · 4/3-Earth R_eff 8,495 km`
-    : '4/3-Earth R_eff = 8,495 km · Terrarium DEM';
+    ? `vs. ${state.stats.brochureAreaKm2.toLocaleString()} km² flat-Earth brochure · ${atmNote}`
+    : `${atmNote} · Terrarium DEM`;
 
   const analysis = state.pathAnalysis;
   if (!analysis || analysis.samples.length < 2) {
@@ -181,7 +187,8 @@ function drawOverlayMarkers(
     if (pt.x < 16 || pt.x > dstW - 16 || pt.y < safeTop || pt.y > safeBottom) continue;
 
     const isAirborne = radar.presetId === 'awacs';
-    const accent = isAirborne ? '#f59e0b' : '#10b981';
+    const isEwr = radar.presetId === 'ewr_vhf';
+    const accent = isAirborne ? '#f59e0b' : isEwr ? '#a78bfa' : '#10b981';
 
     ctx.save();
     // Outer ring
@@ -223,7 +230,11 @@ function drawOverlayMarkers(
       ctx.fillStyle = 'rgba(11, 15, 20, 0.9)';
       ctx.fill();
       ctx.lineWidth = 1;
-      ctx.strokeStyle = isAirborne ? 'rgba(245, 158, 11, 0.5)' : 'rgba(16, 185, 129, 0.45)';
+      ctx.strokeStyle = isAirborne
+        ? 'rgba(245, 158, 11, 0.5)'
+        : isEwr
+          ? 'rgba(167, 139, 250, 0.55)'
+          : 'rgba(16, 185, 129, 0.45)';
       ctx.stroke();
 
       ctx.textAlign = 'center';
@@ -233,7 +244,7 @@ function drawOverlayMarkers(
       ctx.fillText(line1, pillX + pillW / 2, pillY + 5);
 
       if (line2) {
-        ctx.fillStyle = isAirborne ? '#fcd34d' : '#34d399';
+        ctx.fillStyle = isAirborne ? '#fcd34d' : isEwr ? '#c4b5fd' : '#34d399';
         ctx.font = '500 11px "JetBrains Mono", ui-monospace, monospace';
         ctx.fillText(line2, pillX + pillW / 2, pillY + 21);
       }

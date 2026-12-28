@@ -1,5 +1,6 @@
 import { createRadarFromPreset, RADAR_PRESETS } from '../data/radarPresets';
 import type {
+  AtmospherePreset,
   DefendedTarget,
   GeoPoint,
   OptimizedSiteCandidate,
@@ -33,6 +34,7 @@ const COARSE_MAX_RAY_STEPS = 48;
 
 export interface SiteOptimizerOptions {
   readonly baselineRose?: VulnerabilityRoseResult | null;
+  readonly atmosphere?: AtmospherePreset;
   readonly shouldCancel?: () => boolean;
   readonly onProgress?: (completed: number, total: number) => void;
 }
@@ -162,6 +164,7 @@ export function optimizeGapFillerSites(
       enforceKeepOut: config.enforceKeepOut,
       keepOutMode: config.keepOutMode,
       networkedIaccs: config.networkedIaccs,
+      atmosphere: options?.atmosphere,
       shouldCancel,
     });
   if (!baselineRose) {
@@ -251,6 +254,7 @@ export function optimizeGapFillerSites(
           enforceKeepOut: config.enforceKeepOut,
           keepOutMode: config.keepOutMode,
           networkedIaccs: config.networkedIaccs,
+          atmosphere: options?.atmosphere,
           sampleCount: COARSE_SAMPLES,
           rayStepMeters: COARSE_RAY_STEP_M,
           maxRaySteps: COARSE_MAX_RAY_STEPS,
@@ -323,6 +327,7 @@ export function optimizeGapFillerSites(
           enforceKeepOut: config.enforceKeepOut,
           keepOutMode: config.keepOutMode,
           networkedIaccs: config.networkedIaccs,
+          atmosphere: options?.atmosphere,
           sampleCount: DEFAULT_ROSE_SAMPLES,
           rayStepMeters: DEFAULT_ROSE_RAY_STEP_M,
           maxRaySteps: DEFAULT_ROSE_MAX_RAY_STEPS,

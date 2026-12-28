@@ -11,6 +11,16 @@ export type OverlayCorners = readonly [LngLatTuple, LngLatTuple, LngLatTuple, Ln
 
 export type AltitudeReference = 'agl' | 'msl';
 
+export type RadarBand = 'vhf' | 's' | 'c' | 'x';
+
+export type AtmospherePreset = 'standard' | 'maritime_ducting' | 'monsoon_rain';
+
+export interface AspectRcsMultipliers {
+  readonly nose: number;
+  readonly beam: number;
+  readonly tail: number;
+}
+
 export type RadarPresetId =
   | 's400'
   | 'kusha_m1'
@@ -22,10 +32,11 @@ export type RadarPresetId =
   | 'qrsam'
   | 'hq9b'
   | 'pantsir_shorad'
+  | 'ewr_vhf'
   | 'awacs'
   | 'custom';
 
-export type RadarCategory = 'long_sam' | 'medium_sam' | 'shorad' | 'airborne' | 'custom';
+export type RadarCategory = 'long_sam' | 'medium_sam' | 'shorad' | 'ewr' | 'airborne' | 'custom';
 
 export type GuidanceType = 'active_arh' | 'tvm' | 'sarh' | 'command';
 
@@ -54,6 +65,8 @@ export interface RadarPreset {
   readonly activeSeekerRangeKm: number; // Pitbull handover range (km) for active_arh, else 0
   readonly dualPulse: boolean; // Dual-pulse motor reduces late-flight kinematic drag bleed
   readonly commonModeFailureRate: number; // Correlated salvo failure floor (0.05..0.08)
+  readonly radarBand: RadarBand;
+  readonly maxElevationDeg: number; // Overhead cone-of-silence ceiling (75..82 ground, 90 AWACS)
 }
 
 export interface RadarSite {
@@ -81,6 +94,8 @@ export interface RadarSite {
   readonly activeSeekerRangeKm: number;
   readonly dualPulse: boolean;
   readonly commonModeFailureRate: number;
+  readonly radarBand: RadarBand;
+  readonly maxElevationDeg: number;
 }
 
 export type RcsPresetId =
@@ -125,6 +140,8 @@ export interface ThreatProfile {
   readonly unitCostUsdK: number;
   readonly isExpendable: boolean;
   readonly maxManeuverG: number;
+  readonly aspectRcs: AspectRcsMultipliers;
+  readonly vhfResonanceMultiplier: number;
   readonly description: string;
 }
 

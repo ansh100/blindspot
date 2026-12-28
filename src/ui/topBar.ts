@@ -1,5 +1,6 @@
 import { isHotspotId } from '../data';
-import type { HotspotId, HotspotPreset } from '../types';
+import { getAtmosphereParams } from '../physics';
+import type { AtmospherePreset, HotspotId, HotspotPreset } from '../types';
 
 export interface TopBarCallbacks {
   readonly onSelectHotspot: (hotspotId: HotspotId) => void;
@@ -24,6 +25,7 @@ export class TopBar {
   private readonly exportLabelEl: HTMLElement;
   private readonly infoBtn: HTMLButtonElement;
   private readonly statusPill: HTMLElement;
+  private readonly atmospherePill: HTMLElement;
 
   constructor(
     hotspots: readonly HotspotPreset[],
@@ -221,15 +223,33 @@ export class TopBar {
       'tactical-surface pointer-events-auto font-mono-tabular flex items-center h-9 px-2.5 rounded-lg text-[10px] text-slate-300 shadow-lg shadow-black/40 whitespace-nowrap';
     this.statusPill.textContent = 'DEM READY';
 
+    this.atmospherePill = document.createElement('div');
+    this.atmospherePill.id = 'atmosphere-status-pill';
+    this.atmospherePill.hidden = true;
+    this.atmospherePill.className =
+      'tactical-surface pointer-events-auto font-mono-tabular flex items-center h-9 px-2.5 rounded-lg text-[10px] font-semibold shadow-lg shadow-black/40 whitespace-nowrap';
+
     if (searchToggleBtn) {
-      this.controlsBar.append(this.brochureBtn, this.terrain3dBtn, searchToggleBtn, this.statusPill);
+      this.controlsBar.append(
+        this.brochureBtn,
+        this.terrain3dBtn,
+        searchToggleBtn,
+        this.statusPill,
+        this.atmospherePill,
+      );
     } else {
-      this.controlsBar.append(this.brochureBtn, this.terrain3dBtn, this.statusPill);
+      this.controlsBar.append(
+        this.brochureBtn,
+        this.terrain3dBtn,
+        this.statusPill,
+        this.atmospherePill,
+      );
     }
 
     this.setActiveHotspot(initialHotspotId);
     this.setBrochureActive(true);
     this.setTerrain3DActive(false);
+    this.setAtmosphere('standard');
   }
 
   setExportingCard(busy: boolean): void {
@@ -275,6 +295,21 @@ export class TopBar {
     this.terrain3dBtn.className = active
       ? 'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium tracking-wide transition-colors cursor-pointer text-cyan-300 border border-cyan-500/45 bg-cyan-500/12 shadow-lg shadow-black/40 whitespace-nowrap'
       : 'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium tracking-wide transition-colors cursor-pointer text-slate-300 hover:text-white hover:bg-white/8 shadow-lg shadow-black/40 whitespace-nowrap';
+  }
+
+  setAtmosphere(atmosphere: AtmospherePreset): void {
+    if (atmosphere === 'standard') {
+      this.atmospherePill.hidden = true;
+      return;
+    }
+    const params = getAtmosphereParams(atmosphere);
+    this.atmospherePill.hidden = false;
+    this.atmospherePill.textContent = params.shortLabel;
+    this.atmospherePill.title = params.label;
+    this.atmospherePill.className =
+      atmosphere === 'maritime_ducting'
+        ? 'tactical-surface pointer-events-auto font-mono-tabular flex items-center h-9 px-2.5 rounded-lg text-[10px] font-semibold text-cyan-200 border border-cyan-400/50 bg-cyan-500/14 shadow-lg shadow-black/40 whitespace-nowrap'
+        : 'tactical-surface pointer-events-auto font-mono-tabular flex items-center h-9 px-2.5 rounded-lg text-[10px] font-semibold text-amber-200 border border-amber-400/50 bg-amber-500/14 shadow-lg shadow-black/40 whitespace-nowrap';
   }
 
   setViewshedStatus(text: string, tone: 'neutral' | 'computing' | 'warning' = 'neutral'): void {

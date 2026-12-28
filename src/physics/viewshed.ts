@@ -1,13 +1,21 @@
-import type { GeoPoint, RadarSite, TargetProfile } from '../types/domain';
+import type {
+  AtmospherePreset,
+  GeoPoint,
+  RadarSite,
+  TargetProfile,
+  ThreatProfile,
+} from '../types/domain';
 import { DEG_TO_RAD, EARTH_RADIUS_M } from './constants';
 import {
   destinationPoint,
-  effectiveRangeKmForRcs,
+  effectiveStaticRadarRangeKm,
   elevationAngleRad,
   geoToMercatorNormalized,
+  getAtmosphereParams,
   haversineDistanceMeters,
   initialBearingDeg,
   isAzimuthInSector,
+  isWithinElevationCone,
   mercatorNormalizedToGeo,
   radarAltitudeMsl,
   targetAltitudeMsl,
@@ -50,6 +58,8 @@ export function colorForCoverageCount(count: number): RgbaColor {
 export interface PolarViewshedOptions {
   readonly numRays?: number;
   readonly numSteps?: number;
+  readonly atmosphere?: AtmospherePreset;
+  readonly threat?: ThreatProfile;
   readonly shouldCancel?: () => boolean;
 }
 
@@ -114,14 +124,17 @@ export function computeRadarPolarViewshed(
 ): RadarPolarViewshed | null {
   const numRays = Math.max(1, Math.floor(options?.numRays ?? DEFAULT_NUM_RAYS));
   const numSteps = Math.max(1, Math.floor(options?.numSteps ?? DEFAULT_NUM_STEPS));
+  const atmosphere = options?.atmosphere ?? 'standard';
+  const atm = getAtmosphereParams(atmosphere);
   const shouldCancel = options?.shouldCancel;
 
   const groundElevationM = sampleElevation(radar.position);
   const antennaAltMsl = radarAltitudeMsl(radar, groundElevationM);
-  const effectiveRangeKm = effectiveRangeKmForRcs(
-    radar.refRangeKm,
-    target.rcsM2,
-    radar.maxInstrumentalRangeKm,
+  const effectiveRangeKm = effectiveStaticRadarRangeKm(
+    radar,
+    target,
+    atmosphere,
+    options?.threat,
   );
   const effectiveRangeM = effectiveRangeKm * 1000;
   const stepMeters = effectiveRangeM > 0 ? effectiveRangeM / numSteps : 0;
@@ -202,10 +215,27 @@ export function computeRadarPolarViewshed(
       const terrainM = sampleElevation(samplePt);
       const tgtMsl = targetAltitudeMsl(target, terrainM);
 
-      const terrainAngle = elevationAngleRad(terrainM, antennaAltMsl, distanceM);
-      const targetAngle = elevationAngleRad(tgtMsl, antennaAltMsl, distanceM);
+      const terrainAngle = elevationAngleRad(
+        terrainM,
+        antennaAltMsl,
+        distanceM,
+        atm.effectiveEarthRadiusM,
+      );
+      const targetAngle = elevationAngleRad(
+        tgtMsl,
+        antennaAltMsl,
+        distanceM,
+        atm.effectiveEarthRadiusM,
+      );
+      const inCone = isWithinElevationCone(
+        tgtMsl,
+        antennaAltMsl,
+        distanceM,
+        radar.maxElevationDeg,
+        atm.effectiveEarthRadiusM,
+      );
 
-      if (tgtMsl > terrainM && targetAngle > maxElevationAngle) {
+      if (tgtMsl > terrainM && inCone && targetAngle > maxElevationAngle) {
         visibility[rayOffset + stepIdx] = 1;
       }
 

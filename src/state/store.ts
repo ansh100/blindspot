@@ -18,6 +18,7 @@ import {
 } from '../physics/radarMath';
 import type {
   AltitudeReference,
+  AtmospherePreset,
   DecodedScenario,
   DefendedTarget,
   DefenseTemplateId,
@@ -94,6 +95,7 @@ export interface ScenarioState {
   readonly showBrochure: boolean;
   readonly terrain3d: boolean;
   readonly networkedIaccs: boolean;
+  readonly atmosphere: AtmospherePreset;
   readonly defenseTemplate: DefenseTemplateId;
   readonly selectedRadarId: string | null;
   readonly interactionMode: MapInteractionMode;
@@ -158,6 +160,7 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     showBrochure: true,
     terrain3d: false,
     networkedIaccs: false,
+    atmosphere: 'standard',
     defenseTemplate: 'standard_2_tier',
     selectedRadarId: radars[0]?.id ?? null,
     interactionMode: { kind: 'idle' },
@@ -202,6 +205,7 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
     showBrochure: decoded.showBrochure,
     terrain3d: decoded.camera.is3D,
     networkedIaccs: decoded.networkedIaccs,
+    atmosphere: decoded.atmosphere,
     defenseTemplate: 'standard_2_tier',
     selectedRadarId: decoded.radars[0]?.id ?? null,
     interactionMode: { kind: 'idle' },
@@ -555,6 +559,20 @@ export function selectDefendedTargetInState(
   };
 }
 
+export function setAtmosphereInState(
+  state: ScenarioState,
+  atmosphere: AtmospherePreset,
+): ScenarioState {
+  if (state.atmosphere === atmosphere) {
+    return state;
+  }
+  return invalidateRoseAndOptimizer({
+    ...state,
+    atmosphere,
+    simStale: state.simResult !== null,
+  });
+}
+
 export function toggleNetworkedIaccsInState(
   state: ScenarioState,
   enabled?: boolean,
@@ -643,7 +661,8 @@ export function hasNearbyGroundSam(
   const maxDistM = maxDistKm * 1000;
   for (const radar of radars) {
     if (!radar.enabled) continue;
-    if (RADAR_PRESETS[radar.presetId].category === 'airborne' || radar.missileSpeedMps <= 0) {
+    const cat = RADAR_PRESETS[radar.presetId].category;
+    if (cat === 'airborne' || cat === 'ewr' || radar.missileSpeedMps <= 0) {
       continue;
     }
     if (haversineDistanceMeters(radar.position, targetPosition) <= maxDistM) {

@@ -34,6 +34,7 @@ import {
   ScenarioStore,
   selectDefendedTargetInState,
   selectThreatPresetInState,
+  setAtmosphereInState,
   switchTargetToAgl,
   toggleNetworkedIaccsInState,
   undoWaypointInState,
@@ -41,6 +42,7 @@ import {
   updateSimConfigInState,
 } from './state/store';
 import type {
+  AtmospherePreset,
   BearingVulnerability,
   DefendedTarget,
   DefenseTemplateId,
@@ -195,8 +197,9 @@ function bootstrap(): void {
 
   const syncMapVectors = (): void => {
     const s = store.getState();
-    overlayLayer.updateBrochureRings(s.radars, s.target.rcsM2);
-    overlayLayer.updateSectorPreview(s.radars, s.target.rcsM2, s.selectedRadarId);
+    const threat = THREAT_PRESETS[s.threatId];
+    overlayLayer.updateBrochureRings(s.radars, s.target, s.atmosphere, threat);
+    overlayLayer.updateSectorPreview(s.radars, s.target, s.selectedRadarId, s.atmosphere, threat);
     markerLayer.sync(s.radars, s.stats?.siteGroundElevationsM ?? {}, s.selectedRadarId);
     pathLayer.sync(s.waypoints, s.pathAnalysis, s.playbackProgress);
     syncDefendedTargetLayer();
@@ -225,6 +228,7 @@ function bootstrap(): void {
       s.networkedIaccs,
       defendedTarget,
       effectiveKeepOutKm,
+      s.atmosphere,
     );
   };
 
@@ -249,7 +253,13 @@ function bootstrap(): void {
       statusText: quality === 'preview' ? 'PREVIEW…' : 'RAYCASTING…',
       statusTone: 'computing',
     });
-    terrainClient.computeViewshed(s.radars, s.target, quality);
+    terrainClient.computeViewshed(
+      s.radars,
+      s.target,
+      quality,
+      s.atmosphere,
+      THREAT_PRESETS[s.threatId],
+    );
   };
 
   const scheduleViewshed = (quality: ViewshedQuality): void => {
@@ -298,6 +308,7 @@ function bootstrap(): void {
       s.waypoints,
       resolveDefendedTarget(s.defendedTargetId),
       s.simConfig,
+      s.atmosphere,
     );
   };
 
@@ -325,6 +336,7 @@ function bootstrap(): void {
       mode !== 'off',
       s.networkedIaccs,
       mode,
+      s.atmosphere,
     );
   };
 
@@ -368,6 +380,7 @@ function bootstrap(): void {
         networkedIaccs: s.networkedIaccs,
       },
       freshBaseline,
+      s.atmosphere,
     );
   };
 
@@ -458,6 +471,7 @@ function bootstrap(): void {
       threatId: s.threatId,
       waypoints: s.waypoints,
       networkedIaccs: s.networkedIaccs,
+      atmosphere: s.atmosphere,
     });
     lastWrittenHash = hash;
     window.history.replaceState(null, '', hash);
@@ -957,6 +971,15 @@ function bootstrap(): void {
             : 'Autonomous SAM mode — organic radar LOS required',
           { tone: 'info', durationMs: 3200 },
         );
+      },
+      onSetAtmosphere: (atmosphere: AtmospherePreset) => {
+        const nextState = setAtmosphereInState(store.getState(), atmosphere);
+        if (nextState === store.getState()) {
+          return;
+        }
+        store.setState(nextState);
+        syncMapVectors();
+        scheduleViewshed('full');
       },
       onSetRoseCorridorKm: (km: number) => {
         const current = store.getState();

@@ -1,7 +1,13 @@
 export {
   DEG_TO_RAD,
+  DOPPLER_NOTCH_MAX_AGL_M,
+  DOPPLER_NOTCH_MDV_MPS,
+  DOPPLER_NOTCH_MIN_FACTOR,
+  DOPPLER_NOTCH_MIN_TERRAIN_M,
+  DOPPLER_NOTCH_SCAN_DROP_THRESHOLD,
   EARTH_RADIUS_M,
   EFFECTIVE_EARTH_RADIUS_M,
+  MARITIME_DUCTING_EARTH_RADIUS_M,
   MAX_MERCATOR_LAT,
   RAD_TO_DEG,
   REFERENCE_RCS_M2,
@@ -11,14 +17,19 @@ export {
 } from './constants';
 
 export {
+  collect1DRouteStripTiles,
   createDemElevationSampler,
+  createHybridDemElevationSampler,
   decodeTerrariumRgb,
   decodeTerrariumRgbaTile,
   geoToTileFractional,
   getTilesForBounds,
+  hasTileCoverage,
+  MAX_ROUTE_Z11_TILES,
   sampleDemBilinear,
   sampleTileBilinear,
   selectDemZoom,
+  selectRouteStripZoom,
   terrariumTileUrl,
   tileFractionalToGeo,
   tileKey,
@@ -32,24 +43,32 @@ export type {
 } from './terrarium';
 
 export {
+  computeDopplerNotchFactor,
+  computeEffectiveRcsM2,
+  computePeakEffectiveRangeKm,
+  computeTargetAspectDeg,
   destinationPoint,
   earthCurvatureDropMeters,
   effectiveRadarMountHeightMeters,
   effectiveRangeKmForRcs,
+  effectiveStaticRadarRangeKm,
   elevationAngleRad,
   geoToMercatorNormalized,
+  getAtmosphereParams,
   haversineDistanceMeters,
   initialBearingDeg,
   isAzimuthInSector,
+  isWithinElevationCone,
   mercatorNormalizedToGeo,
   normalizeDegrees,
   radarAltitudeMsl,
   radarHorizonKm,
   radarHorizonMeters,
+  resolveVhfResonanceForTarget,
   shortestAngularDifferenceDeg,
   targetAltitudeMsl,
 } from './radarMath';
-export type { MercatorPoint } from './radarMath';
+export type { AtmosphereParams, MercatorPoint } from './radarMath';
 
 export {
   colorForCoverageCount,
@@ -73,7 +92,7 @@ export {
   generateBrochureEnvelope,
   theoreticalRadarBrochureAreaKm2,
 } from './brochure';
-export type { BrochureEnvelope, UndergroundMslHint } from './brochure';
+export type { BrochureEnvelope, BrochureRangeOptions, UndergroundMslHint } from './brochure';
 
 export {
   analyzeAttackPath,

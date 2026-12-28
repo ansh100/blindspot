@@ -2,12 +2,14 @@ import {
   MAX_ALTITUDE_M,
   MIN_ALTITUDE_M,
   RCS_PRESETS,
+  THREAT_PRESETS,
 } from '../data';
 import type { CameraViewState } from '../map/mapController';
 import { evaluateUndergroundMslHint } from '../physics';
 import type { PlaybackSpeed, RadarPatch, ScenarioState } from '../state/store';
 import type {
   AltitudeReference,
+  AtmospherePreset,
   BearingVulnerability,
   DefendedTarget,
   DefenseTemplateId,
@@ -40,6 +42,27 @@ const TAB_ITEMS: readonly {
 
 const QUICK_ALTITUDES: readonly number[] = [60, 150, 500, 3000, 10000];
 const SNAP_ORDER: readonly MobileSheetSnap[] = ['collapsed', 'half', 'expanded'];
+const ATMOSPHERE_OPTIONS: readonly {
+  readonly id: AtmospherePreset;
+  readonly label: string;
+  readonly caption: string;
+}[] = [
+  {
+    id: 'standard',
+    label: 'Std 4/3',
+    caption: 'Standard 4/3-Earth RF refraction (R_eff = 8,495 km), 1.0× nominal band range.',
+  },
+  {
+    id: 'maritime_ducting',
+    label: 'Duct k=2.0',
+    caption: 'Maritime evaporation ducting (k = 2.0, R_eff = 12,742 km) extends low-altitude RF horizons.',
+  },
+  {
+    id: 'monsoon_rain',
+    label: 'Monsoon',
+    caption: 'Heavy rain attenuates X (0.78×), C (0.90×), S (0.97×) range & X/C terminal Pk (0.93×); VHF unaffected.',
+  },
+];
 
 function formatCoord(value: number, pos: string, neg: string): string {
   return `${Math.abs(value).toFixed(3)}°${value >= 0 ? pos : neg}`;
@@ -96,6 +119,7 @@ export interface TacticalShellCallbacks {
   readonly onQuickDeployDefense: (target: DefendedTarget, templateId: DefenseTemplateId) => void;
   readonly onSelectDefenseTemplate: (templateId: DefenseTemplateId) => void;
   readonly onToggleNetworkedIaccs: () => void;
+  readonly onSetAtmosphere: (atmosphere: AtmospherePreset) => void;
   readonly onSetRoseCorridorKm: (km: number) => void;
   readonly onRunVulnerabilityRose: () => void;
   readonly onSelectRoseBearing: (bearing: BearingVulnerability) => void;
@@ -119,6 +143,8 @@ interface TargetControlRefs {
   readonly quickAltBtns: Map<number, HTMLButtonElement>;
   readonly rcsMultEl: HTMLElement;
   readonly rcsBtns: Map<string, HTMLButtonElement>;
+  readonly atmBtns: Map<AtmospherePreset, HTMLButtonElement>;
+  readonly atmCaptionEl: HTMLElement;
   readonly brochureToggleBtn: HTMLButtonElement;
   readonly iaccsToggleBtn: HTMLButtonElement;
   readonly mythHeadlineEl: HTMLElement;
@@ -439,6 +465,7 @@ export class TacticalShell {
     this.topBar.setBrochureActive(this.state.showBrochure);
     this.topBar.setTerrain3DActive(this.state.terrain3d);
     this.topBar.setViewshedStatus(this.state.statusText, this.state.statusTone);
+    this.topBar.setAtmosphere(this.state.atmosphere);
   }
 
   setExportingCard(busy: boolean): void {
@@ -479,6 +506,8 @@ export class TacticalShell {
         selectedRadarId: next.selectedRadarId,
         interactionMode: next.interactionMode,
         stats: next.stats,
+        atmosphere: next.atmosphere,
+        threat: THREAT_PRESETS[next.threatId],
       };
       this.desktopRadarPanel.renderOrPatch(
         this.desktopContent,
@@ -564,6 +593,8 @@ export class TacticalShell {
         selectedRadarId: this.state.selectedRadarId,
         interactionMode: this.state.interactionMode,
         stats: this.state.stats,
+        atmosphere: this.state.atmosphere,
+        threat: THREAT_PRESETS[this.state.threatId],
       };
       this.desktopRadarPanel.renderOrPatch(
         this.desktopContent,
@@ -821,6 +852,30 @@ export class TacticalShell {
     }
     rcsBlock.append(rcsHeader, rcsGrid);
 
+    const atmBlock = document.createElement('div');
+    atmBlock.className = 'space-y-1.5';
+    const atmLabel = document.createElement('div');
+    atmLabel.className = 'text-[11px] font-semibold uppercase tracking-wider text-slate-300';
+    atmLabel.textContent = 'Atmosphere & Propagation';
+    const atmRow = document.createElement('div');
+    atmRow.className = 'grid grid-cols-3 gap-1 bg-black/30 p-1 rounded-xl border border-slate-700/40';
+    const atmBtns = new Map<AtmospherePreset, HTMLButtonElement>();
+    for (const opt of ATMOSPHERE_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.id = `${scope}-atm-${opt.id}`;
+      btn.type = 'button';
+      btn.textContent = opt.label;
+      btn.addEventListener('click', () => {
+        this.callbacks.onSetAtmosphere(opt.id);
+      });
+      atmBtns.set(opt.id, btn);
+      atmRow.append(btn);
+    }
+    const atmCaptionEl = document.createElement('p');
+    atmCaptionEl.id = `${scope}-atm-caption`;
+    atmCaptionEl.className = 'text-[10px] leading-snug text-slate-400';
+    atmBlock.append(atmLabel, atmRow, atmCaptionEl);
+
     const brochureToggleBtn = document.createElement('button');
     brochureToggleBtn.id = `${scope}-brochure-toggle`;
     brochureToggleBtn.type = 'button';
@@ -849,6 +904,7 @@ export class TacticalShell {
       altBlock,
       refBlock,
       rcsBlock,
+      atmBlock,
       brochureToggleBtn,
       iaccsToggleBtn,
       statsGrid,
@@ -865,6 +921,8 @@ export class TacticalShell {
         quickAltBtns,
         rcsMultEl,
         rcsBtns,
+        atmBtns,
+        atmCaptionEl,
         brochureToggleBtn,
         iaccsToggleBtn,
         mythHeadlineEl,
@@ -877,7 +935,7 @@ export class TacticalShell {
   }
 
   private patchTargetRefs(refs: TargetControlRefs): void {
-    const { radars, target, showBrochure, networkedIaccs, stats } = this.state;
+    const { radars, target, showBrochure, networkedIaccs, atmosphere, stats } = this.state;
 
     refs.mythHeadlineEl.textContent = stats
       ? `${stats.coverageAreaKm2.toLocaleString()} km² · ${stats.coverageVsBrochurePct.toFixed(1)}%`
@@ -925,6 +983,23 @@ export class TacticalShell {
       btn.className = active
         ? 'w-full min-h-[44px] flex items-center justify-between px-3 rounded-xl bg-emerald-500/16 text-emerald-200 border border-emerald-500/45 cursor-pointer transition-colors'
         : 'w-full min-h-[44px] flex items-center justify-between px-3 rounded-xl bg-slate-900/65 text-slate-300 border border-slate-700/40 hover:border-slate-500/60 cursor-pointer transition-colors';
+    }
+
+    for (const opt of ATMOSPHERE_OPTIONS) {
+      const btn = refs.atmBtns.get(opt.id);
+      if (!btn) continue;
+      const active = atmosphere === opt.id;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      if (active) {
+        refs.atmCaptionEl.textContent = opt.caption;
+      }
+      btn.className = active
+        ? opt.id === 'maritime_ducting'
+          ? 'min-h-[44px] px-1.5 rounded-lg text-[11px] font-semibold bg-cyan-500/20 text-cyan-200 border border-cyan-400/50 cursor-pointer truncate'
+          : opt.id === 'monsoon_rain'
+            ? 'min-h-[44px] px-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/50 cursor-pointer truncate'
+            : 'min-h-[44px] px-1.5 rounded-lg text-[11px] font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-500/45 cursor-pointer truncate'
+        : 'min-h-[44px] px-1.5 rounded-lg text-[11px] font-medium text-slate-400 hover:text-slate-200 border border-transparent cursor-pointer truncate';
     }
 
     refs.brochureToggleBtn.setAttribute('aria-pressed', showBrochure ? 'true' : 'false');

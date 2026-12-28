@@ -18,6 +18,7 @@ import {
   MAX_WAYPOINTS,
 } from '../state/store';
 import type {
+  AtmospherePreset,
   CompactRadarV1,
   CompactScenarioV1,
   DecodedScenario,
@@ -169,6 +170,13 @@ export function encodeScenarioToCompact(input: ShareableScenarioInput): CompactS
       return [safe.lng, safe.lat] as const;
     });
 
+  const atCode: 'd' | 'm' | undefined =
+    input.atmosphere === 'maritime_ducting'
+      ? 'd'
+      : input.atmosphere === 'monsoon_rain'
+        ? 'm'
+        : undefined;
+
   const payload: CompactScenarioV1 = {
     v: 1,
     h: input.hotspotId,
@@ -176,6 +184,7 @@ export function encodeScenarioToCompact(input: ShareableScenarioInput): CompactS
     c: [center.lng, center.lat, zoom, pitch, bearing, input.camera.is3D ? 1 : 0],
     b: input.showBrochure ? 1 : 0,
     ...(input.networkedIaccs ? { i: 1 as const } : {}),
+    ...(atCode !== undefined ? { at: atCode } : {}),
     t: [targetAltM, targetRef, targetRcs],
     r: radars,
     p: {
@@ -350,6 +359,12 @@ export function decodeScenarioFromHash(hash: string): DecodeUrlStateResult {
 
   const showBrochure = parsed['b'] === 0 ? false : true;
   const networkedIaccs = parsed['i'] === 1;
+  const atmosphere: AtmospherePreset =
+    parsed['at'] === 'd'
+      ? 'maritime_ducting'
+      : parsed['at'] === 'm'
+        ? 'monsoon_rain'
+        : 'standard';
 
   let threatId: ThreatPresetId = hotspot.defaultThreatId;
   let waypoints: readonly GeoPoint[] = hotspot.sampleWaypoints.map((wp) => ({ ...wp }));
@@ -382,6 +397,7 @@ export function decodeScenarioFromHash(hash: string): DecodeUrlStateResult {
     camera,
     showBrochure,
     networkedIaccs,
+    atmosphere,
     target,
     radars,
     threatId,

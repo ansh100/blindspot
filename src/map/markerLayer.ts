@@ -76,7 +76,12 @@ export class MarkerLayer {
       record.root.setAttribute('aria-label', `${radar.label} radar site`);
       record.labelEl.textContent = radar.label;
       record.elevEl.textContent = formatElevationBadge(radar, this.elevations[radar.id]);
-      record.dotEl.dataset['category'] = radar.presetId === 'awacs' ? 'airborne' : 'ground';
+      record.dotEl.dataset['category'] =
+        radar.presetId === 'awacs'
+          ? 'airborne'
+          : radar.presetId === 'ewr_vhf'
+            ? 'ewr'
+            : 'ground';
 
       if (radar.sectorEnabled && radar.sectorWidthDeg < 360) {
         record.tickEl.style.display = 'block';
@@ -118,7 +123,12 @@ export class MarkerLayer {
 
     const dotEl = document.createElement('span');
     dotEl.className = 'radar-marker-dot';
-    dotEl.dataset['category'] = radar.presetId === 'awacs' ? 'airborne' : 'ground';
+    dotEl.dataset['category'] =
+      radar.presetId === 'awacs'
+        ? 'airborne'
+        : radar.presetId === 'ewr_vhf'
+          ? 'ewr'
+          : 'ground';
 
     hitTarget.append(ringEl, tickEl, dotEl);
     root.append(pill, hitTarget);

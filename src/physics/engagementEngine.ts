@@ -1,5 +1,6 @@
 import { RADAR_PRESETS } from '../data/radarPresets';
 import type {
+  AtmospherePreset,
   DefendedTarget,
   GeoPoint,
   InterceptorOutcome,
@@ -13,12 +14,21 @@ import type {
   TrackFile,
   TrackState,
 } from '../types';
-import { EARTH_RADIUS_M, EFFECTIVE_EARTH_RADIUS_M } from './constants';
 import {
+  DOPPLER_NOTCH_SCAN_DROP_THRESHOLD,
+  EARTH_RADIUS_M,
+  EFFECTIVE_EARTH_RADIUS_M,
+} from './constants';
+import {
+  computeDopplerNotchFactor,
+  computeTargetAspectDeg,
   effectiveRangeKmForRcs,
+  getAtmosphereParams,
   haversineDistanceMeters,
   initialBearingDeg,
   isAzimuthInSector,
+  isWithinElevationCone,
+  radarAltitudeMsl,
 } from './radarMath';
 import type { ElevationSampler } from './terrarium';
 
@@ -323,6 +333,7 @@ export function hasMissileSeekerLos(
   tgtPos: GeoPoint,
   tgtAltMsl: number,
   sampleElevation: ElevationSampler,
+  effectiveRadiusMeters: number = EFFECTIVE_EARTH_RADIUS_M,
 ): boolean {
   const distM = haversineDistanceMeters(mslPos, tgtPos);
   if (distM <= 500) {
@@ -338,8 +349,8 @@ export function hasMissileSeekerLos(
     const terrainM = sampleElevation(probePos);
     const d1 = distM * frac;
     const d2 = distM * (1 - frac);
-    // Earth bulge relative to straight chord between missile and target under 4/3-Earth
-    const bulgeM = (d1 * d2) / (2 * EFFECTIVE_EARTH_RADIUS_M);
+    // RF Earth bulge relative to straight chord between missile and target under active RF refraction
+    const bulgeM = (d1 * d2) / (2 * effectiveRadiusMeters);
     const rayAltM = mslAltMsl + (tgtAltMsl - mslAltMsl) * frac - bulgeM;
     if (terrainM > rayAltM) {
       return false;
@@ -392,6 +403,7 @@ export function computeTerminalPk(
   engagedViaDatalink: boolean,
   targetMaxManeuverG = 1.5,
   aspectCos = -1.0,
+  atmosphere: AtmospherePreset = 'standard',
 ): number {
   const peakSpeed = Math.max(300, radar.missileSpeedMps);
   const energyRatio = terminalSpeedMps / peakSpeed;
@@ -426,10 +438,17 @@ export function computeTerminalPk(
     peakSpeed,
     aspectCos,
   );
+  const rainPkFactor = getAtmosphereParams(atmosphere).bandPkFactor[radar.radarBand];
   const iaccsFactor = engagedViaDatalink ? ACTIVE_IACCS_PK_MOD : 1.0;
   const maxPk = Math.max(0.05, 1 - clamp(radar.commonModeFailureRate, 0, 0.25));
   return clamp(
-    radar.basePk * energyFactor * clutterFactor * speedFactor * nezFactor * iaccsFactor,
+    radar.basePk *
+      energyFactor *
+      clutterFactor *
+      speedFactor *
+      nezFactor *
+      rainPkFactor *
+      iaccsFactor,
     0.05,
     maxPk,
   );
@@ -516,6 +535,7 @@ export interface FlyoutSimulationOptions {
   readonly threat: ThreatProfile;
   readonly kin: PrecomputedRouteKinematics;
   readonly sampleElevation: ElevationSampler;
+  readonly atmosphere?: AtmospherePreset;
   readonly dtSec?: number;
   readonly recordTrack?: boolean;
 }
@@ -550,6 +570,8 @@ export function simulateInterceptorFlyout(
   } = options;
   const baseDt = options.dtSec ?? 0.5;
   const recordTrack = options.recordTrack ?? true;
+  const atmosphere = options.atmosphere ?? 'standard';
+  const atm = getAtmosphereParams(atmosphere);
 
   const preset = RADAR_PRESETS[battery.presetId];
   const peakSpeed = Math.max(300, battery.missileSpeedMps);
@@ -686,6 +708,7 @@ export function simulateInterceptorFlyout(
             tgt0.position,
             tgt0.altitudeMsl,
             sampleElevation,
+            atm.effectiveEarthRadiusM,
           )
         ) {
           phase = 'terminal_active';
@@ -839,6 +862,7 @@ export function simulateInterceptorFlyout(
         engagedViaDatalink,
         threat.maxManeuverG,
         aspectCos,
+        atmosphere,
       );
       const hitEnu = vAdd(pMsl, vScale(vSub(pMslNext, pMsl), segCpa.uStar));
       const hitGeo = enuToGeo(kin.origin, hitEnu);
@@ -928,12 +952,19 @@ export interface DeterministicKillChainResult {
  */
 function canBatteryLaunchAtTime(
   battery: RadarSite,
+  batteryAltMsl: number,
   tgt: TargetKinematicState,
   sample: PathSample,
   networkedIaccs: boolean,
+  effectiveRfRadiusM: number,
 ): { readonly eligible: boolean; readonly engagedViaDatalink: boolean; readonly cueingLabel: string | null } {
   const preset = RADAR_PRESETS[battery.presetId];
-  if (!battery.enabled || preset.category === 'airborne' || battery.missileSpeedMps <= 0) {
+  if (
+    !battery.enabled ||
+    preset.category === 'airborne' ||
+    preset.category === 'ewr' ||
+    battery.missileSpeedMps <= 0
+  ) {
     return { eligible: false, engagedViaDatalink: false, cueingLabel: null };
   }
   if (tgt.altitudeMsl > preset.maxCeilingMeters) {
@@ -941,6 +972,17 @@ function canBatteryLaunchAtTime(
   }
   const horizM = haversineDistanceMeters(battery.position, tgt.position);
   if (horizM < preset.minRangeKm * 1000 || horizM > battery.engagementRangeKm * 1000) {
+    return { eligible: false, engagedViaDatalink: false, cueingLabel: null };
+  }
+  if (
+    !isWithinElevationCone(
+      tgt.altitudeMsl,
+      batteryAltMsl,
+      horizM,
+      battery.maxElevationDeg,
+      effectiveRfRadiusM,
+    )
+  ) {
     return { eligible: false, engagedViaDatalink: false, cueingLabel: null };
   }
   if (battery.sectorEnabled && horizM > 1) {
@@ -983,11 +1025,14 @@ export function runDeterministicEngagement(
     readonly defendedTarget?: DefendedTarget | null;
     readonly enforceKeepOut?: boolean;
     readonly effectiveKeepOutKm?: number;
+    readonly atmosphere?: AtmospherePreset;
     readonly dtSec?: number;
   },
 ): DeterministicKillChainResult {
   const networkedIaccs = options?.networkedIaccs ?? false;
   const defendedTarget = options?.defendedTarget ?? null;
+  const atmosphere = options?.atmosphere ?? 'standard';
+  const atm = getAtmosphereParams(atmosphere);
   const effectiveKeepOutKm =
     options?.effectiveKeepOutKm !== undefined
       ? Math.max(0, options.effectiveKeepOutKm)
@@ -996,6 +1041,7 @@ export function runDeterministicEngagement(
         : 0;
   const effectiveKeepOutM = effectiveKeepOutKm * 1000;
   const dtSec = options?.dtSec ?? 0.5;
+  const threatSpeedMps = Math.max(1, (threat.speedKmh * 1000) / 3600);
 
   const emptyTrack: TrackFile = {
     state: 'none',
@@ -1022,9 +1068,10 @@ export function runDeterministicEngagement(
   }
 
   const kin = precomputeRouteKinematics(samples);
-  const samBatteries = radars.filter(
-    (r) => r.enabled && RADAR_PRESETS[r.presetId].category !== 'airborne' && r.missileSpeedMps > 0,
-  );
+  const samBatteries = radars.filter((r) => {
+    const cat = RADAR_PRESETS[r.presetId].category;
+    return r.enabled && cat !== 'airborne' && cat !== 'ewr' && r.missileSpeedMps > 0;
+  });
   if (samBatteries.length === 0) {
     return {
       interceptorFlights: [],
@@ -1037,18 +1084,23 @@ export function runDeterministicEngagement(
     };
   }
 
+  const radarById = new Map<string, RadarSite>();
   const radarLabelById = new Map<string, string>();
   const groundElevById = new Map<string, number>();
+  const antennaAltById = new Map<string, number>();
   const ammoById = new Map<string, number>();
   const channelsFreeById = new Map<string, number[]>();
   const nextLaunchAllowedById = new Map<string, number>();
   const activeEngageEndById = new Map<string, number>();
 
   for (const r of radars) {
+    radarById.set(r.id, r);
     radarLabelById.set(r.id, r.label);
   }
   for (const b of samBatteries) {
-    groundElevById.set(b.id, sampleElevation(b.position));
+    const gElev = sampleElevation(b.position);
+    groundElevById.set(b.id, gElev);
+    antennaAltById.set(b.id, radarAltitudeMsl(b, gElev));
     ammoById.set(b.id, Math.max(1, b.magazineSize));
     channelsFreeById.set(b.id, new Array<number>(Math.max(1, b.maxChannels)).fill(0));
     nextLaunchAllowedById.set(b.id, 0);
@@ -1094,7 +1146,27 @@ export function runDeterministicEngagement(
     if (!sample) continue;
 
     // 1. Scan-by-scan tracking update every 4.0 s (or immediately on first detection)
-    const isDetectedNow = sample.detectingRadarIds.length > 0;
+    // Apply Pulse-Doppler ground-clutter notch: deeply notched organic radar scans (< 0.55)
+    // count as missed scan hits unless a VHF EWR or non-notched sensor maintains track.
+    const tgtAglM = Math.max(0, tgt.altitudeMsl - tgt.terrainElevationM);
+    let cleanSensorId: string | null = null;
+    for (const rid of sample.detectingRadarIds) {
+      const rObj = radarById.get(rid);
+      if (!rObj) continue;
+      const aspectDeg = computeTargetAspectDeg(tgt.position, sample.headingDeg, rObj.position);
+      const notchFactor = computeDopplerNotchFactor(
+        rObj.radarBand,
+        tgtAglM,
+        tgt.terrainElevationM,
+        threatSpeedMps,
+        aspectDeg,
+      );
+      if (notchFactor >= DOPPLER_NOTCH_SCAN_DROP_THRESHOLD) {
+        cleanSensorId = rid;
+        break;
+      }
+    }
+    const isDetectedNow = cleanSensorId !== null;
     if (t >= nextScanTimeSec - 1e-6 || (trackState === 'none' && isDetectedNow)) {
       nextScanTimeSec = t + SCAN_REVISIT_SEC;
       scanWindow.push(isDetectedNow);
@@ -1104,7 +1176,7 @@ export function runDeterministicEngagement(
       if (isDetectedNow) {
         lastDetectedTimeSec = t;
         coastingSec = 0;
-        primarySensorId = sample.detectingRadarIds[0] ?? primarySensorId;
+        primarySensorId = cleanSensorId ?? primarySensorId;
         primarySensorLabel =
           (primarySensorId ? radarLabelById.get(primarySensorId) : null) ?? primarySensorLabel;
         estimatedPosition = tgt.position;
@@ -1160,9 +1232,11 @@ export function runDeterministicEngagement(
     for (const battery of samBatteries) {
       const check = canBatteryLaunchAtTime(
         battery,
+        antennaAltById.get(battery.id) ?? 0,
         tgt,
         sample,
         networkedIaccs,
+        atm.effectiveEarthRadiusM,
       );
       if (!check.eligible) {
         // Coasting tolerance: only reset battery readiness if track dropped or outside range
@@ -1238,6 +1312,7 @@ export function runDeterministicEngagement(
       threat,
       kin,
       sampleElevation,
+      atmosphere,
       dtSec,
       recordTrack: true,
     });

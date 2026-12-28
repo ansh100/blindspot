@@ -1,4 +1,5 @@
 import type {
+  AtmospherePreset,
   DefendedTarget,
   GeoPoint,
   KeepOutMode,
@@ -145,6 +146,8 @@ export class TerrainClient {
     radars: readonly RadarSite[],
     target: TargetProfile,
     quality: ViewshedQuality,
+    atmosphere: AtmospherePreset = 'standard',
+    threat?: ThreatProfile,
   ): number {
     if (this.latestViewshedRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -165,6 +168,8 @@ export class TerrainClient {
       radars,
       target,
       quality,
+      atmosphere,
+      threat,
     };
     this.worker.postMessage(request);
     return requestId;
@@ -178,6 +183,7 @@ export class TerrainClient {
     networkedIaccs = false,
     defendedTarget: DefendedTarget | null = null,
     effectiveKeepOutKm = 0,
+    atmosphere: AtmospherePreset = 'standard',
   ): number {
     if (this.latestPathRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -202,6 +208,7 @@ export class TerrainClient {
       networkedIaccs,
       defendedTarget,
       effectiveKeepOutKm,
+      atmosphere,
     };
     this.worker.postMessage(request);
     return requestId;
@@ -214,6 +221,7 @@ export class TerrainClient {
     waypoints: readonly GeoPoint[],
     defendedTarget: DefendedTarget | null,
     config: MonteCarloConfig,
+    atmosphere: AtmospherePreset = 'standard',
   ): number {
     if (this.latestSimRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -237,6 +245,7 @@ export class TerrainClient {
       waypoints,
       defendedTarget,
       config,
+      atmosphere,
     };
     this.worker.postMessage(request);
     return requestId;
@@ -251,6 +260,7 @@ export class TerrainClient {
     enforceKeepOut: boolean,
     networkedIaccs: boolean,
     keepOutMode?: KeepOutMode,
+    atmosphere: AtmospherePreset = 'standard',
   ): number {
     if (this.latestRoseRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -276,6 +286,7 @@ export class TerrainClient {
       enforceKeepOut,
       keepOutMode,
       networkedIaccs,
+      atmosphere,
     };
     this.worker.postMessage(request);
     return requestId;
@@ -288,6 +299,7 @@ export class TerrainClient {
     defendedTarget: DefendedTarget,
     config: SiteOptimizerConfig,
     baselineRose?: VulnerabilityRoseResult | null,
+    atmosphere: AtmospherePreset = 'standard',
   ): number {
     if (this.latestOptimizerRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -311,6 +323,7 @@ export class TerrainClient {
       defendedTarget,
       config,
       baselineRose,
+      atmosphere,
     };
     this.worker.postMessage(request);
     return requestId;

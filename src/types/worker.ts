@@ -1,5 +1,6 @@
 import type { PathAnalysisResult, ViewshedStats } from './analysis';
 import type {
+  AtmospherePreset,
   GeoPoint,
   OverlayCorners,
   RadarSite,
@@ -26,6 +27,8 @@ export type WorkerRequest =
       readonly radars: readonly RadarSite[];
       readonly target: TargetProfile;
       readonly quality: ViewshedQuality;
+      readonly atmosphere?: AtmospherePreset;
+      readonly threat?: ThreatProfile;
     }
   | {
       readonly type: 'ANALYZE_PATH';
@@ -37,6 +40,7 @@ export type WorkerRequest =
       readonly networkedIaccs?: boolean;
       readonly defendedTarget?: DefendedTarget | null;
       readonly effectiveKeepOutKm?: number;
+      readonly atmosphere?: AtmospherePreset;
     }
   | {
       readonly type: 'RUN_MONTE_CARLO';
@@ -47,6 +51,7 @@ export type WorkerRequest =
       readonly waypoints: readonly GeoPoint[];
       readonly defendedTarget: DefendedTarget | null;
       readonly config: MonteCarloConfig;
+      readonly atmosphere?: AtmospherePreset;
     }
   | {
       readonly type: 'COMPUTE_VULNERABILITY_ROSE';
@@ -59,6 +64,7 @@ export type WorkerRequest =
       readonly enforceKeepOut: boolean;
       readonly keepOutMode?: KeepOutMode;
       readonly networkedIaccs: boolean;
+      readonly atmosphere?: AtmospherePreset;
     }
   | {
       readonly type: 'OPTIMIZE_GAP_FILLER';
@@ -69,6 +75,7 @@ export type WorkerRequest =
       readonly defendedTarget: DefendedTarget;
       readonly config: SiteOptimizerConfig;
       readonly baselineRose?: VulnerabilityRoseResult | null;
+      readonly atmosphere?: AtmospherePreset;
     }
   | {
       readonly type: 'CANCEL';

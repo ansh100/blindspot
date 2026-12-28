@@ -4,6 +4,24 @@ export const EARTH_RADIUS_M = 6_371_000;
 /** 4/3-Earth effective radius in meters accounting for standard atmospheric refraction. */
 export const EFFECTIVE_EARTH_RADIUS_M = 8_495_000;
 
+/** k = 2.0 effective RF refraction radius in meters for maritime evaporation ducting. */
+export const MARITIME_DUCTING_EARTH_RADIUS_M = 12_742_000;
+
+/** Pulse-Doppler minimum detectable radial velocity (MDV) notch cutoff in m/s (90 km/h). */
+export const DOPPLER_NOTCH_MDV_MPS = 25;
+
+/** Maximum AGL altitude (meters) where overland Pulse-Doppler ground clutter notching applies. */
+export const DOPPLER_NOTCH_MAX_AGL_M = 1500;
+
+/** Minimum terrain elevation (meters MSL) treated as overland clutter (excludes open sea). */
+export const DOPPLER_NOTCH_MIN_TERRAIN_M = 5;
+
+/** Deepest beam-notch Pd multiplier at vRadial = 0 m/s. */
+export const DOPPLER_NOTCH_MIN_FACTOR = 0.3;
+
+/** Deterministic organic scan drop threshold in engagementEngine when deeply notched. */
+export const DOPPLER_NOTCH_SCAN_DROP_THRESHOLD = 0.55;
+
 /** Standard reference Radar Cross-Section (RCS) in square meters. */
 export const REFERENCE_RCS_M2 = 1.0;
 

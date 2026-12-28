@@ -217,7 +217,10 @@ describe('ViewshedWorkerEngine', () => {
 
     await Promise.resolve();
     while (deferredResolvers.length > 0) {
-      deferredResolvers.shift()?.();
+      while (deferredResolvers.length > 0) {
+        deferredResolvers.shift()?.();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
 
     await Promise.all([p1, p2]);
@@ -289,7 +292,10 @@ describe('ViewshedWorkerEngine', () => {
 
     await Promise.resolve();
     while (deferredResolvers.length > 0) {
-      deferredResolvers.shift()?.();
+      while (deferredResolvers.length > 0) {
+        deferredResolvers.shift()?.();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
 
     await Promise.all([s1, s2]);

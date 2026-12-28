@@ -1,6 +1,6 @@
 import { RADAR_PRESET_LIST, RADAR_PRESETS } from '../data';
 import {
-  effectiveRangeKmForRcs,
+  effectiveStaticRadarRangeKm,
   evaluateUndergroundMslHint,
 } from '../physics';
 import {
@@ -19,7 +19,15 @@ import {
   type MapInteractionMode,
   type RadarPatch,
 } from '../state/store';
-import type { RadarPresetId, RadarSite, TargetProfile, ViewshedQuality, ViewshedStats } from '../types';
+import type {
+  AtmospherePreset,
+  RadarPresetId,
+  RadarSite,
+  TargetProfile,
+  ThreatProfile,
+  ViewshedQuality,
+  ViewshedStats,
+} from '../types';
 
 export interface RadarPanelState {
   readonly radars: readonly RadarSite[];
@@ -27,6 +35,8 @@ export interface RadarPanelState {
   readonly selectedRadarId: string | null;
   readonly interactionMode: MapInteractionMode;
   readonly stats: ViewshedStats | null;
+  readonly atmosphere?: AtmospherePreset;
+  readonly threat?: ThreatProfile;
 }
 
 export interface RadarPanelCallbacks {
@@ -334,14 +344,17 @@ export class RadarPanel {
 
         const specEl = document.createElement('div');
         specEl.className = 'font-mono-tabular text-[10px] text-slate-400 truncate';
+        const bandTag = preset.radarBand.toUpperCase();
         specEl.textContent =
-          preset.mountReference === 'msl'
-            ? `${preset.refRangeKm}km · Air`
-            : preset.engagementRangeKm > 0 && preset.engagementRangeKm < preset.refRangeKm
-              ? `Eng ${preset.engagementRangeKm} km · Search ${preset.refRangeKm} km`
-              : preset.defaultSectorWidthDeg < 360
-                ? `${preset.refRangeKm}km · ${preset.defaultSectorWidthDeg}°`
-                : `${preset.refRangeKm}km ref`;
+          preset.category === 'ewr'
+            ? `${preset.refRangeKm}km · ${bandTag} Sensor`
+            : preset.mountReference === 'msl'
+              ? `${preset.refRangeKm}km · ${bandTag} Air`
+              : preset.engagementRangeKm > 0 && preset.engagementRangeKm < preset.refRangeKm
+                ? `Eng ${preset.engagementRangeKm}k · ${bandTag}`
+                : preset.defaultSectorWidthDeg < 360
+                  ? `${preset.refRangeKm}km · ${bandTag} ${preset.defaultSectorWidthDeg}°`
+                  : `${preset.refRangeKm}km · ${bandTag}-band`;
 
         itemBtn.append(nameEl, specEl);
         itemBtn.addEventListener('click', () => {
@@ -859,20 +872,31 @@ export class RadarPanel {
       const ref = this.cardRefs.get(radar.id);
       if (!ref) continue;
       const effRangeKm = Math.round(
-        effectiveRangeKmForRcs(radar.refRangeKm, target.rcsM2, radar.maxInstrumentalRangeKm),
+        effectiveStaticRadarRangeKm(
+          radar,
+          target,
+          state.atmosphere ?? 'standard',
+          state.threat,
+        ),
       );
       const groundElev = stats?.siteGroundElevationsM[radar.id];
+      const isEwr = RADAR_PRESETS[radar.presetId].category === 'ewr';
 
       ref.labelEl.textContent = radar.label;
       ref.labelEl.className = radar.enabled
         ? 'text-xs font-semibold text-slate-100 truncate'
         : 'text-xs font-medium text-slate-500 line-through truncate';
-      ref.rangeEl.textContent =
-        radar.engagementRangeKm > 0 && radar.engagementRangeKm < radar.refRangeKm
+      ref.rangeEl.textContent = isEwr
+        ? `${effRangeKm} km EWR`
+        : radar.engagementRangeKm > 0 && radar.engagementRangeKm < radar.refRangeKm
           ? `Eng ${radar.engagementRangeKm} · Search ${effRangeKm} km`
           : `${effRangeKm} km eff`;
       ref.elevEl.className =
-        radar.mountReference === 'msl' ? 'text-amber-300' : 'text-emerald-300';
+        radar.mountReference === 'msl'
+          ? 'text-amber-300'
+          : isEwr
+            ? 'text-violet-300'
+            : 'text-emerald-300';
       ref.elevEl.textContent =
         radar.mountReference === 'msl'
           ? `${radar.mountHeightMeters.toLocaleString()}m MSL`
@@ -886,13 +910,19 @@ export class RadarPanel {
         ? 'w-11 shrink-0 flex items-center justify-center border-l panel-divider cursor-pointer text-emerald-400 hover:bg-white/8 transition-colors'
         : 'w-11 shrink-0 flex items-center justify-center border-l panel-divider cursor-pointer text-slate-500 hover:text-slate-300 hover:bg-white/8 transition-colors';
 
-      const tags: string[] = [];
+      const tags: string[] = [
+        radar.radarBand === 'vhf' ? 'VHF' : `${radar.radarBand.toUpperCase()}-Band`,
+      ];
       if (radar.mastExtended40V6M) tags.push('40V6M 40m');
       if (radar.sectorEnabled && radar.sectorWidthDeg < 360) {
         tags.push(`${radar.sectorWidthDeg}° @ ${radar.sectorAzimuthDeg}°`);
       }
       ref.tagsEl.textContent = tags.join(' · ');
-      ref.tagsEl.className = radar.mastExtended40V6M ? 'text-amber-300' : 'text-cyan-300';
+      ref.tagsEl.className = isEwr
+        ? 'text-violet-300'
+        : radar.mastExtended40V6M
+          ? 'text-amber-300'
+          : 'text-cyan-300';
     }
 
     if (this.editorRefs) {

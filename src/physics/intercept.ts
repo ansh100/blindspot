@@ -5,21 +5,37 @@ import type {
   PathSample,
   PathSampleState,
 } from '../types/analysis';
-import type { GeoPoint, RadarSite, TargetProfile, ThreatProfile } from '../types/domain';
+import type {
+  AtmospherePreset,
+  GeoPoint,
+  RadarSite,
+  TargetProfile,
+  ThreatProfile,
+} from '../types/domain';
 import type { DefendedTarget, KeepOutMode } from '../types/simulation';
+import {
+  DOPPLER_NOTCH_SCAN_DROP_THRESHOLD,
+  EFFECTIVE_EARTH_RADIUS_M,
+} from './constants';
 import { runDeterministicEngagement } from './engagementEngine';
 import {
+  computeDopplerNotchFactor,
+  computeEffectiveRcsM2,
+  computePeakEffectiveRangeKm,
+  computeTargetAspectDeg,
   destinationPoint,
   earthCurvatureDropMeters,
   effectiveRangeKmForRcs,
   elevationAngleRad,
+  getAtmosphereParams,
   haversineDistanceMeters,
   initialBearingDeg,
   isAzimuthInSector,
+  isWithinElevationCone,
   radarAltitudeMsl,
   targetAltitudeMsl,
 } from './radarMath';
-import type { ElevationSampler } from './terrarium';
+import type { DemZoom, ElevationSampler } from './terrarium';
 
 export const IACCS_HANDOFF_LATENCY_SEC = 2.0;
 export const IACCS_PK_MODIFIER = 0.94;
@@ -80,6 +96,8 @@ export interface PathAnalysisOptions {
   readonly engagementMode?: 'active' | 'fast_screening';
   readonly defendedTarget?: DefendedTarget | null;
   readonly effectiveKeepOutKm?: number;
+  readonly atmosphere?: AtmospherePreset;
+  readonly routeDemZoom?: DemZoom;
   readonly shouldCancel?: () => boolean;
 }
 
@@ -100,7 +118,7 @@ interface PreparedRadar {
   readonly minRangeM: number;
   readonly maxCeilingM: number;
   readonly isSamBattery: boolean;
-  readonly isAirborneSensor: boolean;
+  readonly isSensorOnly: boolean;
   readonly operational: boolean;
 }
 
@@ -229,6 +247,8 @@ export function evaluateRadarPointLos(
   sampleElevation: ElevationSampler,
   rayStepMeters: number = DEFAULT_RAY_STEP_M,
   maxRaySteps: number = DEFAULT_MAX_RAY_STEPS,
+  effectiveRangeMOverride?: number,
+  effectiveRadiusMeters: number = EFFECTIVE_EARTH_RADIUS_M,
 ): RadarLosEvaluation {
   if (!prepared.operational) {
     return {
@@ -240,8 +260,9 @@ export function evaluateRadarPointLos(
     };
   }
 
+  const activeRangeM = effectiveRangeMOverride ?? prepared.effectiveRangeM;
   const distanceM = haversineDistanceMeters(prepared.radar.position, targetPoint);
-  if (distanceM > prepared.effectiveRangeM) {
+  if (distanceM > activeRangeM) {
     return {
       visible: false,
       inRangeAndSector: false,
@@ -271,6 +292,25 @@ export function evaluateRadarPointLos(
 
   const slantRangeM = Math.hypot(distanceM, targetMsl - prepared.antennaAltMsl);
 
+  // Enforce overhead cone of silence (elevationAngle <= maxElevationDeg).
+  if (
+    !isWithinElevationCone(
+      targetMsl,
+      prepared.antennaAltMsl,
+      distanceM,
+      prepared.radar.maxElevationDeg,
+      effectiveRadiusMeters,
+    )
+  ) {
+    return {
+      visible: false,
+      inRangeAndSector: true,
+      distanceM,
+      slantRangeM,
+      minVisibleAltitudeMsl: null,
+    };
+  }
+
   if (distanceM < 1) {
     const visible = targetMsl > targetTerrainM;
     return {
@@ -293,16 +333,26 @@ export function evaluateRadarPointLos(
     const d = k * stepM;
     const pt = destinationPoint(prepared.radar.position, bearing, d);
     const terrainM = sampleElevation(pt);
-    const angle = elevationAngleRad(terrainM, prepared.antennaAltMsl, d);
+    const angle = elevationAngleRad(
+      terrainM,
+      prepared.antennaAltMsl,
+      d,
+      effectiveRadiusMeters,
+    );
     if (angle > maxTerrainAngle) {
       maxTerrainAngle = angle;
     }
   }
 
-  const targetAngle = elevationAngleRad(targetMsl, prepared.antennaAltMsl, distanceM);
+  const targetAngle = elevationAngleRad(
+    targetMsl,
+    prepared.antennaAltMsl,
+    distanceM,
+    effectiveRadiusMeters,
+  );
   const visible = targetMsl > targetTerrainM && targetAngle > maxTerrainAngle;
 
-  const dropM = earthCurvatureDropMeters(distanceM);
+  const dropM = earthCurvatureDropMeters(distanceM, effectiveRadiusMeters);
   const horizonFloorMsl = Number.isFinite(maxTerrainAngle)
     ? prepared.antennaAltMsl + dropM + Math.tan(maxTerrainAngle) * distanceM
     : targetTerrainM;
@@ -339,6 +389,8 @@ export function analyzeAttackPath(
   const defendedTarget = options?.defendedTarget ?? null;
   const effectiveKeepOutKm = Math.max(0, options?.effectiveKeepOutKm ?? 0);
   const effectiveKeepOutM = effectiveKeepOutKm * 1000;
+  const atmosphere = options?.atmosphere ?? 'standard';
+  const atm = getAtmosphereParams(atmosphere);
 
   const routePoints = sampleRouteWaypoints(
     waypoints,
@@ -391,14 +443,10 @@ export function analyzeAttackPath(
       const preset = RADAR_PRESETS[radar.presetId];
       const groundElevM = sampleElevation(radar.position);
       const antennaAltMsl = radarAltitudeMsl(radar, groundElevM);
-      const effectiveRangeKm = effectiveRangeKmForRcs(
-        radar.refRangeKm,
-        target.rcsM2,
-        radar.maxInstrumentalRangeKm,
-      );
-      const effectiveRangeM = effectiveRangeKm * 1000;
-      const isAirborneSensor = preset.category === 'airborne';
-      const isSamBattery = !isAirborneSensor && radar.missileSpeedMps > 0;
+      const peakRangeKm = computePeakEffectiveRangeKm(radar, target.rcsM2, threat, atmosphere);
+      const effectiveRangeM = peakRangeKm * 1000;
+      const isSensorOnly = preset.category === 'airborne' || preset.category === 'ewr';
+      const isSamBattery = !isSensorOnly && radar.missileSpeedMps > 0;
       const engagementRangeKm =
         radar.engagementRangeKm > 0 ? radar.engagementRangeKm : radar.refRangeKm;
       const engagementRangeM = isSamBattery ? engagementRangeKm * 1000 : 0;
@@ -414,7 +462,7 @@ export function analyzeAttackPath(
         minRangeM: preset.minRangeKm * 1000,
         maxCeilingM: preset.maxCeilingMeters,
         isSamBattery,
-        isAirborneSensor,
+        isSensorOnly,
         operational,
       };
     });
@@ -497,9 +545,20 @@ export function analyzeAttackPath(
     const organicLockSet = new Set<string>();
     let nearestDetectingRangeKm: number | null = null;
     let minVisibleAltitudeMsl: number | null = null;
+    let hasCleanUnnotchedDetect = false;
+    let hasNotchedDetect = false;
+    const tgtAglM = Math.max(0, tgtMsl - terrainElevationM);
 
-    // Pass 1: Evaluate organic radar LOS for every enabled sensor/SAM.
+    // Pass 1: Evaluate organic aspect-dependent RF LOS + overhead cone for every enabled sensor/SAM.
     for (const pr of preparedRadars) {
+      const aspectDeg = computeTargetAspectDeg(pt.position, pt.headingDeg, pr.radar.position);
+      const effRcsM2 = computeEffectiveRcsM2(target.rcsM2, threat, pr.radar.radarBand, aspectDeg);
+      const bandRain = atm.bandRangeFactor[pr.radar.radarBand];
+      const dynamicRangeM =
+        effectiveRangeKmForRcs(pr.radar.refRangeKm, effRcsM2, pr.radar.maxInstrumentalRangeKm) *
+        bandRain *
+        1000;
+
       const los = evaluateRadarPointLos(
         pr,
         pt.position,
@@ -508,6 +567,8 @@ export function analyzeAttackPath(
         sampleElevation,
         rayStepM,
         maxRaySteps,
+        dynamicRangeM,
+        atm.effectiveEarthRadiusM,
       );
 
       if (los.inRangeAndSector && los.minVisibleAltitudeMsl !== null) {
@@ -523,9 +584,22 @@ export function analyzeAttackPath(
         continue;
       }
 
+      const notchFactor = computeDopplerNotchFactor(
+        pr.radar.radarBand,
+        tgtAglM,
+        terrainElevationM,
+        speedMps,
+        aspectDeg,
+      );
+      if (notchFactor < DOPPLER_NOTCH_SCAN_DROP_THRESHOLD) {
+        hasNotchedDetect = true;
+      } else {
+        hasCleanUnnotchedDetect = true;
+      }
+
       detectingRadarIds.push(pr.radar.id);
       detectingLabels.push(pr.radar.label);
-      if (pr.isAirborneSensor || primaryCueingLabel === null) {
+      if (pr.isSensorOnly || primaryCueingLabel === null) {
         primaryCueingLabel = pr.radar.label;
       }
 
@@ -695,6 +769,7 @@ export function analyzeAttackPath(
       remoteLockingRadarIds,
       cueingSensorLabels: detectingLabels,
       nearestDetectingRangeKm,
+      inDopplerNotch: hasNotchedDetect && !hasCleanUnnotchedDetect,
     });
   }
 
@@ -728,6 +803,7 @@ export function analyzeAttackPath(
           networkedIaccs,
           defendedTarget,
           effectiveKeepOutKm,
+          atmosphere,
           dtSec: 0.5,
         })
       : null;
@@ -1051,6 +1127,7 @@ export function analyzeAttackPath(
     interceptorFlights: activeRun?.interceptorFlights ?? [],
     threatDestroyedTimeSec: activeRun?.threatDestroyedTimeSec ?? null,
     firstFirmTrackTimeSec: activeRun?.firstFirmTrackTimeSec ?? null,
+    routeDemZoom: options?.routeDemZoom,
     computeTimeMs,
   };
 }

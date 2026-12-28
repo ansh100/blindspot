@@ -1,4 +1,5 @@
 import type {
+  AtmospherePreset,
   GeoPoint,
   HotspotId,
   RadarPresetId,
@@ -39,6 +40,7 @@ export interface CompactScenarioV1 {
   readonly c: CompactCameraV1;
   readonly b: 0 | 1;
   readonly i?: 0 | 1;
+  readonly at?: 'd' | 'm';
   readonly t: readonly [altM: number, ref: 'a' | 'm', rcs: number];
   readonly r: readonly CompactRadarV1[];
   readonly p?: {
@@ -61,6 +63,7 @@ export interface ShareableScenarioInput {
   readonly camera: ScenarioCameraSnapshot;
   readonly showBrochure: boolean;
   readonly networkedIaccs?: boolean;
+  readonly atmosphere?: AtmospherePreset;
   readonly target: TargetProfile;
   readonly radars: readonly RadarSite[];
   readonly threatId: ThreatPresetId;
@@ -73,6 +76,7 @@ export interface DecodedScenario {
   readonly camera: ScenarioCameraSnapshot;
   readonly showBrochure: boolean;
   readonly networkedIaccs: boolean;
+  readonly atmosphere: AtmospherePreset;
   readonly target: TargetProfile;
   readonly radars: readonly RadarSite[];
   readonly threatId: ThreatPresetId;

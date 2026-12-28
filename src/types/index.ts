@@ -1,5 +1,7 @@
 export type {
   AltitudeReference,
+  AspectRcsMultipliers,
+  AtmospherePreset,
   GeoPoint,
   GuidanceType,
   HotspotId,
@@ -7,6 +9,7 @@ export type {
   LngLatTuple,
   MobileSheetSnap,
   OverlayCorners,
+  RadarBand,
   RadarCategory,
   RadarPreset,
   RadarPresetId,
