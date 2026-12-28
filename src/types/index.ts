@@ -34,4 +34,12 @@ export type {
   WorkerResponse,
 } from './worker';
 
-export type { CompactRadarV1, CompactScenarioV1 } from './urlState';
+export type {
+  CompactCameraV1,
+  CompactRadarV1,
+  CompactScenarioV1,
+  DecodedScenario,
+  DecodeUrlStateResult,
+  ScenarioCameraSnapshot,
+  ShareableScenarioInput,
+} from './urlState';

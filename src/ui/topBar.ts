@@ -6,6 +6,9 @@ export interface TopBarCallbacks {
   readonly onToggleSidebar: () => void;
   readonly onToggleBrochure: () => void;
   readonly onToggle3D: () => void;
+  readonly onShare: () => void;
+  readonly onExportCard: () => void;
+  readonly onOpenInfo: () => void;
 }
 
 export class TopBar {
@@ -16,6 +19,10 @@ export class TopBar {
   private readonly sidebarToggleBtn: HTMLButtonElement;
   private readonly brochureBtn: HTMLButtonElement;
   private readonly terrain3dBtn: HTMLButtonElement;
+  private readonly shareBtn: HTMLButtonElement;
+  private readonly exportBtn: HTMLButtonElement;
+  private readonly exportLabelEl: HTMLElement;
+  private readonly infoBtn: HTMLButtonElement;
   private readonly statusPill: HTMLElement;
 
   constructor(
@@ -27,19 +34,19 @@ export class TopBar {
     this.element = document.createElement('header');
     this.element.id = 'top-bar';
     this.element.className =
-      'fixed top-0 left-0 right-0 z-30 flex items-center justify-between gap-2 px-3 md:px-4 pointer-events-none';
+      'fixed top-0 left-0 right-0 z-30 flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3 md:px-4 pointer-events-none';
     this.element.style.paddingTop = 'calc(var(--safe-top) + 10px)';
 
     // Left cluster: brand + desktop sidebar toggle
     const leftGroup = document.createElement('div');
     leftGroup.className =
-      'tactical-surface pointer-events-auto flex items-center gap-2 rounded-xl px-2.5 h-11 shadow-lg shadow-black/40 shrink-0';
+      'tactical-surface pointer-events-auto flex items-center gap-1.5 sm:gap-2 rounded-xl px-2 sm:px-2.5 h-11 shadow-lg shadow-black/40 shrink-0';
 
     const logoWrap = document.createElement('div');
-    logoWrap.className = 'flex items-center gap-2 pr-1';
+    logoWrap.className = 'flex items-center gap-1.5 sm:gap-2 pr-0.5 sm:pr-1';
     const iconSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     iconSvg.setAttribute('viewBox', '0 0 24 24');
-    iconSvg.setAttribute('class', 'w-5 h-5 shrink-0');
+    iconSvg.setAttribute('class', 'w-4 h-4 sm:w-5 sm:h-5 shrink-0');
     iconSvg.setAttribute('fill', 'none');
     iconSvg.innerHTML =
       '<circle cx="12" cy="12" r="8" stroke="#475569" stroke-width="1.6"/>' +
@@ -49,7 +56,7 @@ export class TopBar {
 
     const title = document.createElement('h1');
     title.className =
-      'text-[13px] font-semibold tracking-[0.16em] text-slate-100 leading-none select-none';
+      'text-[11px] sm:text-[13px] font-semibold tracking-[0.12em] sm:tracking-[0.16em] text-slate-100 leading-none select-none';
     title.textContent = 'BLINDSPOT';
 
     logoWrap.append(iconSvg, title);
@@ -76,10 +83,10 @@ export class TopBar {
 
     leftGroup.append(logoWrap, divider, this.sidebarToggleBtn);
 
-    // Right cluster: desktop hotspot quick buttons + mobile select
+    // Right cluster: desktop hotspot quick buttons + mobile select + Share / Export / Info actions
     const rightGroup = document.createElement('div');
     rightGroup.className =
-      'tactical-surface pointer-events-auto flex items-center gap-1 rounded-xl p-1 h-11 shadow-lg shadow-black/40 min-w-0';
+      'tactical-surface pointer-events-auto flex items-center gap-0.5 sm:gap-1 rounded-xl p-1 h-11 shadow-lg shadow-black/40 min-w-0';
 
     const pillsRow = document.createElement('div');
     pillsRow.className = 'hidden lg:flex items-center gap-1';
@@ -104,12 +111,12 @@ export class TopBar {
     this.selectEl.id = 'hotspot-select';
     this.selectEl.setAttribute('aria-label', 'Select theater hotspot');
     this.selectEl.className =
-      'hotspot-select lg:hidden bg-transparent text-slate-100 text-xs font-medium h-9 px-2.5 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500/60 cursor-pointer max-w-[165px] truncate';
+      'hotspot-select lg:hidden bg-transparent text-slate-100 text-[11px] sm:text-xs font-medium h-9 pl-2 pr-6 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500/60 cursor-pointer max-w-[100px] sm:max-w-[150px] truncate';
 
     for (const hotspot of hotspots) {
       const opt = document.createElement('option');
       opt.value = hotspot.id;
-      opt.textContent = hotspot.name;
+      opt.textContent = hotspot.shortName;
       opt.className = 'bg-[#0f141b] text-slate-100';
       this.selectEl.append(opt);
     }
@@ -121,7 +128,64 @@ export class TopBar {
       }
     });
 
-    rightGroup.append(pillsRow, this.selectEl);
+    const actionDivider = document.createElement('span');
+    actionDivider.className = 'w-px h-5 bg-slate-600/40 mx-0.5 shrink-0';
+
+    this.shareBtn = document.createElement('button');
+    this.shareBtn.id = 'share-scenario-btn';
+    this.shareBtn.type = 'button';
+    this.shareBtn.title = 'Copy shareable scenario link';
+    this.shareBtn.setAttribute('aria-label', 'Share scenario link');
+    this.shareBtn.className =
+      'inline-flex items-center justify-center gap-1.5 min-w-[36px] h-9 px-1.5 sm:px-2.5 rounded-lg text-xs font-medium text-emerald-300 bg-emerald-500/12 border border-emerald-500/30 hover:bg-emerald-500/22 transition-colors cursor-pointer whitespace-nowrap shrink-0';
+    this.shareBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+      '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>' +
+      '<line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>' +
+      '</svg>' +
+      '<span class="hidden sm:inline">Share</span>';
+    this.shareBtn.addEventListener('click', () => {
+      callbacks.onShare();
+    });
+
+    this.exportBtn = document.createElement('button');
+    this.exportBtn.id = 'export-card-btn';
+    this.exportBtn.type = 'button';
+    this.exportBtn.title = 'Export 16:9 tactical PNG card';
+    this.exportBtn.setAttribute('aria-label', 'Export tactical PNG card');
+    this.exportBtn.className =
+      'inline-flex items-center justify-center gap-1.5 min-w-[36px] h-9 px-1.5 md:px-2.5 rounded-lg text-xs font-medium text-slate-200 hover:text-white bg-white/5 hover:bg-white/12 border border-slate-600/40 transition-colors cursor-pointer whitespace-nowrap shrink-0';
+    this.exportBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>' +
+      '<circle cx="12" cy="13" r="4"/>' +
+      '</svg>';
+    this.exportLabelEl = document.createElement('span');
+    this.exportLabelEl.className = 'hidden md:inline';
+    this.exportLabelEl.textContent = 'Export Card';
+    this.exportBtn.append(this.exportLabelEl);
+    this.exportBtn.addEventListener('click', () => {
+      callbacks.onExportCard();
+    });
+
+    this.infoBtn = document.createElement('button');
+    this.infoBtn.id = 'info-modal-btn';
+    this.infoBtn.type = 'button';
+    this.infoBtn.title = 'Physics model & disclaimer';
+    this.infoBtn.setAttribute('aria-label', 'Physics model and disclaimer');
+    this.infoBtn.className =
+      'inline-flex items-center justify-center min-w-[36px] h-9 px-1 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0';
+    this.infoBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+      '<circle cx="12" cy="12" r="9"/>' +
+      '<path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2-3 4"/>' +
+      '<line x1="12" y1="17" x2="12.01" y2="17"/>' +
+      '</svg>';
+    this.infoBtn.addEventListener('click', () => {
+      callbacks.onOpenInfo();
+    });
+
+    rightGroup.append(pillsRow, this.selectEl, actionDivider, this.shareBtn, this.exportBtn, this.infoBtn);
     this.element.append(leftGroup, rightGroup);
 
     // Floating single-instance map controls strip (Brochure Rings, 2D/3D Terrain, DEM status)
@@ -166,6 +230,13 @@ export class TopBar {
     this.setActiveHotspot(initialHotspotId);
     this.setBrochureActive(true);
     this.setTerrain3DActive(false);
+  }
+
+  setExportingCard(busy: boolean): void {
+    this.exportBtn.disabled = busy;
+    this.exportBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
+    this.exportLabelEl.textContent = busy ? 'Exporting…' : 'Export Card';
+    this.exportBtn.style.opacity = busy ? '0.6' : '1';
   }
 
   setActiveHotspot(hotspotId: HotspotId): void {

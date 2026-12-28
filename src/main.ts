@@ -9,6 +9,7 @@ import {
   addWaypointToState,
   clearWaypointsInState,
   createInitialScenarioState,
+  createScenarioStateFromDecoded,
   deleteRadarFromState,
   type PlaybackSpeed,
   type RadarPatch,
@@ -20,11 +21,51 @@ import {
   updateRadarInState,
 } from './state/store';
 import type { GeoPoint, TargetProfile, ThreatPresetId, ViewshedQuality } from './types';
+import { exportTacticalCard } from './ui/cardExporter';
+import { PhysicsInfoModal } from './ui/infoModal';
 import { LocationSearchControl } from './ui/locationSearch';
 import { PlacementBanner } from './ui/placementBanner';
 import { ProfileChart } from './ui/profileChart';
 import { TacticalShell } from './ui/shell';
+import { ToastBanner } from './ui/toast';
+import { decodeScenarioFromHash, encodeScenarioToHash } from './utils/urlState';
 import { TerrainClient } from './workers/terrainClient';
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback for iOS Safari / non-secure contexts.
+    }
+  }
+
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '-9999px';
+    textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
+    document.body.append(textarea);
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    const copied = document.execCommand('copy');
+    textarea.remove();
+    return copied;
+  } catch {
+    return false;
+  }
+}
+
+function clearLocationHash(): void {
+  if (window.location.hash.length > 0) {
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+  }
+}
 
 function bootstrap(): void {
   const appRoot = document.getElementById('app');
@@ -36,12 +77,22 @@ function bootstrap(): void {
   mapContainer.id = 'map-container';
   appRoot.append(mapContainer);
 
-  const store = new ScenarioStore(createInitialScenarioState(DEFAULT_HOTSPOT));
-  const mapController = new MapController(mapContainer, DEFAULT_HOTSPOT);
+  const initialDecoded = decodeScenarioFromHash(window.location.hash);
+  const initialState =
+    initialDecoded.kind === 'ok'
+      ? createScenarioStateFromDecoded(initialDecoded.scenario)
+      : createInitialScenarioState(DEFAULT_HOTSPOT);
+  const initialCamera = initialDecoded.kind === 'ok' ? initialDecoded.scenario.camera : undefined;
+
+  const store = new ScenarioStore(initialState);
+  const mapController = new MapController(mapContainer, initialState.hotspot, initialCamera);
   const map = mapController.getMap();
   const overlayLayer = new OverlayLayer(map);
   const pathLayer = new PathLayer(map);
+  const toast = new ToastBanner();
+  const infoModal = new PhysicsInfoModal();
 
+  let lastWrittenHash = window.location.hash;
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingQuality: ViewshedQuality | null = null;
   let pathTimer: ReturnType<typeof setTimeout> | null = null;
@@ -205,6 +256,94 @@ function bootstrap(): void {
     }
   };
 
+  const handleShareScenario = async (): Promise<void> => {
+    const s = store.getState();
+    const hash = encodeScenarioToHash({
+      hotspotId: s.hotspot.id,
+      customTitle: s.customTitle,
+      camera: mapController.getFullCameraState(),
+      showBrochure: s.showBrochure,
+      target: s.target,
+      radars: s.radars,
+      threatId: s.threatId,
+      waypoints: s.waypoints,
+    });
+    lastWrittenHash = hash;
+    window.history.replaceState(null, '', hash);
+
+    const shareUrl = window.location.href;
+    const copied = await copyTextToClipboard(shareUrl);
+    const title = s.customTitle ?? s.hotspot.name;
+
+    const isCoarseTouch = window.matchMedia('(pointer: coarse)').matches;
+    const canNativeShare = isCoarseTouch && typeof navigator.share === 'function';
+    const action = canNativeShare
+      ? {
+          label: 'Share Sheet',
+          onClick: () => {
+            void navigator
+              .share({
+                title: `BlindSpot — ${title}`,
+                text: `Inspect this terrain-masked radar coverage scenario for ${title}.`,
+                url: shareUrl,
+              })
+              .catch(() => {
+                // Ignore user cancellation
+              });
+          },
+        }
+      : undefined;
+
+    if (copied) {
+      toast.show('Scenario link copied', { tone: 'success', durationMs: 4200, action });
+    } else {
+      toast.show('Share URL updated in address bar', { tone: 'info', durationMs: 4500, action });
+    }
+  };
+
+  const handleExportCard = async (): Promise<void> => {
+    shell.setExportingCard(true);
+    try {
+      const result = await exportTacticalCard(map, store.getState());
+      const isCoarseTouch = window.matchMedia('(pointer: coarse)').matches;
+      const canShareFile =
+        !result.sharedNatively &&
+        isCoarseTouch &&
+        typeof navigator.canShare === 'function' &&
+        typeof navigator.share === 'function' &&
+        navigator.canShare({ files: [result.file] });
+
+      const action = canShareFile
+        ? {
+            label: 'Share PNG',
+            onClick: () => {
+              void navigator
+                .share({
+                  files: [result.file],
+                  title: 'BlindSpot Tactical Card',
+                })
+                .catch(() => {
+                  // Ignore cancellation
+                });
+            },
+          }
+        : undefined;
+
+      toast.show(
+        result.sharedNatively
+          ? 'Tactical card ready to share'
+          : `Tactical card exported (${result.width}×${result.height} PNG)`,
+        { tone: 'success', durationMs: 4500, action },
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to capture map canvas';
+      console.warn('BlindSpot export warning:', msg);
+      toast.show('Card export failed — please try again', { tone: 'warning', durationMs: 4800 });
+    } finally {
+      shell.setExportingCard(false);
+    }
+  };
+
   const locationSearch = new LocationSearchControl({
     onSelectLocation: (result) => {
       shell.collapseMobileSheet();
@@ -315,6 +454,8 @@ function bootstrap(): void {
     {
       onSelectHotspot: (hotspotId) => {
         stopPlaybackLoop();
+        clearLocationHash();
+        lastWrittenHash = '';
         const hotspot = HOTSPOT_MAP[hotspotId];
         const prevProfileOpen = store.getState().profileOpen;
         store.setState({
@@ -450,6 +591,15 @@ function bootstrap(): void {
           shell.collapseMobileSheet();
         }
       },
+      onShare: () => {
+        void handleShareScenario();
+      },
+      onExportCard: () => {
+        void handleExportCard();
+      },
+      onOpenInfo: () => {
+        infoModal.open();
+      },
       onDesktopSidebarChange: (expanded) => {
         profileChart.setDesktopSidebarExpanded(expanded);
       },
@@ -462,6 +612,8 @@ function bootstrap(): void {
     placementBanner.element,
     profileChart.togglePillEl,
     profileChart.drawerEl,
+    toast.element,
+    infoModal.element,
   );
 
   let prevPlayingProgressOnly = -1;
@@ -493,10 +645,50 @@ function bootstrap(): void {
 
   const handleKeydown = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') {
+      if (infoModal.isOpen()) {
+        infoModal.close();
+        return;
+      }
       cancelInteractionMode();
     }
   };
   window.addEventListener('keydown', handleKeydown);
+
+  const handleHashChange = (): void => {
+    const nextHash = window.location.hash;
+    if (nextHash === lastWrittenHash) {
+      return;
+    }
+    lastWrittenHash = nextHash;
+
+    const decoded = decodeScenarioFromHash(nextHash);
+    if (decoded.kind === 'none') {
+      return;
+    }
+
+    stopPlaybackLoop();
+    if (decoded.kind === 'corrupted') {
+      const fallback = createInitialScenarioState(DEFAULT_HOTSPOT);
+      store.setState(fallback);
+      mapController.flyToHotspot(DEFAULT_HOTSPOT);
+      overlayLayer.setBrochureVisible(fallback.showBrochure);
+      syncMapVectors();
+      scheduleViewshed('full');
+      toast.show('Shared link was incomplete — loaded default theater', {
+        tone: 'warning',
+        durationMs: 5500,
+      });
+      return;
+    }
+
+    const restored = createScenarioStateFromDecoded(decoded.scenario);
+    store.setState(restored);
+    mapController.applyCameraSnapshot(decoded.scenario.camera);
+    overlayLayer.setBrochureVisible(restored.showBrochure);
+    syncMapVectors();
+    scheduleViewshed('full');
+  };
+  window.addEventListener('hashchange', handleHashChange);
 
   // Initial visual payoff: viewshed, brochure rings, markers, and default attack vector!
   overlayLayer.setBrochureVisible(store.getState().showBrochure);
@@ -504,6 +696,13 @@ function bootstrap(): void {
   profileChart.update(store.getState().pathAnalysis, 0, false);
   dispatchViewshed('full');
   dispatchPathAnalysis();
+
+  if (initialDecoded.kind === 'corrupted') {
+    toast.show('Shared link was incomplete — loaded default theater', {
+      tone: 'warning',
+      durationMs: 5500,
+    });
+  }
 
   window.addEventListener(
     'beforeunload',
@@ -516,9 +715,12 @@ function bootstrap(): void {
         clearTimeout(pathTimer);
       }
       window.removeEventListener('keydown', handleKeydown);
+      window.removeEventListener('hashchange', handleHashChange);
       unsubscribeStore();
       unsubscribeMapClick();
       unsubscribeView();
+      toast.destroy();
+      infoModal.destroy();
       profileChart.destroy();
       locationSearch.destroy();
       pathLayer.destroy();

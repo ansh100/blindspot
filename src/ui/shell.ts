@@ -80,6 +80,9 @@ export interface TacticalShellCallbacks {
   readonly onResetRoute: () => void;
   readonly onClearRoute: () => void;
   readonly onToggleProfile: () => void;
+  readonly onShare: () => void;
+  readonly onExportCard: () => void;
+  readonly onOpenInfo: () => void;
   readonly onDesktopSidebarChange?: (expanded: boolean) => void;
 }
 
@@ -175,6 +178,9 @@ export class TacticalShell {
         onToggleSidebar: () => this.toggleDesktopSidebar(),
         onToggleBrochure: () => callbacks.onToggleBrochure(),
         onToggle3D: () => callbacks.onToggle3D(),
+        onShare: () => callbacks.onShare(),
+        onExportCard: () => callbacks.onExportCard(),
+        onOpenInfo: () => callbacks.onOpenInfo(),
       },
       searchToggleBtn,
     );
@@ -378,12 +384,16 @@ export class TacticalShell {
     this.topBar.setViewshedStatus(this.state.statusText, this.state.statusTone);
   }
 
+  setExportingCard(busy: boolean): void {
+    this.topBar.setExportingCard(busy);
+  }
+
   private updatePeekMeta(): void {
     const activeCount = this.state.radars.filter((r) => r.enabled).length;
     const pctPart = this.state.stats
       ? ` · ${this.state.stats.coverageVsBrochurePct.toFixed(1)}%`
       : '';
-    this.mobilePeekTitle.textContent = this.state.hotspot.name;
+    this.mobilePeekTitle.textContent = this.state.customTitle ?? this.state.hotspot.name;
     this.mobilePeekMeta.textContent =
       `${activeCount} sites · ${this.state.target.altitudeMeters.toLocaleString()}m ${this.state.target.altitudeReference.toUpperCase()}${pctPart}`;
   }
@@ -398,11 +408,12 @@ export class TacticalShell {
 
   updateState(next: ScenarioState, options?: { readonly forceRebuild?: boolean }): void {
     const hotspotChanged = this.state.hotspot.id !== next.hotspot.id;
+    const titleChanged = this.state.customTitle !== next.customTitle;
     this.state = next;
     this.syncTopBar();
     this.updatePeekMeta();
 
-    const force = (options?.forceRebuild ?? false) || hotspotChanged;
+    const force = (options?.forceRebuild ?? false) || hotspotChanged || titleChanged;
 
     if (this.activeTab === 'radars') {
       const panelState = {
@@ -534,7 +545,7 @@ export class TacticalShell {
 
     const name = document.createElement('h2');
     name.className = 'text-base font-semibold text-slate-100 leading-snug';
-    name.textContent = hotspot.name;
+    name.textContent = this.state.customTitle ?? hotspot.name;
 
     const desc = document.createElement('p');
     desc.className = 'text-xs leading-relaxed text-slate-400';

@@ -7,7 +7,7 @@ import {
 } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { TERRARIUM_URL_TEMPLATE } from '../physics';
-import type { GeoPoint, HotspotPreset } from '../types';
+import type { GeoPoint, HotspotPreset, ScenarioCameraSnapshot } from '../types';
 
 export const OPENFREEMAP_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
 
@@ -35,14 +35,24 @@ export class MapController {
   private terrain3d = false;
   private terrainSourcesReady = false;
 
-  constructor(container: HTMLElement, initialHotspot: HotspotPreset) {
+  constructor(
+    container: HTMLElement,
+    initialHotspot: HotspotPreset,
+    initialCamera?: ScenarioCameraSnapshot,
+  ) {
     ensureMapLibreWorker();
+
+    this.terrain3d = initialCamera?.is3D ?? false;
 
     this.map = new MapLibreMap({
       container,
       style: OPENFREEMAP_DARK_STYLE_URL,
-      center: [initialHotspot.camera.center[0], initialHotspot.camera.center[1]],
-      zoom: initialHotspot.camera.zoom,
+      center: initialCamera
+        ? [initialCamera.center.lng, initialCamera.center.lat]
+        : [initialHotspot.camera.center[0], initialHotspot.camera.center[1]],
+      zoom: initialCamera?.zoom ?? initialHotspot.camera.zoom,
+      pitch: initialCamera?.pitch ?? 0,
+      bearing: initialCamera?.bearing ?? 0,
       minZoom: 2,
       maxZoom: 16,
       maxPitch: 75,
@@ -136,6 +146,32 @@ export class MapController {
       lng: center.lng,
       zoom: this.map.getZoom(),
     };
+  }
+
+  getFullCameraState(): ScenarioCameraSnapshot {
+    const center = this.map.getCenter();
+    return {
+      center: { lat: center.lat, lng: center.lng },
+      zoom: this.map.getZoom(),
+      pitch: this.map.getPitch(),
+      bearing: this.map.getBearing(),
+      is3D: this.terrain3d,
+    };
+  }
+
+  applyCameraSnapshot(camera: ScenarioCameraSnapshot): void {
+    this.terrain3d = camera.is3D;
+    if (this.terrainSourcesReady) {
+      this.map.setTerrain(
+        camera.is3D ? { source: TERRAIN_DEM_SOURCE_ID, exaggeration: 1.5 } : null,
+      );
+    }
+    this.map.jumpTo({
+      center: [camera.center.lng, camera.center.lat],
+      zoom: camera.zoom,
+      pitch: camera.pitch,
+      bearing: camera.bearing,
+    });
   }
 
   getCenterPoint(): GeoPoint {

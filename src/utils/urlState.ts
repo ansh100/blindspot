@@ -1,0 +1,389 @@
+import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string';
+import {
+  clampAltitude,
+  clampRcs,
+  createRadarFromPreset,
+  DEFAULT_HOTSPOT,
+  HOTSPOT_MAP,
+  isHotspotId,
+  MAX_LAT,
+  MIN_LAT,
+  RADAR_PRESETS,
+  RCS_PRESETS,
+  THREAT_PRESETS,
+} from '../data';
+import {
+  applyRadarPatch,
+  MAX_RADARS,
+  MAX_WAYPOINTS,
+} from '../state/store';
+import type {
+  CompactRadarV1,
+  CompactScenarioV1,
+  DecodedScenario,
+  DecodeUrlStateResult,
+  GeoPoint,
+  HotspotId,
+  RadarPresetId,
+  RadarSite,
+  RcsPresetId,
+  ScenarioCameraSnapshot,
+  ShareableScenarioInput,
+  TargetProfile,
+  ThreatPresetId,
+} from '../types';
+
+export const URL_STATE_PARAM = 's';
+export const MAX_ENCODED_STATE_LEN = 16384;
+export const MAX_CUSTOM_TITLE_LEN = 60;
+export const MIN_ZOOM = 2;
+export const MAX_ZOOM = 16;
+export const MIN_PITCH = 0;
+export const MAX_PITCH = 75;
+
+function roundTo(value: number, decimals: number): number {
+  const factor = 10 ** decimals;
+  const rounded = Math.round(value * factor) / factor;
+  return rounded === 0 ? 0 : rounded;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function normalizeLng(lng: number): number {
+  const wrapped = ((((lng + 180) % 360) + 360) % 360) - 180;
+  return wrapped === 0 ? 0 : wrapped;
+}
+
+function normalizeBearing(bearing: number): number {
+  const wrapped = ((((bearing + 180) % 360) + 360) % 360) - 180;
+  return wrapped === 0 ? 0 : wrapped;
+}
+
+function sanitizeText(input: string, maxLen: number): string {
+  // Strip ASCII control characters to keep UI titles and radar labels clean.
+  let cleaned = '';
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      cleaned += input[i] ?? '';
+    }
+  }
+  return cleaned.trim().slice(0, maxLen);
+}
+
+function sanitizePoint(lat: number, lng: number): GeoPoint {
+  return {
+    lat: roundTo(clamp(lat, MIN_LAT, MAX_LAT), 5),
+    lng: roundTo(normalizeLng(lng), 5),
+  };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isRadarPresetId(value: unknown): value is RadarPresetId {
+  return typeof value === 'string' && value in RADAR_PRESETS;
+}
+
+function isThreatPresetId(value: unknown): value is ThreatPresetId {
+  return typeof value === 'string' && value in THREAT_PRESETS;
+}
+
+function matchRcsPresetId(rcsM2: number): RcsPresetId {
+  for (const preset of RCS_PRESETS) {
+    if (Math.abs(preset.rcsM2 - rcsM2) < 1e-6) {
+      return preset.id;
+    }
+  }
+  return 'custom';
+}
+
+/**
+ * Extracts the raw `s=` parameter value from a URL hash string.
+ * Returns `null` if no `s` key is present, or the value (including `""` for `#s=`).
+ */
+export function extractStateParamFromHash(hash: string): string | null {
+  const stripped = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (stripped.length === 0) {
+    return null;
+  }
+
+  const segments = stripped.split('&');
+  for (const segment of segments) {
+    if (segment === URL_STATE_PARAM) {
+      return '';
+    }
+    const prefix = `${URL_STATE_PARAM}=`;
+    if (segment.startsWith(prefix)) {
+      return segment.slice(prefix.length);
+    }
+  }
+  return null;
+}
+
+/**
+ * Encodes a scenario snapshot into a compact versioned JSON structure (`v: 1`).
+ */
+export function encodeScenarioToCompact(input: ShareableScenarioInput): CompactScenarioV1 {
+  const title = input.customTitle ? sanitizeText(input.customTitle, MAX_CUSTOM_TITLE_LEN) : '';
+  const center = sanitizePoint(input.camera.center.lat, input.camera.center.lng);
+  const zoom = roundTo(clamp(input.camera.zoom, MIN_ZOOM, MAX_ZOOM), 2);
+  const pitch = roundTo(clamp(input.camera.pitch, MIN_PITCH, MAX_PITCH), 1);
+  const bearing = roundTo(normalizeBearing(input.camera.bearing), 1);
+
+  const radars: CompactRadarV1[] = input.radars.slice(0, MAX_RADARS).map((radar) => {
+    const pos = sanitizePoint(radar.position.lat, radar.position.lng);
+    const label = sanitizeText(radar.label, 36);
+    const base: CompactRadarV1 = [
+      radar.presetId,
+      pos.lng,
+      pos.lat,
+      radar.enabled ? 1 : 0,
+      Math.round(radar.refRangeKm),
+      Math.round(radar.mountHeightMeters),
+      radar.mountReference === 'msl' ? 'm' : 'a',
+      radar.mastExtended40V6M ? 1 : 0,
+      radar.sectorEnabled ? 1 : 0,
+      Math.round(radar.sectorWidthDeg),
+      Math.round(radar.sectorAzimuthDeg),
+      label,
+    ];
+    return base;
+  });
+
+  const targetAltM = Math.round(clampAltitude(input.target.altitudeMeters));
+  const targetRef: 'a' | 'm' = input.target.altitudeReference === 'msl' ? 'm' : 'a';
+  const targetRcs = roundTo(clampRcs(input.target.rcsM2), 4);
+
+  const waypoints: (readonly [number, number])[] = input.waypoints
+    .slice(0, MAX_WAYPOINTS)
+    .map((wp) => {
+      const safe = sanitizePoint(wp.lat, wp.lng);
+      return [safe.lng, safe.lat] as const;
+    });
+
+  const payload: CompactScenarioV1 = {
+    v: 1,
+    h: input.hotspotId,
+    ...(title.length > 0 ? { n: title } : {}),
+    c: [center.lng, center.lat, zoom, pitch, bearing, input.camera.is3D ? 1 : 0],
+    b: input.showBrochure ? 1 : 0,
+    t: [targetAltM, targetRef, targetRcs],
+    r: radars,
+    p: {
+      th: input.threatId,
+      wp: waypoints,
+    },
+  };
+
+  return payload;
+}
+
+/**
+ * Serializes a scenario snapshot into a shareable `#s=<lz-string>` URL hash.
+ */
+export function encodeScenarioToHash(input: ShareableScenarioInput): string {
+  const compact = encodeScenarioToCompact(input);
+  const json = JSON.stringify(compact);
+  const compressed = compressToEncodedURIComponent(json);
+  return `#${URL_STATE_PARAM}=${compressed}`;
+}
+
+function decodeCamera(raw: unknown): ScenarioCameraSnapshot | null {
+  if (!Array.isArray(raw) || raw.length < 3) {
+    return null;
+  }
+  const lng = raw[0];
+  const lat = raw[1];
+  const zoom = raw[2];
+  if (!isFiniteNumber(lng) || !isFiniteNumber(lat) || !isFiniteNumber(zoom)) {
+    return null;
+  }
+  const pitchRaw = isFiniteNumber(raw[3]) ? raw[3] : 0;
+  const bearingRaw = isFiniteNumber(raw[4]) ? raw[4] : 0;
+  const is3D = raw[5] === 1;
+
+  return {
+    center: sanitizePoint(lat, lng),
+    zoom: roundTo(clamp(zoom, MIN_ZOOM, MAX_ZOOM), 2),
+    pitch: roundTo(clamp(pitchRaw, MIN_PITCH, MAX_PITCH), 1),
+    bearing: roundTo(normalizeBearing(bearingRaw), 1),
+    is3D,
+  };
+}
+
+function decodeTarget(raw: unknown): TargetProfile | null {
+  if (!Array.isArray(raw) || raw.length < 3) {
+    return null;
+  }
+  const altRaw = raw[0];
+  const refRaw = raw[1];
+  const rcsRaw = raw[2];
+  if (!isFiniteNumber(altRaw) || !isFiniteNumber(rcsRaw)) {
+    return null;
+  }
+  if (refRaw !== 'a' && refRaw !== 'm') {
+    return null;
+  }
+  const altitudeMeters = Math.round(clampAltitude(Math.round(altRaw)));
+  const rcsM2 = clampRcs(rcsRaw);
+  return {
+    altitudeMeters,
+    altitudeReference: refRaw === 'm' ? 'msl' : 'agl',
+    rcsM2,
+    rcsPresetId: matchRcsPresetId(rcsM2),
+  };
+}
+
+function decodeRadars(raw: unknown): readonly RadarSite[] | null {
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  const decoded: RadarSite[] = [];
+  const capped = raw.slice(0, MAX_RADARS);
+
+  for (const entry of capped) {
+    if (!Array.isArray(entry) || entry.length < 11) {
+      continue;
+    }
+    const presetId = entry[0];
+    const lng = entry[1];
+    const lat = entry[2];
+    if (!isRadarPresetId(presetId) || !isFiniteNumber(lng) || !isFiniteNumber(lat)) {
+      continue;
+    }
+    const pos = sanitizePoint(lat, lng);
+    const id = `shared-site-${decoded.length}`;
+    const base = createRadarFromPreset(presetId, pos, id);
+    const rawLabel = typeof entry[11] === 'string' ? sanitizeText(entry[11], 36) : '';
+
+    const patched = applyRadarPatch(base, {
+      position: pos,
+      enabled: entry[3] !== 0,
+      refRangeKm: isFiniteNumber(entry[4]) ? entry[4] : undefined,
+      mountHeightMeters: isFiniteNumber(entry[5]) ? entry[5] : undefined,
+      mountReference: entry[6] === 'm' ? 'msl' : 'agl',
+      mastExtended40V6M: entry[7] === 1,
+      sectorEnabled: entry[8] === 1,
+      sectorWidthDeg: isFiniteNumber(entry[9]) ? entry[9] : undefined,
+      sectorAzimuthDeg: isFiniteNumber(entry[10]) ? entry[10] : undefined,
+      label: rawLabel.length > 0 ? rawLabel : undefined,
+    });
+    decoded.push(patched);
+  }
+
+  if (raw.length > 0 && decoded.length === 0) {
+    return null;
+  }
+  return decoded;
+}
+
+/**
+ * Decodes, validates, and safely clamps a `#s=<lz-string>` URL hash into a scenario snapshot.
+ * Never throws on malformed or truncated input.
+ */
+export function decodeScenarioFromHash(hash: string): DecodeUrlStateResult {
+  const param = extractStateParamFromHash(hash);
+  if (param === null) {
+    return { kind: 'none' };
+  }
+  if (param.length === 0) {
+    return { kind: 'corrupted', reason: 'Empty state payload' };
+  }
+  if (param.length > MAX_ENCODED_STATE_LEN) {
+    return { kind: 'corrupted', reason: 'State payload exceeds maximum size' };
+  }
+
+  let decompressed: unknown;
+  try {
+    decompressed = decompressFromEncodedURIComponent(param);
+  } catch {
+    return { kind: 'corrupted', reason: 'Failed to decompress state payload' };
+  }
+  if (typeof decompressed !== 'string' || decompressed.length === 0) {
+    return { kind: 'corrupted', reason: 'Invalid compressed payload' };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decompressed);
+  } catch {
+    return { kind: 'corrupted', reason: 'Invalid JSON in state payload' };
+  }
+
+  if (!isPlainObject(parsed) || parsed['v'] !== 1) {
+    return { kind: 'corrupted', reason: 'Unsupported payload version' };
+  }
+
+  const camera = decodeCamera(parsed['c']);
+  if (!camera) {
+    return { kind: 'corrupted', reason: 'Missing or invalid camera state' };
+  }
+
+  const target = decodeTarget(parsed['t']);
+  if (!target) {
+    return { kind: 'corrupted', reason: 'Missing or invalid target profile' };
+  }
+
+  const radars = decodeRadars(parsed['r']);
+  if (!radars) {
+    return { kind: 'corrupted', reason: 'Invalid radar array' };
+  }
+
+  const hotspotId: HotspotId =
+    typeof parsed['h'] === 'string' && isHotspotId(parsed['h'])
+      ? parsed['h']
+      : DEFAULT_HOTSPOT.id;
+  const hotspot = HOTSPOT_MAP[hotspotId];
+
+  const customTitleRaw =
+    typeof parsed['n'] === 'string' ? sanitizeText(parsed['n'], MAX_CUSTOM_TITLE_LEN) : '';
+  const customTitle = customTitleRaw.length > 0 ? customTitleRaw : null;
+
+  const showBrochure = parsed['b'] === 0 ? false : true;
+
+  let threatId: ThreatPresetId = hotspot.defaultThreatId;
+  let waypoints: readonly GeoPoint[] = hotspot.sampleWaypoints.map((wp) => ({ ...wp }));
+
+  const rawPath = parsed['p'];
+  if (isPlainObject(rawPath)) {
+    if (isThreatPresetId(rawPath['th'])) {
+      threatId = rawPath['th'];
+    }
+    const rawWp = rawPath['wp'];
+    if (Array.isArray(rawWp)) {
+      const validWaypoints: GeoPoint[] = [];
+      for (const pair of rawWp.slice(0, MAX_WAYPOINTS)) {
+        if (
+          Array.isArray(pair) &&
+          pair.length >= 2 &&
+          isFiniteNumber(pair[0]) &&
+          isFiniteNumber(pair[1])
+        ) {
+          validWaypoints.push(sanitizePoint(pair[1], pair[0]));
+        }
+      }
+      waypoints = validWaypoints;
+    }
+  }
+
+  const scenario: DecodedScenario = {
+    hotspotId,
+    customTitle,
+    camera,
+    showBrochure,
+    target,
+    radars,
+    threatId,
+    waypoints,
+  };
+
+  return { kind: 'ok', scenario };
+}

@@ -1,5 +1,6 @@
 import {
   createRadarFromPreset,
+  HOTSPOT_MAP,
   MAX_LAT,
   MIN_LAT,
   normalizeAzimuth,
@@ -10,6 +11,7 @@ import {
 } from '../data';
 import type {
   AltitudeReference,
+  DecodedScenario,
   GeoPoint,
   HotspotPreset,
   PathAnalysisResult,
@@ -57,6 +59,7 @@ export interface RadarPatch {
 
 export interface ScenarioState {
   readonly hotspot: HotspotPreset;
+  readonly customTitle: string | null;
   readonly radars: readonly RadarSite[];
   readonly target: TargetProfile;
   readonly showBrochure: boolean;
@@ -101,6 +104,7 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
   const radars = instantiateHotspotRadars(hotspot);
   return {
     hotspot,
+    customTitle: null,
     radars,
     target: { ...hotspot.defaultTarget },
     showBrochure: true,
@@ -112,6 +116,31 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     statusTone: 'computing',
     threatId: hotspot.defaultThreatId,
     waypoints: hotspot.sampleWaypoints.map((wp) => ({ ...wp })),
+    pathAnalysis: null,
+    pathComputing: false,
+    playbackProgress: 0,
+    isPlaying: false,
+    playbackSpeed: 10,
+    profileOpen: false,
+  };
+}
+
+export function createScenarioStateFromDecoded(decoded: DecodedScenario): ScenarioState {
+  const hotspot = HOTSPOT_MAP[decoded.hotspotId];
+  return {
+    hotspot,
+    customTitle: decoded.customTitle,
+    radars: decoded.radars,
+    target: decoded.target,
+    showBrochure: decoded.showBrochure,
+    terrain3d: decoded.camera.is3D,
+    selectedRadarId: decoded.radars[0]?.id ?? null,
+    interactionMode: { kind: 'idle' },
+    stats: null,
+    statusText: 'DEM LOADING…',
+    statusTone: 'computing',
+    threatId: decoded.threatId,
+    waypoints: decoded.waypoints.map((wp) => ({ ...wp })),
     pathAnalysis: null,
     pathComputing: false,
     playbackProgress: 0,
