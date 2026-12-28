@@ -1,0 +1,661 @@
+import { RADAR_PRESETS } from '../data/radarPresets';
+import type {
+  InterceptVerdict,
+  PathAnalysisResult,
+  PathSample,
+  PathSampleState,
+} from '../types/analysis';
+import type { GeoPoint, RadarSite, TargetProfile, ThreatProfile } from '../types/domain';
+import {
+  destinationPoint,
+  earthCurvatureDropMeters,
+  effectiveRangeKmForRcs,
+  elevationAngleRad,
+  haversineDistanceMeters,
+  initialBearingDeg,
+  isAzimuthInSector,
+  radarAltitudeMsl,
+  targetAltitudeMsl,
+} from './radarMath';
+import type { ElevationSampler } from './terrarium';
+
+export interface RouteSamplePoint {
+  readonly distanceKm: number;
+  readonly position: GeoPoint;
+  readonly headingDeg: number;
+}
+
+export interface PathAnalysisOptions {
+  readonly sampleCount?: number;
+  readonly rayStepMeters?: number;
+  readonly maxRaySteps?: number;
+  readonly shouldCancel?: () => boolean;
+}
+
+interface RadarLosEvaluation {
+  readonly visible: boolean;
+  readonly inRangeAndSector: boolean;
+  readonly distanceM: number;
+  readonly slantRangeM: number;
+  readonly minVisibleAltitudeMsl: number | null;
+}
+
+interface PreparedRadar {
+  readonly radar: RadarSite;
+  readonly groundElevM: number;
+  readonly antennaAltMsl: number;
+  readonly effectiveRangeM: number;
+  readonly minRangeM: number;
+  readonly maxCeilingM: number;
+  readonly isSamBattery: boolean;
+  readonly operational: boolean;
+}
+
+interface BatteryLockTracker {
+  continuousLockSec: number;
+  lockStartTimeSec: number | null;
+  bestMarginSec: number;
+  bestMarginRangeKm: number | null;
+  longestLockSec: number;
+}
+
+const DEFAULT_SAMPLE_COUNT = 300;
+const MIN_SAMPLE_COUNT = 2;
+const MAX_SAMPLE_COUNT = 400;
+const DEFAULT_RAY_STEP_M = 450;
+const DEFAULT_MAX_RAY_STEPS = 220;
+const MARGINAL_THRESHOLD_SEC = 3.0;
+
+/**
+ * Computes total geodesic route length in meters across ordered waypoints.
+ */
+export function computeRouteLengthMeters(waypoints: readonly GeoPoint[]): number {
+  if (waypoints.length < 2) {
+    return 0;
+  }
+  let total = 0;
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const a = waypoints[i];
+    const b = waypoints[i + 1];
+    if (a && b) {
+      total += haversineDistanceMeters(a, b);
+    }
+  }
+  return total;
+}
+
+/**
+ * Samples a multi-waypoint geodesic route at uniform arc-length intervals.
+ */
+export function sampleRouteWaypoints(
+  waypoints: readonly GeoPoint[],
+  sampleCount: number = DEFAULT_SAMPLE_COUNT,
+): readonly RouteSamplePoint[] {
+  if (waypoints.length < 2) {
+    return [];
+  }
+
+  const segLengths: number[] = [];
+  const segBearings: number[] = [];
+  let totalLengthM = 0;
+
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const start = waypoints[i];
+    const end = waypoints[i + 1];
+    if (!start || !end) {
+      continue;
+    }
+    const len = haversineDistanceMeters(start, end);
+    segLengths.push(len);
+    segBearings.push(len > 0 ? initialBearingDeg(start, end) : 0);
+    totalLengthM += len;
+  }
+
+  if (totalLengthM <= 0) {
+    const first = waypoints[0];
+    if (!first) return [];
+    return [{ distanceKm: 0, position: first, headingDeg: 0 }];
+  }
+
+  const count = Math.min(MAX_SAMPLE_COUNT, Math.max(MIN_SAMPLE_COUNT, Math.floor(sampleCount)));
+  const results: RouteSamplePoint[] = [];
+
+  let segIdx = 0;
+  let segAccumM = 0;
+
+  for (let i = 0; i < count; i++) {
+    const targetDistM = i === count - 1 ? totalLengthM : (i / (count - 1)) * totalLengthM;
+
+    while (
+      segIdx < segLengths.length - 1 &&
+      segAccumM + (segLengths[segIdx] ?? 0) < targetDistM
+    ) {
+      segAccumM += segLengths[segIdx] ?? 0;
+      segIdx += 1;
+    }
+
+    const segStart = waypoints[segIdx];
+    const segEnd = waypoints[segIdx + 1];
+    const segLen = segLengths[segIdx] ?? 0;
+    const bearing = segBearings[segIdx] ?? 0;
+
+    if (!segStart || !segEnd) {
+      break;
+    }
+
+    const localDistM = Math.max(0, Math.min(segLen, targetDistM - segAccumM));
+    const position =
+      i === count - 1
+        ? segEnd
+        : localDistM === 0
+          ? segStart
+          : destinationPoint(segStart, bearing, localDistM);
+
+    results.push({
+      distanceKm: targetDistM / 1000,
+      position,
+      headingDeg: bearing,
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Evaluates exact 4/3-Earth curvature + DEM terrain line-of-sight between a radar
+ * and a target position at targetMsl, returning visibility and the minimum visible
+ * radar floor altitude (meters MSL) above the target location.
+ */
+export function evaluateRadarPointLos(
+  prepared: PreparedRadar,
+  targetPoint: GeoPoint,
+  targetTerrainM: number,
+  targetMsl: number,
+  sampleElevation: ElevationSampler,
+  rayStepMeters: number = DEFAULT_RAY_STEP_M,
+  maxRaySteps: number = DEFAULT_MAX_RAY_STEPS,
+): RadarLosEvaluation {
+  if (!prepared.operational) {
+    return {
+      visible: false,
+      inRangeAndSector: false,
+      distanceM: 0,
+      slantRangeM: 0,
+      minVisibleAltitudeMsl: null,
+    };
+  }
+
+  const distanceM = haversineDistanceMeters(prepared.radar.position, targetPoint);
+  if (distanceM > prepared.effectiveRangeM) {
+    return {
+      visible: false,
+      inRangeAndSector: false,
+      distanceM,
+      slantRangeM: distanceM,
+      minVisibleAltitudeMsl: null,
+    };
+  }
+
+  const bearing = distanceM > 1 ? initialBearingDeg(prepared.radar.position, targetPoint) : 0;
+  if (
+    !isAzimuthInSector(
+      bearing,
+      prepared.radar.sectorAzimuthDeg,
+      prepared.radar.sectorWidthDeg,
+      prepared.radar.sectorEnabled,
+    )
+  ) {
+    return {
+      visible: false,
+      inRangeAndSector: false,
+      distanceM,
+      slantRangeM: distanceM,
+      minVisibleAltitudeMsl: null,
+    };
+  }
+
+  const slantRangeM = Math.hypot(distanceM, targetMsl - prepared.antennaAltMsl);
+
+  if (distanceM < 1) {
+    const visible = targetMsl > targetTerrainM;
+    return {
+      visible,
+      inRangeAndSector: true,
+      distanceM,
+      slantRangeM,
+      minVisibleAltitudeMsl: targetTerrainM,
+    };
+  }
+
+  const steps = Math.max(
+    8,
+    Math.min(maxRaySteps, Math.ceil(distanceM / Math.max(100, rayStepMeters))),
+  );
+  const stepM = distanceM / steps;
+
+  let maxTerrainAngle = Number.NEGATIVE_INFINITY;
+  for (let k = 1; k < steps; k++) {
+    const d = k * stepM;
+    const pt = destinationPoint(prepared.radar.position, bearing, d);
+    const terrainM = sampleElevation(pt);
+    const angle = elevationAngleRad(terrainM, prepared.antennaAltMsl, d);
+    if (angle > maxTerrainAngle) {
+      maxTerrainAngle = angle;
+    }
+  }
+
+  const targetAngle = elevationAngleRad(targetMsl, prepared.antennaAltMsl, distanceM);
+  const visible = targetMsl > targetTerrainM && targetAngle > maxTerrainAngle;
+
+  const dropM = earthCurvatureDropMeters(distanceM);
+  const horizonFloorMsl = Number.isFinite(maxTerrainAngle)
+    ? prepared.antennaAltMsl + dropM + Math.tan(maxTerrainAngle) * distanceM
+    : targetTerrainM;
+  const minVisibleAltitudeMsl = Math.max(targetTerrainM, horizonFloorMsl);
+
+  return {
+    visible,
+    inRangeAndSector: true,
+    distanceM,
+    slantRangeM,
+    minVisibleAltitudeMsl,
+  };
+}
+
+/**
+ * Pure attack vector analyzer & intercept feasibility engine.
+ * Evaluates every sample along the route against all enabled radars using the exact
+ * same 4/3-Earth curvature, DEM terrain raycasting, directional sector, and RCS math
+ * as the viewshed raycaster.
+ *
+ * Returns `null` if cancelled mid-computation.
+ */
+export function analyzeAttackPath(
+  waypoints: readonly GeoPoint[],
+  radars: readonly RadarSite[],
+  target: TargetProfile,
+  threat: ThreatProfile,
+  sampleElevation: ElevationSampler,
+  options?: PathAnalysisOptions,
+): PathAnalysisResult | null {
+  const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const shouldCancel = options?.shouldCancel;
+
+  const routePoints = sampleRouteWaypoints(
+    waypoints,
+    options?.sampleCount ?? DEFAULT_SAMPLE_COUNT,
+  );
+  if (routePoints.length < 2) {
+    const emptyVerdict: InterceptVerdict = {
+      level: 'evaded',
+      label: 'NO ROUTE',
+      summary: 'Plot at least 2 waypoints to simulate an attack vector.',
+      totalExposureSec: 0,
+      totalLockSec: 0,
+      longestContinuousLockSec: 0,
+      exposedDistancePct: 0,
+      firstDetectionSampleIndex: null,
+      firstDetectionKm: null,
+      firstDetectionTimeSec: null,
+      firstDetectionPosition: null,
+      firstDetectingRadarLabel: null,
+      interceptSampleIndex: null,
+      interceptKm: null,
+      interceptTimeSec: null,
+      interceptPosition: null,
+      interceptingRadarId: null,
+      interceptingRadarLabel: null,
+      interceptSlantRangeKm: null,
+      peakSimultaneousLocks: 0,
+    };
+    return {
+      totalDistanceKm: 0,
+      totalDurationSec: 0,
+      samples: [],
+      verdict: emptyVerdict,
+      computeTimeMs: 0,
+    };
+  }
+
+  const speedMps = Math.max(1, (threat.speedKmh * 1000) / 3600);
+  const totalDistanceKm = routePoints[routePoints.length - 1]?.distanceKm ?? 0;
+  const totalDurationSec = (totalDistanceKm * 1000) / speedMps;
+
+  const preparedRadars: PreparedRadar[] = radars
+    .filter((r) => r.enabled)
+    .map((radar) => {
+      const preset = RADAR_PRESETS[radar.presetId];
+      const groundElevM = sampleElevation(radar.position);
+      const antennaAltMsl = radarAltitudeMsl(radar, groundElevM);
+      const effectiveRangeKm = effectiveRangeKmForRcs(
+        radar.refRangeKm,
+        target.rcsM2,
+        radar.maxInstrumentalRangeKm,
+      );
+      const effectiveRangeM = effectiveRangeKm * 1000;
+      const operational =
+        effectiveRangeM > 0 &&
+        !(radar.mountReference === 'msl' && antennaAltMsl <= groundElevM);
+      const isSamBattery = preset.category !== 'airborne' && radar.missileSpeedMps > 0;
+      return {
+        radar,
+        groundElevM,
+        antennaAltMsl,
+        effectiveRangeM,
+        minRangeM: preset.minRangeKm * 1000,
+        maxCeilingM: preset.maxCeilingMeters,
+        isSamBattery,
+        operational,
+      };
+    });
+
+  const radarById = new Map<string, PreparedRadar>();
+  const trackers = new Map<string, BatteryLockTracker>();
+  for (const pr of preparedRadars) {
+    radarById.set(pr.radar.id, pr);
+    if (pr.isSamBattery) {
+      trackers.set(pr.radar.id, {
+        continuousLockSec: 0,
+        lockStartTimeSec: null,
+        bestMarginSec: Number.NEGATIVE_INFINITY,
+        bestMarginRangeKm: null,
+        longestLockSec: 0,
+      });
+    }
+  }
+
+  const rayStepM = options?.rayStepMeters ?? DEFAULT_RAY_STEP_M;
+  const maxRaySteps = options?.maxRaySteps ?? DEFAULT_MAX_RAY_STEPS;
+  const samples: PathSample[] = [];
+
+  let totalExposureSec = 0;
+  let totalLockSec = 0;
+  let exposedSamples = 0;
+  let peakSimultaneousLocks = 0;
+
+  let firstDetectionSampleIndex: number | null = null;
+  let firstDetectionKm: number | null = null;
+  let firstDetectionTimeSec: number | null = null;
+  let firstDetectionPosition: GeoPoint | null = null;
+  let firstDetectingRadarLabel: string | null = null;
+
+  let interceptSampleIndex: number | null = null;
+  let interceptKm: number | null = null;
+  let interceptTimeSec: number | null = null;
+  let interceptPosition: GeoPoint | null = null;
+  let interceptingRadarId: string | null = null;
+  let interceptingRadarLabel: string | null = null;
+  let interceptSlantRangeKm: number | null = null;
+  let interceptReactionSec = 0;
+  let interceptFlyoutSec = 0;
+
+  const dtSec = routePoints.length > 1 ? totalDurationSec / (routePoints.length - 1) : 0;
+
+  for (let idx = 0; idx < routePoints.length; idx++) {
+    if (shouldCancel && idx % 20 === 0 && shouldCancel()) {
+      return null;
+    }
+
+    const pt = routePoints[idx];
+    if (!pt) continue;
+
+    const timeSec = (pt.distanceKm * 1000) / speedMps;
+    const terrainElevationM = sampleElevation(pt.position);
+    const tgtMsl = targetAltitudeMsl(target, terrainElevationM);
+
+    const detectingRadarIds: string[] = [];
+    const lockingRadarIds: string[] = [];
+    const lockingSlantRangeById = new Map<string, number>();
+    let nearestDetectingRangeKm: number | null = null;
+    let minVisibleAltitudeMsl: number | null = null;
+
+    for (const pr of preparedRadars) {
+      const los = evaluateRadarPointLos(
+        pr,
+        pt.position,
+        terrainElevationM,
+        tgtMsl,
+        sampleElevation,
+        rayStepM,
+        maxRaySteps,
+      );
+
+      if (los.inRangeAndSector && los.minVisibleAltitudeMsl !== null) {
+        if (
+          minVisibleAltitudeMsl === null ||
+          los.minVisibleAltitudeMsl < minVisibleAltitudeMsl
+        ) {
+          minVisibleAltitudeMsl = los.minVisibleAltitudeMsl;
+        }
+      }
+
+      if (!los.visible) {
+        continue;
+      }
+
+      detectingRadarIds.push(pr.radar.id);
+      const rangeKm = los.distanceM / 1000;
+      if (nearestDetectingRangeKm === null || rangeKm < nearestDetectingRangeKm) {
+        nearestDetectingRangeKm = rangeKm;
+      }
+
+      // Ground SAM lock requires inside min..max engagement range and altitude ceiling.
+      // AWACS is airborne sensor-only (isSamBattery === false) and triggers detected only.
+      if (
+        pr.isSamBattery &&
+        los.distanceM >= pr.minRangeM &&
+        tgtMsl <= pr.maxCeilingM
+      ) {
+        lockingRadarIds.push(pr.radar.id);
+        lockingSlantRangeById.set(pr.radar.id, los.slantRangeM);
+      }
+    }
+
+    const state: PathSampleState =
+      lockingRadarIds.length > 0
+        ? 'locked'
+        : detectingRadarIds.length > 0
+          ? 'detected'
+          : 'undetected';
+
+    if (state !== 'undetected') {
+      exposedSamples += 1;
+      if (idx > 0) {
+        totalExposureSec += dtSec;
+      }
+      if (firstDetectionSampleIndex === null) {
+        firstDetectionSampleIndex = idx;
+        firstDetectionKm = pt.distanceKm;
+        firstDetectionTimeSec = timeSec;
+        firstDetectionPosition = pt.position;
+        const firstId = detectingRadarIds[0];
+        firstDetectingRadarLabel = firstId ? (radarById.get(firstId)?.radar.label ?? null) : null;
+      }
+    }
+
+    if (state === 'locked') {
+      if (idx > 0) {
+        totalLockSec += dtSec;
+      }
+      if (lockingRadarIds.length > peakSimultaneousLocks) {
+        peakSimultaneousLocks = lockingRadarIds.length;
+      }
+    }
+
+    // Update continuous lock window per SAM battery (resets to 0 if re-masked by ridge).
+    for (const [batteryId, tracker] of trackers.entries()) {
+      const slantRangeM = lockingSlantRangeById.get(batteryId);
+      const pr = radarById.get(batteryId);
+      if (slantRangeM === undefined || !pr) {
+        tracker.continuousLockSec = 0;
+        tracker.lockStartTimeSec = null;
+        continue;
+      }
+
+      if (tracker.lockStartTimeSec === null) {
+        tracker.lockStartTimeSec = timeSec;
+        tracker.continuousLockSec = 0;
+      } else {
+        tracker.continuousLockSec = timeSec - tracker.lockStartTimeSec;
+      }
+
+      if (tracker.continuousLockSec > tracker.longestLockSec) {
+        tracker.longestLockSec = tracker.continuousLockSec;
+      }
+
+      const flyoutSec = slantRangeM / pr.radar.missileSpeedMps;
+      const requiredSec = pr.radar.reactionTimeSec + flyoutSec;
+      const marginSec = tracker.continuousLockSec - requiredSec;
+
+      if (marginSec > tracker.bestMarginSec) {
+        tracker.bestMarginSec = marginSec;
+        tracker.bestMarginRangeKm = slantRangeM / 1000;
+      }
+
+      if (marginSec >= 0 && interceptSampleIndex === null) {
+        interceptSampleIndex = idx;
+        interceptKm = pt.distanceKm;
+        interceptTimeSec = timeSec;
+        interceptPosition = pt.position;
+        interceptingRadarId = pr.radar.id;
+        interceptingRadarLabel = pr.radar.label;
+        interceptSlantRangeKm = slantRangeM / 1000;
+        interceptReactionSec = pr.radar.reactionTimeSec;
+        interceptFlyoutSec = flyoutSec;
+      }
+    }
+
+    samples.push({
+      distanceKm: pt.distanceKm,
+      timeSec,
+      position: pt.position,
+      headingDeg: pt.headingDeg,
+      terrainElevationM,
+      targetAltitudeMsl: tgtMsl,
+      minVisibleAltitudeMsl,
+      state,
+      detectingRadarIds,
+      lockingRadarIds,
+      nearestDetectingRangeKm,
+    });
+  }
+
+  let longestContinuousLockSec = 0;
+  let closestMarginalMarginSec = Number.NEGATIVE_INFINITY;
+  let closestMarginalBatteryLabel: string | null = null;
+  let closestMarginalRangeKm: number | null = null;
+
+  for (const [batteryId, tracker] of trackers.entries()) {
+    if (tracker.longestLockSec > longestContinuousLockSec) {
+      longestContinuousLockSec = tracker.longestLockSec;
+    }
+    if (tracker.bestMarginSec > closestMarginalMarginSec) {
+      closestMarginalMarginSec = tracker.bestMarginSec;
+      closestMarginalBatteryLabel = radarById.get(batteryId)?.radar.label ?? null;
+      closestMarginalRangeKm = tracker.bestMarginRangeKm;
+    }
+  }
+
+  const exposedDistancePct =
+    samples.length > 0 ? (exposedSamples / samples.length) * 100 : 0;
+
+  let verdict: InterceptVerdict;
+  if (interceptSampleIndex !== null && interceptingRadarLabel !== null) {
+    const tti = interceptTimeSec ?? 0;
+    const dist = interceptKm ?? 0;
+    const slant = interceptSlantRangeKm ?? 0;
+    verdict = {
+      level: 'intercepted',
+      label: 'INTERCEPTED',
+      summary: `${interceptingRadarLabel} intercepts at ${dist.toFixed(1)} km (T+${tti.toFixed(0)}s · ${slant.toFixed(1)} km slant · ${interceptReactionSec.toFixed(0)}s react + ${interceptFlyoutSec.toFixed(0)}s flyout).`,
+      totalExposureSec,
+      totalLockSec,
+      longestContinuousLockSec,
+      exposedDistancePct,
+      firstDetectionSampleIndex,
+      firstDetectionKm,
+      firstDetectionTimeSec,
+      firstDetectionPosition,
+      firstDetectingRadarLabel,
+      interceptSampleIndex,
+      interceptKm,
+      interceptTimeSec,
+      interceptPosition,
+      interceptingRadarId,
+      interceptingRadarLabel,
+      interceptSlantRangeKm,
+      peakSimultaneousLocks,
+    };
+  } else if (
+    closestMarginalBatteryLabel !== null &&
+    closestMarginalMarginSec >= -MARGINAL_THRESHOLD_SEC
+  ) {
+    const shortfall = Math.abs(closestMarginalMarginSec);
+    const rangeNote =
+      closestMarginalRangeKm !== null ? ` at ${closestMarginalRangeKm.toFixed(1)} km` : '';
+    verdict = {
+      level: 'marginal',
+      label: 'MARGINAL',
+      summary: `${closestMarginalBatteryLabel} achieved lock${rangeNote}, ${shortfall.toFixed(1)}s short of reaction + flyout threshold.`,
+      totalExposureSec,
+      totalLockSec,
+      longestContinuousLockSec,
+      exposedDistancePct,
+      firstDetectionSampleIndex,
+      firstDetectionKm,
+      firstDetectionTimeSec,
+      firstDetectionPosition,
+      firstDetectingRadarLabel,
+      interceptSampleIndex: null,
+      interceptKm: null,
+      interceptTimeSec: null,
+      interceptPosition: null,
+      interceptingRadarId: null,
+      interceptingRadarLabel: closestMarginalBatteryLabel,
+      interceptSlantRangeKm: closestMarginalRangeKm,
+      peakSimultaneousLocks,
+    };
+  } else {
+    const summary =
+      firstDetectionSampleIndex === null
+        ? 'Threat remained masked below radar horizon and terrain along the entire flight path.'
+        : longestContinuousLockSec > 0
+          ? `Brief lock (${longestContinuousLockSec.toFixed(1)}s max) broken by terrain re-masking before intercept flyout completed.`
+          : `Detected by ${firstDetectingRadarLabel ?? 'sensor'} (${totalExposureSec.toFixed(1)}s) with zero ground SAM fire-control lock.`;
+
+    verdict = {
+      level: 'evaded',
+      label: 'LEAKER — MASKED BY TERRAIN',
+      summary,
+      totalExposureSec,
+      totalLockSec,
+      longestContinuousLockSec,
+      exposedDistancePct,
+      firstDetectionSampleIndex,
+      firstDetectionKm,
+      firstDetectionTimeSec,
+      firstDetectionPosition,
+      firstDetectingRadarLabel,
+      interceptSampleIndex: null,
+      interceptKm: null,
+      interceptTimeSec: null,
+      interceptPosition: null,
+      interceptingRadarId: null,
+      interceptingRadarLabel: null,
+      interceptSlantRangeKm: null,
+      peakSimultaneousLocks,
+    };
+  }
+
+  const computeTimeMs = Math.round(
+    (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs,
+  );
+
+  return {
+    totalDistanceKm,
+    totalDurationSec,
+    samples,
+    verdict,
+    computeTimeMs,
+  };
+}

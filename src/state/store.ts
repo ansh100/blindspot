@@ -6,18 +6,22 @@ import {
   RADAR_PRESETS,
   S400_40V6M_MOUNT_M,
   S400_DEFAULT_MOUNT_M,
+  THREAT_PRESETS,
 } from '../data';
 import type {
   AltitudeReference,
   GeoPoint,
   HotspotPreset,
+  PathAnalysisResult,
   RadarPresetId,
   RadarSite,
   TargetProfile,
+  ThreatPresetId,
   ViewshedStats,
 } from '../types';
 
 export const MAX_RADARS = 12;
+export const MAX_WAYPOINTS = 16;
 export const MAX_RADAR_LABEL_LEN = 36;
 export const MIN_SECTOR_WIDTH_DEG = 30;
 export const MAX_SECTOR_WIDTH_DEG = 240;
@@ -30,10 +34,13 @@ export const MAX_CUSTOM_AGL_M = 150;
 export const MIN_CUSTOM_MSL_M = 500;
 export const MAX_CUSTOM_MSL_M = 15000;
 
+export type PlaybackSpeed = 1 | 10 | 30;
+
 export type MapInteractionMode =
   | { readonly kind: 'idle' }
   | { readonly kind: 'place_new'; readonly presetId: RadarPresetId }
-  | { readonly kind: 'reposition'; readonly radarId: string };
+  | { readonly kind: 'reposition'; readonly radarId: string }
+  | { readonly kind: 'plot_route' };
 
 export interface RadarPatch {
   readonly label?: string;
@@ -59,6 +66,14 @@ export interface ScenarioState {
   readonly stats: ViewshedStats | null;
   readonly statusText: string;
   readonly statusTone: 'neutral' | 'computing' | 'warning';
+  readonly threatId: ThreatPresetId;
+  readonly waypoints: readonly GeoPoint[];
+  readonly pathAnalysis: PathAnalysisResult | null;
+  readonly pathComputing: boolean;
+  readonly playbackProgress: number; // [0, 1]
+  readonly isPlaying: boolean;
+  readonly playbackSpeed: PlaybackSpeed;
+  readonly profileOpen: boolean;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -95,6 +110,14 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     stats: null,
     statusText: 'DEM LOADING…',
     statusTone: 'computing',
+    threatId: hotspot.defaultThreatId,
+    waypoints: hotspot.sampleWaypoints.map((wp) => ({ ...wp })),
+    pathAnalysis: null,
+    pathComputing: false,
+    playbackProgress: 0,
+    isPlaying: false,
+    playbackSpeed: 10,
+    profileOpen: false,
   };
 }
 
@@ -113,7 +136,6 @@ export function applyRadarPatch(radar: RadarSite, patch: RadarPatch): RadarSite 
   const position = patch.position ? sanitizePosition(patch.position) : radar.position;
   const enabled = patch.enabled ?? radar.enabled;
 
-  // Mount reference & height handling by radar type
   let mountReference: AltitudeReference = radar.mountReference;
   let mountHeightMeters = radar.mountHeightMeters;
   let mastExtended40V6M = radar.mastExtended40V6M;
@@ -157,7 +179,6 @@ export function applyRadarPatch(radar: RadarSite, patch: RadarPatch): RadarSite 
     }
   }
 
-  // Reference & instrumental range (editable on Custom radar)
   let refRangeKm = radar.refRangeKm;
   let maxInstrumentalRangeKm = radar.maxInstrumentalRangeKm;
   if (radar.presetId === 'custom' && patch.refRangeKm !== undefined) {
@@ -165,7 +186,6 @@ export function applyRadarPatch(radar: RadarSite, patch: RadarPatch): RadarSite 
     maxInstrumentalRangeKm = Math.max(refRangeKm, Math.min(500, Math.round(refRangeKm * 1.5)));
   }
 
-  // Directional sector toggle & clamping
   const sectorEnabled = patch.sectorEnabled ?? radar.sectorEnabled;
   let sectorWidthDeg = radar.sectorWidthDeg;
   if (sectorEnabled) {
@@ -298,6 +318,75 @@ export function switchTargetToAgl(state: ScenarioState): ScenarioState {
       ...state.target,
       altitudeReference: 'agl',
     },
+  };
+}
+
+/**
+ * Selects a Threat preset and synchronizes Target RCS/altitude so the map viewshed
+ * and attack route share the exact same physical parameters.
+ */
+export function selectThreatPresetInState(
+  state: ScenarioState,
+  threatId: ThreatPresetId,
+): ScenarioState {
+  const threat = THREAT_PRESETS[threatId];
+  return {
+    ...state,
+    threatId,
+    target: {
+      altitudeMeters: threat.defaultAltitudeMeters,
+      altitudeReference: threat.defaultAltitudeReference,
+      rcsM2: threat.defaultRcsM2,
+      rcsPresetId: threatId,
+    },
+    playbackProgress: 0,
+    isPlaying: false,
+  };
+}
+
+export function addWaypointToState(state: ScenarioState, position: GeoPoint): ScenarioState {
+  if (state.waypoints.length >= MAX_WAYPOINTS) {
+    return state;
+  }
+  return {
+    ...state,
+    waypoints: [...state.waypoints, sanitizePosition(position)],
+    playbackProgress: 0,
+    isPlaying: false,
+  };
+}
+
+export function undoWaypointInState(state: ScenarioState): ScenarioState {
+  if (state.waypoints.length === 0) {
+    return state;
+  }
+  const nextWaypoints = state.waypoints.slice(0, -1);
+  return {
+    ...state,
+    waypoints: nextWaypoints,
+    pathAnalysis: nextWaypoints.length < 2 ? null : state.pathAnalysis,
+    playbackProgress: 0,
+    isPlaying: false,
+  };
+}
+
+export function clearWaypointsInState(state: ScenarioState): ScenarioState {
+  return {
+    ...state,
+    waypoints: [],
+    pathAnalysis: null,
+    pathComputing: false,
+    playbackProgress: 0,
+    isPlaying: false,
+  };
+}
+
+export function resetWaypointsToHotspotDefault(state: ScenarioState): ScenarioState {
+  return {
+    ...state,
+    waypoints: state.hotspot.sampleWaypoints.map((wp) => ({ ...wp })),
+    playbackProgress: 0,
+    isPlaying: false,
   };
 }
 

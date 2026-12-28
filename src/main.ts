@@ -1,20 +1,28 @@
 import './styles.css';
-import { DEFAULT_HOTSPOT, HOTSPOT_MAP, HOTSPOTS } from './data';
+import { DEFAULT_HOTSPOT, HOTSPOT_MAP, HOTSPOTS, THREAT_PRESETS } from './data';
 import { MapController } from './map/mapController';
 import { MarkerLayer } from './map/markerLayer';
 import { OverlayLayer } from './map/overlayLayer';
+import { PathLayer } from './map/pathLayer';
 import {
   addRadarToState,
+  addWaypointToState,
+  clearWaypointsInState,
   createInitialScenarioState,
   deleteRadarFromState,
+  type PlaybackSpeed,
   type RadarPatch,
+  resetWaypointsToHotspotDefault,
   ScenarioStore,
+  selectThreatPresetInState,
   switchTargetToAgl,
+  undoWaypointInState,
   updateRadarInState,
 } from './state/store';
-import type { GeoPoint, TargetProfile, ViewshedQuality } from './types';
+import type { GeoPoint, TargetProfile, ThreatPresetId, ViewshedQuality } from './types';
 import { LocationSearchControl } from './ui/locationSearch';
 import { PlacementBanner } from './ui/placementBanner';
+import { ProfileChart } from './ui/profileChart';
 import { TacticalShell } from './ui/shell';
 import { TerrainClient } from './workers/terrainClient';
 
@@ -32,15 +40,95 @@ function bootstrap(): void {
   const mapController = new MapController(mapContainer, DEFAULT_HOTSPOT);
   const map = mapController.getMap();
   const overlayLayer = new OverlayLayer(map);
+  const pathLayer = new PathLayer(map);
 
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingQuality: ViewshedQuality | null = null;
+  let pathTimer: ReturnType<typeof setTimeout> | null = null;
+  let animFrameId: number | null = null;
+  let lastFrameMs = 0;
+
+  const stopPlaybackLoop = (): void => {
+    if (animFrameId !== null) {
+      cancelAnimationFrame(animFrameId);
+      animFrameId = null;
+    }
+  };
+
+  const startPlaybackLoop = (): void => {
+    stopPlaybackLoop();
+    lastFrameMs = performance.now();
+
+    const tick = (nowMs: number): void => {
+      const s = store.getState();
+      if (!s.isPlaying || !s.pathAnalysis || s.pathAnalysis.totalDurationSec <= 0) {
+        animFrameId = null;
+        return;
+      }
+
+      const dtSec = Math.min(0.1, Math.max(0, (nowMs - lastFrameMs) / 1000));
+      lastFrameMs = nowMs;
+
+      const deltaProgress = (dtSec * s.playbackSpeed) / s.pathAnalysis.totalDurationSec;
+      const nextProgress = Math.min(1, s.playbackProgress + deltaProgress);
+
+      if (nextProgress >= 1) {
+        store.patchState({ playbackProgress: 1, isPlaying: false });
+        pathLayer.setProgress(1);
+        profileChart.setProgress(1);
+        animFrameId = null;
+        return;
+      }
+
+      // Fast-path 60fps progress update without triggering full panel rebuilds.
+      const nextState = { ...s, playbackProgress: nextProgress };
+      pathLayer.setProgress(nextProgress);
+      profileChart.setProgress(nextProgress);
+      shell.patchPlaybackProgress(nextState);
+      store.patchState({ playbackProgress: nextProgress });
+
+      animFrameId = requestAnimationFrame(tick);
+    };
+
+    animFrameId = requestAnimationFrame(tick);
+  };
 
   const syncMapVectors = (): void => {
     const s = store.getState();
     overlayLayer.updateBrochureRings(s.radars, s.target.rcsM2);
     overlayLayer.updateSectorPreview(s.radars, s.target.rcsM2, s.selectedRadarId);
     markerLayer.sync(s.radars, s.stats?.siteGroundElevationsM ?? {}, s.selectedRadarId);
+    pathLayer.sync(s.waypoints, s.pathAnalysis, s.playbackProgress);
+  };
+
+  const dispatchPathAnalysis = (): void => {
+    const s = store.getState();
+    if (s.waypoints.length < 2) {
+      if (s.pathAnalysis !== null || s.pathComputing) {
+        store.patchState({ pathAnalysis: null, pathComputing: false, isPlaying: false });
+      }
+      pathLayer.sync(s.waypoints, null, 0);
+      return;
+    }
+
+    store.patchState({ pathComputing: true });
+    const threat = THREAT_PRESETS[s.threatId];
+    terrainClient.analyzePath(s.radars, s.target, threat, s.waypoints);
+  };
+
+  const schedulePathAnalysis = (immediate = false): void => {
+    if (pathTimer !== null) {
+      clearTimeout(pathTimer);
+      pathTimer = null;
+    }
+    if (immediate) {
+      dispatchPathAnalysis();
+      return;
+    }
+    pathTimer = setTimeout(() => {
+      pathTimer = null;
+      dispatchPathAnalysis();
+    }, 120);
   };
 
   const dispatchViewshed = (quality: ViewshedQuality): void => {
@@ -60,6 +148,7 @@ function bootstrap(): void {
       }
       pendingQuality = null;
       dispatchViewshed('full');
+      schedulePathAnalysis(false);
       return;
     }
 
@@ -77,6 +166,17 @@ function bootstrap(): void {
     }, 65);
   };
 
+  const handleScrub = (progress01: number): void => {
+    const clamped = Math.min(1, Math.max(0, progress01));
+    stopPlaybackLoop();
+    const s = store.getState();
+    const next = { ...s, playbackProgress: clamped, isPlaying: false };
+    pathLayer.setProgress(clamped);
+    profileChart.setProgress(clamped);
+    shell.patchPlaybackProgress(next);
+    store.patchState({ playbackProgress: clamped, isPlaying: false });
+  };
+
   const completePlacementAt = (point: GeoPoint): void => {
     const current = store.getState();
     if (current.interactionMode.kind === 'place_new') {
@@ -91,6 +191,10 @@ function bootstrap(): void {
       store.setState({ ...moved, interactionMode: { kind: 'idle' } });
       syncMapVectors();
       scheduleViewshed('full');
+    } else if (current.interactionMode.kind === 'plot_route') {
+      store.setState(addWaypointToState(current, point));
+      syncMapVectors();
+      schedulePathAnalysis(true);
     }
   };
 
@@ -112,8 +216,36 @@ function bootstrap(): void {
     onDropAtCenter: () => {
       completePlacementAt(mapController.getCenterPoint());
     },
+    onUndoWaypoint: () => {
+      stopPlaybackLoop();
+      store.setState(undoWaypointInState(store.getState()));
+      syncMapVectors();
+      schedulePathAnalysis(true);
+    },
+    onClearWaypoints: () => {
+      stopPlaybackLoop();
+      store.setState(clearWaypointsInState(store.getState()));
+      syncMapVectors();
+    },
+    onFinishRoute: () => {
+      cancelInteractionMode();
+      schedulePathAnalysis(true);
+    },
     onCancel: () => {
       cancelInteractionMode();
+    },
+  });
+
+  const profileChart = new ProfileChart({
+    onScrub: (progress01) => {
+      handleScrub(progress01);
+    },
+    onToggleOpen: () => {
+      const nextOpen = !store.getState().profileOpen;
+      store.patchState({ profileOpen: nextOpen });
+      if (nextOpen && !window.matchMedia('(min-width: 768px)').matches) {
+        shell.collapseMobileSheet();
+      }
     },
   });
 
@@ -143,8 +275,17 @@ function bootstrap(): void {
       const s = store.getState();
       markerLayer.sync(s.radars, result.stats.siteGroundElevationsM, s.selectedRadarId);
     },
+    onPathResult: (result) => {
+      store.patchState({ pathAnalysis: result.analysis, pathComputing: false });
+      const s = store.getState();
+      pathLayer.sync(s.waypoints, result.analysis, s.playbackProgress);
+    },
     onError: (error) => {
-      store.patchState({ statusText: 'DEM ERROR', statusTone: 'warning' });
+      if (error.channel === 'path') {
+        store.patchState({ pathComputing: false });
+      } else {
+        store.patchState({ statusText: 'DEM ERROR', statusTone: 'warning' });
+      }
       console.warn('BlindSpot worker warning:', error.message);
     },
   });
@@ -173,8 +314,13 @@ function bootstrap(): void {
     store.getState(),
     {
       onSelectHotspot: (hotspotId) => {
+        stopPlaybackLoop();
         const hotspot = HOTSPOT_MAP[hotspotId];
-        store.setState(createInitialScenarioState(hotspot));
+        const prevProfileOpen = store.getState().profileOpen;
+        store.setState({
+          ...createInitialScenarioState(hotspot),
+          profileOpen: prevProfileOpen,
+        });
         mapController.flyToHotspot(hotspot);
         overlayLayer.setBrochureVisible(true);
         syncMapVectors();
@@ -238,15 +384,100 @@ function bootstrap(): void {
         store.setState(switchTargetToAgl(store.getState()));
         scheduleViewshed('full');
       },
+      onSelectThreat: (threatId: ThreatPresetId) => {
+        stopPlaybackLoop();
+        store.setState(selectThreatPresetInState(store.getState(), threatId));
+        syncMapVectors();
+        scheduleViewshed('full');
+      },
+      onTogglePlay: () => {
+        const s = store.getState();
+        if (!s.pathAnalysis || s.pathAnalysis.samples.length < 2) {
+          return;
+        }
+        if (s.isPlaying) {
+          stopPlaybackLoop();
+          store.patchState({ isPlaying: false });
+        } else {
+          const startProgress = s.playbackProgress >= 0.999 ? 0 : s.playbackProgress;
+          store.patchState({ isPlaying: true, playbackProgress: startProgress });
+          pathLayer.setProgress(startProgress);
+          profileChart.setProgress(startProgress);
+          startPlaybackLoop();
+        }
+      },
+      onRestartPlayback: () => {
+        stopPlaybackLoop();
+        store.patchState({ playbackProgress: 0, isPlaying: false });
+        pathLayer.setProgress(0);
+        profileChart.setProgress(0);
+      },
+      onSetPlaybackSpeed: (speed: PlaybackSpeed) => {
+        store.patchState({ playbackSpeed: speed });
+      },
+      onScrubPlayback: (progress01: number) => {
+        handleScrub(progress01);
+      },
+      onStartPlotRoute: () => {
+        stopPlaybackLoop();
+        const current = store.getState();
+        if (current.interactionMode.kind === 'plot_route') {
+          cancelInteractionMode();
+          return;
+        }
+        store.patchState({
+          interactionMode: { kind: 'plot_route' },
+          profileOpen: false,
+          isPlaying: false,
+        });
+        shell.collapseMobileSheet();
+      },
+      onResetRoute: () => {
+        stopPlaybackLoop();
+        store.setState(resetWaypointsToHotspotDefault(store.getState()));
+        syncMapVectors();
+        schedulePathAnalysis(true);
+      },
+      onClearRoute: () => {
+        stopPlaybackLoop();
+        store.setState(clearWaypointsInState(store.getState()));
+        syncMapVectors();
+      },
+      onToggleProfile: () => {
+        const nextOpen = !store.getState().profileOpen;
+        store.patchState({ profileOpen: nextOpen });
+        if (nextOpen && !window.matchMedia('(min-width: 768px)').matches) {
+          shell.collapseMobileSheet();
+        }
+      },
+      onDesktopSidebarChange: (expanded) => {
+        profileChart.setDesktopSidebarExpanded(expanded);
+      },
     },
     locationSearch.toggleButton,
   );
 
-  appRoot.append(locationSearch.popover, placementBanner.element);
+  appRoot.append(
+    locationSearch.popover,
+    placementBanner.element,
+    profileChart.togglePillEl,
+    profileChart.drawerEl,
+  );
 
+  let prevPlayingProgressOnly = -1;
   const unsubscribeStore = store.subscribe((state) => {
-    shell.updateState(state);
-    placementBanner.update(state.interactionMode, state.radars);
+    const isAnimFrameProgress =
+      state.isPlaying &&
+      animFrameId !== null &&
+      state.playbackProgress !== prevPlayingProgressOnly;
+    prevPlayingProgressOnly = state.playbackProgress;
+
+    if (!isAnimFrameProgress) {
+      shell.updateState(state);
+      profileChart.update(state.pathAnalysis, state.playbackProgress, state.profileOpen);
+    }
+
+    placementBanner.update(state.interactionMode, state.radars, state.waypoints);
     mapController.setCrosshairCursor(state.interactionMode.kind !== 'idle');
   });
 
@@ -267,22 +498,30 @@ function bootstrap(): void {
   };
   window.addEventListener('keydown', handleKeydown);
 
-  // Immediate visual payoff on load
+  // Initial visual payoff: viewshed, brochure rings, markers, and default attack vector!
   overlayLayer.setBrochureVisible(store.getState().showBrochure);
   syncMapVectors();
+  profileChart.update(store.getState().pathAnalysis, 0, false);
   dispatchViewshed('full');
+  dispatchPathAnalysis();
 
   window.addEventListener(
     'beforeunload',
     () => {
+      stopPlaybackLoop();
       if (previewTimer !== null) {
         clearTimeout(previewTimer);
+      }
+      if (pathTimer !== null) {
+        clearTimeout(pathTimer);
       }
       window.removeEventListener('keydown', handleKeydown);
       unsubscribeStore();
       unsubscribeMapClick();
       unsubscribeView();
+      profileChart.destroy();
       locationSearch.destroy();
+      pathLayer.destroy();
       markerLayer.destroy();
       overlayLayer.destroy();
       terrainClient.destroy();

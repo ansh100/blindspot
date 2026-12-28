@@ -2,11 +2,10 @@ import {
   MAX_ALTITUDE_M,
   MIN_ALTITUDE_M,
   RCS_PRESETS,
-  THREAT_PRESETS,
 } from '../data';
 import type { CameraViewState } from '../map/mapController';
 import { evaluateUndergroundMslHint } from '../physics';
-import type { RadarPatch, ScenarioState } from '../state/store';
+import type { PlaybackSpeed, RadarPatch, ScenarioState } from '../state/store';
 import type {
   AltitudeReference,
   HotspotId,
@@ -14,9 +13,11 @@ import type {
   MobileSheetSnap,
   RadarPresetId,
   TargetProfile,
+  ThreatPresetId,
   UiTab,
   ViewshedQuality,
 } from '../types';
+import { AttackPanel } from './attackPanel';
 import { RadarPanel } from './radarPanel';
 import { TopBar } from './topBar';
 
@@ -70,6 +71,16 @@ export interface TacticalShellCallbacks {
   ) => void;
   readonly onDeleteRadar: (radarId: string) => void;
   readonly onSwitchToAgl: () => void;
+  readonly onSelectThreat: (threatId: ThreatPresetId) => void;
+  readonly onTogglePlay: () => void;
+  readonly onRestartPlayback: () => void;
+  readonly onSetPlaybackSpeed: (speed: PlaybackSpeed) => void;
+  readonly onScrubPlayback: (progress01: number) => void;
+  readonly onStartPlotRoute: () => void;
+  readonly onResetRoute: () => void;
+  readonly onClearRoute: () => void;
+  readonly onToggleProfile: () => void;
+  readonly onDesktopSidebarChange?: (expanded: boolean) => void;
 }
 
 interface TargetControlRefs {
@@ -104,6 +115,8 @@ export class TacticalShell {
   private readonly callbacks: TacticalShellCallbacks;
   private readonly desktopRadarPanel: RadarPanel;
   private readonly mobileRadarPanel: RadarPanel;
+  private readonly desktopAttackPanel: AttackPanel;
+  private readonly mobileAttackPanel: AttackPanel;
 
   private state: ScenarioState;
   private activeTab: UiTab = 'radars';
@@ -137,8 +150,22 @@ export class TacticalShell {
       onSwitchToAgl: callbacks.onSwitchToAgl,
     };
 
+    const attackCallbacks = {
+      onSelectThreat: callbacks.onSelectThreat,
+      onTogglePlay: callbacks.onTogglePlay,
+      onRestart: callbacks.onRestartPlayback,
+      onSetSpeed: callbacks.onSetPlaybackSpeed,
+      onScrub: callbacks.onScrubPlayback,
+      onStartPlotRoute: callbacks.onStartPlotRoute,
+      onResetRoute: callbacks.onResetRoute,
+      onClearRoute: callbacks.onClearRoute,
+      onToggleProfile: callbacks.onToggleProfile,
+    };
+
     this.desktopRadarPanel = new RadarPanel('desktop', radarCallbacks);
     this.mobileRadarPanel = new RadarPanel('mobile', radarCallbacks);
+    this.desktopAttackPanel = new AttackPanel('desktop', attackCallbacks);
+    this.mobileAttackPanel = new AttackPanel('mobile', attackCallbacks);
 
     this.topBar = new TopBar(
       hotspots,
@@ -188,10 +215,10 @@ export class TacticalShell {
     this.sheetHandle.type = 'button';
     this.sheetHandle.setAttribute('aria-label', 'Expand or collapse scenario panel');
     this.sheetHandle.className =
-      'flex flex-col items-center justify-center w-full px-4 pt-2 pb-2.5 shrink-0 cursor-grab active:cursor-grabbing text-left select-none min-h-[78px] border-b panel-divider';
+      'flex flex-col items-center justify-center w-full px-4 pt-2 pb-2 shrink-0 cursor-grab active:cursor-grabbing text-left select-none min-h-[72px] border-b panel-divider';
 
     const grip = document.createElement('span');
-    grip.className = 'w-10 h-1 rounded-full bg-slate-500/70 mb-2.5';
+    grip.className = 'w-10 h-1 rounded-full bg-slate-500/70 mb-2';
 
     const peekRow = document.createElement('div');
     peekRow.className = 'w-full flex items-center justify-between gap-2 min-w-0';
@@ -224,7 +251,7 @@ export class TacticalShell {
     const mobileTabs = this.buildTabBar('mobile', this.mobileTabButtons);
     this.mobileContent = document.createElement('div');
     this.mobileContent.id = 'mobile-panel-content';
-    this.mobileContent.className = 'tactical-scroll flex-1 overflow-y-auto px-4 py-3 space-y-4';
+    this.mobileContent.className = 'tactical-scroll flex-1 overflow-y-auto px-3.5 py-2.5 space-y-2.5';
 
     this.mobileSheet.append(this.sheetHandle, mobileTabs, this.mobileContent);
     root.append(this.mobileSheet);
@@ -361,10 +388,21 @@ export class TacticalShell {
       `${activeCount} sites · ${this.state.target.altitudeMeters.toLocaleString()}m ${this.state.target.altitudeReference.toUpperCase()}${pctPart}`;
   }
 
+  patchPlaybackProgress(state: ScenarioState): void {
+    this.state = state;
+    if (this.activeTab === 'attack') {
+      this.desktopAttackPanel.patchProgressOnly(state);
+      this.mobileAttackPanel.patchProgressOnly(state);
+    }
+  }
+
   updateState(next: ScenarioState, options?: { readonly forceRebuild?: boolean }): void {
+    const hotspotChanged = this.state.hotspot.id !== next.hotspot.id;
     this.state = next;
     this.syncTopBar();
     this.updatePeekMeta();
+
+    const force = (options?.forceRebuild ?? false) || hotspotChanged;
 
     if (this.activeTab === 'radars') {
       const panelState = {
@@ -376,22 +414,38 @@ export class TacticalShell {
       };
       this.desktopRadarPanel.renderOrPatch(
         this.desktopContent,
-        this.buildTheaterHeader(),
+        this.buildDesktopTheaterHeader(),
         panelState,
-        options?.forceRebuild ?? false,
+        force,
       );
       this.mobileRadarPanel.renderOrPatch(
         this.mobileContent,
-        this.buildTheaterHeader(),
+        null,
         panelState,
-        options?.forceRebuild ?? false,
+        force,
+      );
+      return;
+    }
+
+    if (this.activeTab === 'attack') {
+      this.desktopAttackPanel.renderOrPatch(
+        this.desktopContent,
+        this.buildDesktopTheaterHeader(),
+        next,
+        force,
+      );
+      this.mobileAttackPanel.renderOrPatch(
+        this.mobileContent,
+        null,
+        next,
+        force,
       );
       return;
     }
 
     if (
       this.activeTab === 'target' &&
-      !options?.forceRebuild &&
+      !force &&
       this.desktopTargetRefs !== null &&
       this.mobileTargetRefs !== null
     ) {
@@ -414,6 +468,7 @@ export class TacticalShell {
     this.desktopExpanded = !this.desktopExpanded;
     this.desktopDrawer.dataset['collapsed'] = this.desktopExpanded ? 'false' : 'true';
     this.topBar.setSidebarExpanded(this.desktopExpanded);
+    this.callbacks.onDesktopSidebarChange?.(this.desktopExpanded);
   }
 
   updateTelemetry(view: CameraViewState): void {
@@ -425,6 +480,8 @@ export class TacticalShell {
     this.updatePeekMeta();
     this.desktopTargetRefs = null;
     this.mobileTargetRefs = null;
+    this.desktopAttackPanel.resetMount();
+    this.mobileAttackPanel.resetMount();
 
     if (this.activeTab === 'radars') {
       const panelState = {
@@ -436,22 +493,18 @@ export class TacticalShell {
       };
       this.desktopRadarPanel.renderOrPatch(
         this.desktopContent,
-        this.buildTheaterHeader(),
+        this.buildDesktopTheaterHeader(),
         panelState,
         true,
       );
-      this.mobileRadarPanel.renderOrPatch(
-        this.mobileContent,
-        this.buildTheaterHeader(),
-        panelState,
-        true,
-      );
+      // Mobile omits duplicate theater title since #sheet-handle already displays it.
+      this.mobileRadarPanel.renderOrPatch(this.mobileContent, null, panelState, true);
       return;
     }
 
     if (this.activeTab === 'target') {
-      const desktopBuilt = this.buildTargetPanel('desktop');
-      const mobileBuilt = this.buildTargetPanel('mobile');
+      const desktopBuilt = this.buildTargetPanel('desktop', true);
+      const mobileBuilt = this.buildTargetPanel('mobile', false);
       this.desktopTargetRefs = desktopBuilt.refs;
       this.mobileTargetRefs = mobileBuilt.refs;
       this.desktopContent.replaceChildren(desktopBuilt.fragment);
@@ -461,11 +514,16 @@ export class TacticalShell {
       return;
     }
 
-    this.desktopContent.replaceChildren(this.buildAttackTabContent());
-    this.mobileContent.replaceChildren(this.buildAttackTabContent());
+    this.desktopAttackPanel.renderOrPatch(
+      this.desktopContent,
+      this.buildDesktopTheaterHeader(),
+      this.state,
+      true,
+    );
+    this.mobileAttackPanel.renderOrPatch(this.mobileContent, null, this.state, true);
   }
 
-  private buildTheaterHeader(): HTMLElement {
+  private buildDesktopTheaterHeader(): HTMLElement {
     const { hotspot } = this.state;
     const theater = document.createElement('section');
     theater.className = 'space-y-1.5 pb-3 border-b panel-divider';
@@ -486,46 +544,21 @@ export class TacticalShell {
     return theater;
   }
 
-  private buildAttackTabContent(): DocumentFragment {
-    const frag = document.createDocumentFragment();
-    frag.append(this.buildTheaterHeader());
-
-    const threat = THREAT_PRESETS[this.state.hotspot.defaultThreatId];
-    const section = document.createElement('section');
-    section.className = 'space-y-3';
-
-    const grid = document.createElement('div');
-    grid.className = 'grid grid-cols-2 gap-2.5';
-    grid.append(
-      this.createStatBox('THREAT PROFILE', threat.shortName, `${threat.speedKmh} km/h`),
-      this.createStatBox('SAMPLE ROUTE', `${this.state.hotspot.sampleWaypoints.length} WPT`, 'READY'),
-    );
-
-    const descEl = document.createElement('p');
-    descEl.className = 'text-xs text-slate-300 leading-relaxed';
-    descEl.textContent = threat.description;
-
-    const note = document.createElement('p');
-    note.className = 'text-[11px] text-slate-500 leading-relaxed';
-    note.textContent =
-      'Waypoint plotting, animated threat playback, intercept verdict, and 2D LOS cross-section arrive in Milestone 5.';
-
-    section.append(grid, descEl, note);
-    frag.append(section);
-    return frag;
-  }
-
-  private buildTargetPanel(scope: 'desktop' | 'mobile'): {
+  private buildTargetPanel(
+    scope: 'desktop' | 'mobile',
+    includeHeader: boolean,
+  ): {
     readonly fragment: DocumentFragment;
     readonly refs: TargetControlRefs;
   } {
     const frag = document.createDocumentFragment();
-    frag.append(this.buildTheaterHeader());
+    if (includeHeader) {
+      frag.append(this.buildDesktopTheaterHeader());
+    }
 
     const section = document.createElement('section');
-    section.className = 'space-y-4';
+    section.className = 'space-y-3.5';
 
-    // Myth vs. Reality compact banner
     const mythCard = document.createElement('div');
     mythCard.className = 'rounded-xl bg-slate-900/75 border border-slate-700/50 px-3 py-2 flex items-center justify-between gap-2';
     const mythLabel = document.createElement('span');
@@ -536,7 +569,6 @@ export class TacticalShell {
     mythHeadlineEl.className = 'font-mono-tabular text-xs font-semibold text-emerald-300';
     mythCard.append(mythLabel, mythHeadlineEl);
 
-    // Underground MSL hint banner
     const mslHintWrapEl = document.createElement('div');
     mslHintWrapEl.id = `${scope}-target-msl-hint`;
     mslHintWrapEl.hidden = true;
@@ -554,7 +586,6 @@ export class TacticalShell {
     });
     mslHintWrapEl.append(mslHintTextEl, switchAglBtn);
 
-    // Altitude slider header
     const altHeader = document.createElement('div');
     altHeader.className = 'flex items-baseline justify-between';
     const altLabel = document.createElement('label');
@@ -616,7 +647,6 @@ export class TacticalShell {
     altBlock.className = 'space-y-1.5';
     altBlock.append(altHeader, altSliderEl, quickRow);
 
-    // AGL / MSL segmented toggle
     const refBlock = document.createElement('div');
     refBlock.className = 'space-y-1.5';
     const refLabel = document.createElement('div');
@@ -644,7 +674,6 @@ export class TacticalShell {
     refRow.append(aglBtn, mslBtn);
     refBlock.append(refLabel, refRow);
 
-    // RCS Presets
     const rcsBlock = document.createElement('div');
     rcsBlock.className = 'space-y-2';
     const rcsHeader = document.createElement('div');

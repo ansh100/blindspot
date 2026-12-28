@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createRadarFromPreset } from '../../data';
-import { TERRARIUM_TILE_SIZE } from '../../physics';
+import { createRadarFromPreset, THREAT_PRESETS } from '../../data';
+import { destinationPoint, TERRARIUM_TILE_SIZE } from '../../physics';
 import type { TargetProfile, WorkerResponse } from '../../types';
 import { TerrariumTileCache, type TileLoader } from '../../workers/tileCache';
 import { ViewshedWorkerEngine } from '../../workers/viewshedEngine';
@@ -169,5 +169,66 @@ describe('ViewshedWorkerEngine', () => {
     expect(resultCall.msg.height).toBe(0);
     expect(resultCall.msg.rgbaBuffer.byteLength).toBe(0);
     expect(loader).not.toHaveBeenCalled();
+  });
+
+  it('evaluates ANALYZE_PATH reusing cached tiles and cancels stale path requestIds independently', async () => {
+    const deferredResolvers: (() => void)[] = [];
+    const loader = vi.fn<TileLoader>(
+      () =>
+        new Promise<Float32Array>((resolve) => {
+          deferredResolvers.push(() => resolve(makeUniformTile(200)));
+        }),
+    );
+
+    const posted: WorkerResponse[] = [];
+    const cache = new TerrariumTileCache(loader, { maxConcurrency: 4 });
+    const engine = new ViewshedWorkerEngine(cache, (msg) => {
+      posted.push(msg);
+    });
+
+    const origin = { lat: 34.0, lng: 78.0 };
+    const radar = createRadarFromPreset('s400', origin, 'sam-1', {
+      refRangeKm: 100,
+      maxInstrumentalRangeKm: 120,
+    });
+    const waypoints = [
+      destinationPoint(origin, 270, 25_000),
+      destinationPoint(origin, 90, 25_000),
+    ];
+
+    const p1 = engine.handleMessage({
+      type: 'ANALYZE_PATH',
+      requestId: 1,
+      radars: [radar],
+      target: TARGET,
+      threat: THREAT_PRESETS.cruise_missile,
+      waypoints,
+    });
+
+    await Promise.resolve();
+    const p2 = engine.handleMessage({
+      type: 'ANALYZE_PATH',
+      requestId: 2,
+      radars: [radar],
+      target: TARGET,
+      threat: THREAT_PRESETS.cruise_missile,
+      waypoints,
+    });
+
+    await Promise.resolve();
+    while (deferredResolvers.length > 0) {
+      deferredResolvers.shift()?.();
+    }
+
+    await Promise.all([p1, p2]);
+
+    expect(posted.some((m) => m.type === 'CANCELLED' && m.channel === 'path' && m.requestId === 1)).toBe(true);
+    expect(posted.some((m) => m.type === 'PATH_RESULT' && m.requestId === 1)).toBe(false);
+
+    const pathResult = posted.find((m) => m.type === 'PATH_RESULT' && m.requestId === 2);
+    expect(pathResult).toBeDefined();
+    if (!pathResult || pathResult.type !== 'PATH_RESULT') return;
+    expect(pathResult.analysis.samples.length).toBe(300);
+    expect(pathResult.analysis.verdict.level).toBe('intercepted');
   });
 });

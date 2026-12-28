@@ -113,6 +113,7 @@ export class RadarPanel {
   private cardRefs = new Map<string, RadarCardSummaryRefs>();
   private editorRefs: EditorRefs | null = null;
   private latestState: RadarPanelState | null = null;
+  private lastHeaderEl: HTMLElement | null = null;
   private lastSliderEmitMs = 0;
 
   constructor(scope: 'desktop' | 'mobile', callbacks: RadarPanelCallbacks) {
@@ -138,11 +139,12 @@ export class RadarPanel {
 
   renderOrPatch(
     container: HTMLElement,
-    headerEl: HTMLElement,
+    headerEl: HTMLElement | null,
     state: RadarPanelState,
     forceRebuild = false,
   ): void {
     this.latestState = state;
+    this.lastHeaderEl = headerEl;
     const nextKey = this.computeStructureKey(state);
     if (!forceRebuild && nextKey === this.lastStructureKey && this.mythHeadlineEl) {
       this.patch(state);
@@ -154,7 +156,9 @@ export class RadarPanel {
     this.editorRefs = null;
 
     const frag = document.createDocumentFragment();
-    frag.append(headerEl);
+    if (headerEl) {
+      frag.append(headerEl);
+    }
 
     const section = document.createElement('section');
     section.className = 'space-y-2.5';
@@ -306,10 +310,7 @@ export class RadarPanel {
       this.pickerOpen = !this.pickerOpen;
       const parent = wrap.closest('.tactical-scroll');
       if (parent instanceof HTMLElement && this.latestState) {
-        const header = parent.firstElementChild;
-        if (header instanceof HTMLElement) {
-          this.renderOrPatch(parent, header, this.latestState, true);
-        }
+        this.renderOrPatch(parent, this.lastHeaderEl, this.latestState, true);
       }
     });
 

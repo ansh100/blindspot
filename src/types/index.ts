@@ -23,6 +23,7 @@ export type {
   InterceptVerdictLevel,
   PathAnalysisResult,
   PathSample,
+  PathSampleState,
   ViewshedStats,
 } from './analysis';
 

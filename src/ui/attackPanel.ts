@@ -1,0 +1,450 @@
+import { THREAT_PRESET_LIST, THREAT_PRESETS } from '../data';
+import { interpolateSampleAtProgress } from '../map/pathLayer';
+import type { PlaybackSpeed, ScenarioState } from '../state/store';
+import type { ThreatPresetId } from '../types';
+
+export interface AttackPanelCallbacks {
+  readonly onSelectThreat: (threatId: ThreatPresetId) => void;
+  readonly onTogglePlay: () => void;
+  readonly onRestart: () => void;
+  readonly onSetSpeed: (speed: PlaybackSpeed) => void;
+  readonly onScrub: (progress01: number) => void;
+  readonly onStartPlotRoute: () => void;
+  readonly onResetRoute: () => void;
+  readonly onClearRoute: () => void;
+  readonly onToggleProfile: () => void;
+}
+
+const SPEEDS: readonly PlaybackSpeed[] = [1, 10, 30];
+
+function formatDuration(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0s';
+  const total = Math.round(sec);
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return mins > 0 ? `${mins}m ${String(rem).padStart(2, '0')}s` : `${rem}s`;
+}
+
+/**
+ * Attack Vector Planner tab rendered cleanly on both desktop drawer and mobile bottom sheet.
+ * Uses in-place DOM patching so 60fps animation scrubbing never rebuilds controls or drops drag focus.
+ */
+export class AttackPanel {
+  private readonly scope: 'desktop' | 'mobile';
+  private readonly callbacks: AttackPanelCallbacks;
+  private mounted = false;
+
+  private verdictCardEl: HTMLElement | null = null;
+  private verdictBadgeEl: HTMLElement | null = null;
+  private verdictSummaryEl: HTMLElement | null = null;
+  private exposureValEl: HTMLElement | null = null;
+  private lockValEl: HTMLElement | null = null;
+  private firstDetectValEl: HTMLElement | null = null;
+  private batteryValEl: HTMLElement | null = null;
+
+  private playBtnEl: HTMLButtonElement | null = null;
+  private speedBtns = new Map<PlaybackSpeed, HTMLButtonElement>();
+  private scrubSliderEl: HTMLInputElement | null = null;
+  private cursorStatusEl: HTMLElement | null = null;
+  private cursorTelemetryEl: HTMLElement | null = null;
+
+  private threatBtns = new Map<ThreatPresetId, HTMLButtonElement>();
+  private routeMetaEl: HTMLElement | null = null;
+  private plotBtnEl: HTMLButtonElement | null = null;
+  private profileBtnEl: HTMLButtonElement | null = null;
+
+  constructor(scope: 'desktop' | 'mobile', callbacks: AttackPanelCallbacks) {
+    this.scope = scope;
+    this.callbacks = callbacks;
+  }
+
+  resetMount(): void {
+    this.mounted = false;
+  }
+
+  renderOrPatch(
+    container: HTMLElement,
+    headerEl: HTMLElement | null,
+    state: ScenarioState,
+    forceRebuild = false,
+  ): void {
+    if (this.mounted && !forceRebuild && this.verdictBadgeEl) {
+      this.patch(state);
+      return;
+    }
+
+    this.mounted = true;
+    this.speedBtns.clear();
+    this.threatBtns.clear();
+
+    const frag = document.createDocumentFragment();
+    if (headerEl) {
+      frag.append(headerEl);
+    }
+
+    const section = document.createElement('section');
+    section.className = 'space-y-3';
+
+    // 1. Tactical Verdict Banner
+    const verdictCard = document.createElement('div');
+    verdictCard.id = `${this.scope}-verdict-card`;
+    verdictCard.className = 'rounded-xl bg-slate-900/80 border border-slate-700/50 p-3 space-y-2';
+
+    const verdictTop = document.createElement('div');
+    verdictTop.className = 'flex items-center justify-between gap-2';
+    const verdictTitle = document.createElement('span');
+    verdictTitle.className = 'text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-400';
+    verdictTitle.textContent = 'Intercept Verdict';
+
+    this.verdictBadgeEl = document.createElement('span');
+    this.verdictBadgeEl.id = `${this.scope}-verdict-badge`;
+    this.verdictBadgeEl.className =
+      'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md border';
+    verdictTop.append(verdictTitle, this.verdictBadgeEl);
+
+    this.verdictSummaryEl = document.createElement('p');
+    this.verdictSummaryEl.id = `${this.scope}-verdict-summary`;
+    this.verdictSummaryEl.className = 'text-[11px] leading-relaxed text-slate-300';
+
+    const metricsGrid = document.createElement('div');
+    metricsGrid.className = 'grid grid-cols-2 gap-1.5 pt-0.5';
+
+    const makeMetric = (label: string): { readonly box: HTMLElement; readonly val: HTMLElement } => {
+      const box = document.createElement('div');
+      box.className = 'rounded-lg bg-black/30 border border-slate-700/35 px-2.5 py-1.5';
+      const l = document.createElement('div');
+      l.className = 'text-[9px] uppercase tracking-wider text-slate-400';
+      l.textContent = label;
+      const val = document.createElement('div');
+      val.className = 'font-mono-tabular text-[11px] font-semibold text-slate-100 truncate mt-0.5';
+      val.textContent = '—';
+      box.append(l, val);
+      return { box, val };
+    };
+
+    const mExp = makeMetric('Exposure Time');
+    const mLock = makeMetric('Longest Lock');
+    const mFirst = makeMetric('1st Detection');
+    const mBat = makeMetric('Locking Battery');
+    this.exposureValEl = mExp.val;
+    this.lockValEl = mLock.val;
+    this.firstDetectValEl = mFirst.val;
+    this.batteryValEl = mBat.val;
+    metricsGrid.append(mExp.box, mLock.box, mFirst.box, mBat.box);
+
+    verdictCard.append(verdictTop, this.verdictSummaryEl, metricsGrid);
+    this.verdictCardEl = verdictCard;
+
+    // 2. Playback & Live Scrubbing Controls
+    const playBox = document.createElement('div');
+    playBox.className = 'rounded-xl bg-slate-900/70 border border-slate-700/45 p-3 space-y-2.5';
+
+    const playRow = document.createElement('div');
+    playRow.className = 'flex items-center gap-1.5';
+
+    this.playBtnEl = document.createElement('button');
+    this.playBtnEl.id = `${this.scope}-attack-play-btn`;
+    this.playBtnEl.type = 'button';
+    this.playBtnEl.className =
+      'flex-1 min-h-[42px] rounded-xl text-xs font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-500/45 hover:bg-emerald-500/30 cursor-pointer';
+    this.playBtnEl.addEventListener('click', () => {
+      this.callbacks.onTogglePlay();
+    });
+
+    const restartBtn = document.createElement('button');
+    restartBtn.id = `${this.scope}-attack-restart-btn`;
+    restartBtn.type = 'button';
+    restartBtn.textContent = 'Restart';
+    restartBtn.className =
+      'min-h-[42px] px-3 rounded-xl text-[11px] font-medium bg-slate-800/80 text-slate-200 border border-slate-600/45 hover:bg-slate-700/80 cursor-pointer';
+    restartBtn.addEventListener('click', () => {
+      this.callbacks.onRestart();
+    });
+
+    playRow.append(this.playBtnEl, restartBtn);
+
+    // Speed buttons + 2D Profile toggle
+    const speedRow = document.createElement('div');
+    speedRow.className = 'flex items-center gap-1.5';
+
+    for (const spd of SPEEDS) {
+      const btn = document.createElement('button');
+      btn.id = `${this.scope}-attack-speed-${spd}`;
+      btn.type = 'button';
+      btn.textContent = `${spd}×`;
+      btn.addEventListener('click', () => {
+        this.callbacks.onSetSpeed(spd);
+      });
+      this.speedBtns.set(spd, btn);
+      speedRow.append(btn);
+    }
+
+    this.profileBtnEl = document.createElement('button');
+    this.profileBtnEl.id = `${this.scope}-attack-profile-btn`;
+    this.profileBtnEl.type = 'button';
+    this.profileBtnEl.addEventListener('click', () => {
+      this.callbacks.onToggleProfile();
+    });
+    speedRow.append(this.profileBtnEl);
+
+    // Scrub slider + live cursor readout
+    const scrubHeader = document.createElement('div');
+    scrubHeader.className = 'flex items-center justify-between gap-2';
+    this.cursorStatusEl = document.createElement('span');
+    this.cursorStatusEl.id = `${this.scope}-attack-live-status`;
+    this.cursorStatusEl.className = 'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md';
+    this.cursorTelemetryEl = document.createElement('span');
+    this.cursorTelemetryEl.className = 'font-mono-tabular text-[11px] text-slate-300 truncate';
+    scrubHeader.append(this.cursorStatusEl, this.cursorTelemetryEl);
+
+    this.scrubSliderEl = document.createElement('input');
+    this.scrubSliderEl.id = `${this.scope}-attack-scrub-slider`;
+    this.scrubSliderEl.type = 'range';
+    this.scrubSliderEl.min = '0';
+    this.scrubSliderEl.max = '1000';
+    this.scrubSliderEl.step = '1';
+    this.scrubSliderEl.className = 'tactical-slider';
+    this.scrubSliderEl.addEventListener('input', () => {
+      const val = Number(this.scrubSliderEl?.value ?? 0) / 1000;
+      this.callbacks.onScrub(val);
+    });
+
+    playBox.append(playRow, speedRow, scrubHeader, this.scrubSliderEl);
+
+    // 3. Route Editor Controls
+    const routeBox = document.createElement('div');
+    routeBox.className = 'space-y-1.5';
+
+    const routeHead = document.createElement('div');
+    routeHead.className = 'flex items-baseline justify-between';
+    const routeLabel = document.createElement('span');
+    routeLabel.className = 'text-[11px] font-semibold uppercase tracking-wider text-slate-300';
+    routeLabel.textContent = 'Attack Corridor';
+    this.routeMetaEl = document.createElement('span');
+    this.routeMetaEl.className = 'font-mono-tabular text-[10px] text-cyan-300';
+    routeHead.append(routeLabel, this.routeMetaEl);
+
+    const routeActions = document.createElement('div');
+    routeActions.className = 'grid grid-cols-3 gap-1.5';
+
+    this.plotBtnEl = document.createElement('button');
+    this.plotBtnEl.id = `${this.scope}-attack-plot-btn`;
+    this.plotBtnEl.type = 'button';
+    this.plotBtnEl.textContent = 'Plot Route';
+    this.plotBtnEl.addEventListener('click', () => {
+      this.callbacks.onStartPlotRoute();
+    });
+
+    const resetBtn = document.createElement('button');
+    resetBtn.id = `${this.scope}-attack-reset-btn`;
+    resetBtn.type = 'button';
+    resetBtn.textContent = 'Default';
+    resetBtn.className =
+      'min-h-[40px] rounded-xl text-[11px] font-medium bg-slate-800/80 text-slate-200 border border-slate-600/45 hover:bg-slate-700/80 cursor-pointer';
+    resetBtn.addEventListener('click', () => {
+      this.callbacks.onResetRoute();
+    });
+
+    const clearBtn = document.createElement('button');
+    clearBtn.id = `${this.scope}-attack-clear-btn`;
+    clearBtn.type = 'button';
+    clearBtn.textContent = 'Clear';
+    clearBtn.className =
+      'min-h-[40px] rounded-xl text-[11px] font-medium bg-red-500/14 text-red-300 border border-red-500/40 hover:bg-red-500/24 cursor-pointer';
+    clearBtn.addEventListener('click', () => {
+      this.callbacks.onClearRoute();
+    });
+
+    routeActions.append(this.plotBtnEl, resetBtn, clearBtn);
+    routeBox.append(routeHead, routeActions);
+
+    // 4. Threat Profile Selector
+    const threatBox = document.createElement('div');
+    threatBox.className = 'space-y-1.5';
+    const threatLabel = document.createElement('div');
+    threatLabel.className = 'text-[11px] font-semibold uppercase tracking-wider text-slate-300';
+    threatLabel.textContent = 'Threat Profile (Syncs Altitude & RCS)';
+
+    const threatGrid = document.createElement('div');
+    threatGrid.className = 'grid grid-cols-2 gap-1.5';
+    for (const threat of THREAT_PRESET_LIST) {
+      const btn = document.createElement('button');
+      btn.id = `${this.scope}-threat-${threat.id}`;
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        this.callbacks.onSelectThreat(threat.id);
+      });
+      const nameEl = document.createElement('div');
+      nameEl.className = 'text-[11px] font-semibold truncate';
+      nameEl.textContent = threat.name;
+      const specEl = document.createElement('div');
+      specEl.className = 'font-mono-tabular text-[10px] opacity-80 truncate';
+      specEl.textContent = `${threat.speedKmh} km/h · ${threat.defaultRcsM2} m²`;
+      btn.append(nameEl, specEl);
+      this.threatBtns.set(threat.id, btn);
+      threatGrid.append(btn);
+    }
+    threatBox.append(threatLabel, threatGrid);
+
+    section.append(verdictCard, playBox, routeBox, threatBox);
+    frag.append(section);
+    container.replaceChildren(frag);
+    this.patch(state);
+  }
+
+  patchProgressOnly(state: ScenarioState): void {
+    if (!this.mounted || !this.scrubSliderEl) {
+      return;
+    }
+    const desired = String(Math.round(state.playbackProgress * 1000));
+    if (this.scrubSliderEl.value !== desired) {
+      this.scrubSliderEl.value = desired;
+    }
+    this.patchCursorReadout(state);
+  }
+
+  private patchCursorReadout(state: ScenarioState): void {
+    if (!this.cursorStatusEl || !this.cursorTelemetryEl) {
+      return;
+    }
+    const samples = state.pathAnalysis?.samples ?? [];
+    const interp = interpolateSampleAtProgress(samples, state.playbackProgress);
+    if (!interp) {
+      this.cursorStatusEl.textContent = state.pathComputing ? 'ANALYZING…' : 'READY';
+      this.cursorStatusEl.className =
+        'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-800 text-slate-400';
+      this.cursorTelemetryEl.textContent = 'Plot ≥ 2 waypoints';
+      return;
+    }
+
+    const s = interp.sample;
+    if (s.state === 'locked') {
+      this.cursorStatusEl.textContent = 'SAM LOCKED';
+      this.cursorStatusEl.className =
+        'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-red-500/20 text-red-300 border border-red-500/45';
+    } else if (s.state === 'detected') {
+      this.cursorStatusEl.textContent = 'DETECTED';
+      this.cursorStatusEl.className =
+        'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/45';
+    } else {
+      this.cursorStatusEl.textContent = 'MASKED';
+      this.cursorStatusEl.className =
+        'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-sky-500/18 text-sky-200 border border-sky-400/40';
+    }
+
+    this.cursorTelemetryEl.textContent = `${s.distanceKm.toFixed(1)} km · T+${formatDuration(s.timeSec)} · ${Math.round(interp.altitudeMsl).toLocaleString()}m MSL`;
+  }
+
+  private patch(state: ScenarioState): void {
+    const analysis = state.pathAnalysis;
+    const verdict = analysis?.verdict ?? null;
+
+    if (this.verdictCardEl && this.verdictBadgeEl && this.verdictSummaryEl) {
+      if (state.pathComputing && !verdict) {
+        this.verdictBadgeEl.textContent = 'COMPUTING…';
+        this.verdictBadgeEl.className =
+          'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-800 text-emerald-300 border border-emerald-500/35';
+        this.verdictSummaryEl.textContent = 'Evaluating DEM terrain LOS & SAM engagement envelopes…';
+        this.verdictCardEl.className =
+          'rounded-xl bg-slate-900/80 border border-slate-700/50 p-3 space-y-2';
+      } else if (!verdict) {
+        this.verdictBadgeEl.textContent = 'NO ROUTE';
+        this.verdictBadgeEl.className =
+          'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-800 text-slate-400 border border-slate-600/40';
+        this.verdictSummaryEl.textContent = 'Tap "Plot Route" or "Default" to evaluate an attack vector.';
+        this.verdictCardEl.className =
+          'rounded-xl bg-slate-900/80 border border-slate-700/50 p-3 space-y-2';
+      } else if (verdict.level === 'intercepted') {
+        this.verdictBadgeEl.textContent = verdict.label;
+        this.verdictBadgeEl.className =
+          'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-red-500/20 text-red-200 border border-red-500/50';
+        this.verdictSummaryEl.textContent = verdict.summary;
+        this.verdictCardEl.className =
+          'rounded-xl bg-red-950/35 border border-red-500/45 p-3 space-y-2';
+      } else if (verdict.level === 'marginal') {
+        this.verdictBadgeEl.textContent = verdict.label;
+        this.verdictBadgeEl.className =
+          'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-200 border border-amber-500/50';
+        this.verdictSummaryEl.textContent = verdict.summary;
+        this.verdictCardEl.className =
+          'rounded-xl bg-amber-950/30 border border-amber-500/45 p-3 space-y-2';
+      } else {
+        this.verdictBadgeEl.textContent = verdict.label;
+        this.verdictBadgeEl.className =
+          'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-200 border border-emerald-500/45';
+        this.verdictSummaryEl.textContent = verdict.summary;
+        this.verdictCardEl.className =
+          'rounded-xl bg-emerald-950/25 border border-emerald-500/40 p-3 space-y-2';
+      }
+    }
+
+    if (this.exposureValEl && this.lockValEl && this.firstDetectValEl && this.batteryValEl) {
+      if (verdict) {
+        this.exposureValEl.textContent = `${verdict.totalExposureSec.toFixed(1)}s (${verdict.exposedDistancePct.toFixed(0)}%)`;
+        this.lockValEl.textContent = `${verdict.longestContinuousLockSec.toFixed(1)}s`;
+        this.firstDetectValEl.textContent =
+          verdict.firstDetectionKm !== null ? `${verdict.firstDetectionKm.toFixed(1)} km` : 'None';
+        this.batteryValEl.textContent = verdict.interceptingRadarLabel ?? 'None';
+      } else {
+        this.exposureValEl.textContent = '—';
+        this.lockValEl.textContent = '—';
+        this.firstDetectValEl.textContent = '—';
+        this.batteryValEl.textContent = '—';
+      }
+    }
+
+    if (this.playBtnEl) {
+      const canPlay = (analysis?.samples.length ?? 0) >= 2;
+      this.playBtnEl.disabled = !canPlay;
+      this.playBtnEl.textContent = state.isPlaying ? 'Pause' : 'Play Strike';
+      this.playBtnEl.className = !canPlay
+        ? 'flex-1 min-h-[42px] rounded-xl text-xs font-semibold bg-slate-900/50 text-slate-500 border border-slate-700/40 cursor-not-allowed'
+        : state.isPlaying
+          ? 'flex-1 min-h-[42px] rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-200 border border-amber-500/45 hover:bg-amber-500/30 cursor-pointer'
+          : 'flex-1 min-h-[42px] rounded-xl text-xs font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-500/45 hover:bg-emerald-500/30 cursor-pointer';
+    }
+
+    for (const [spd, btn] of this.speedBtns.entries()) {
+      const active = state.playbackSpeed === spd;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.className = active
+        ? 'min-h-[38px] px-2.5 rounded-lg font-mono-tabular text-[11px] font-semibold bg-cyan-500/20 text-cyan-200 border border-cyan-500/45 cursor-pointer'
+        : 'min-h-[38px] px-2.5 rounded-lg font-mono-tabular text-[11px] text-slate-300 bg-slate-800/75 border border-slate-700/45 hover:text-white cursor-pointer';
+    }
+
+    if (this.profileBtnEl) {
+      this.profileBtnEl.setAttribute('aria-pressed', state.profileOpen ? 'true' : 'false');
+      this.profileBtnEl.textContent = state.profileOpen ? 'Hide 2D Profile' : '2D Profile';
+      this.profileBtnEl.className = state.profileOpen
+        ? 'flex-1 min-h-[38px] px-2.5 rounded-lg text-[11px] font-semibold bg-cyan-500/20 text-cyan-200 border border-cyan-500/45 cursor-pointer whitespace-nowrap'
+        : 'flex-1 min-h-[38px] px-2.5 rounded-lg text-[11px] font-medium bg-slate-800/75 text-slate-200 border border-slate-600/45 hover:border-cyan-500/40 cursor-pointer whitespace-nowrap';
+    }
+
+    if (this.routeMetaEl) {
+      const threat = THREAT_PRESETS[state.threatId];
+      if (analysis && analysis.totalDistanceKm > 0) {
+        this.routeMetaEl.textContent = `${state.waypoints.length} WPT · ${analysis.totalDistanceKm.toFixed(0)} km · ${formatDuration(analysis.totalDurationSec)} (${threat.shortName})`;
+      } else {
+        this.routeMetaEl.textContent = `${state.waypoints.length} WPT`;
+      }
+    }
+
+    if (this.plotBtnEl) {
+      const plotting = state.interactionMode.kind === 'plot_route';
+      this.plotBtnEl.textContent = plotting ? 'Plotting…' : 'Plot Route';
+      this.plotBtnEl.className = plotting
+        ? 'min-h-[40px] rounded-xl text-[11px] font-semibold bg-cyan-500/25 text-cyan-100 border border-cyan-400/55 cursor-pointer'
+        : 'min-h-[40px] rounded-xl text-[11px] font-semibold bg-cyan-500/14 text-cyan-200 border border-cyan-500/40 hover:bg-cyan-500/24 cursor-pointer';
+    }
+
+    for (const [id, btn] of this.threatBtns.entries()) {
+      const active = state.threatId === id;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.className = active
+        ? 'min-h-[44px] text-left px-2.5 py-1.5 rounded-xl bg-emerald-500/18 text-emerald-200 border border-emerald-500/45 cursor-pointer transition-colors'
+        : 'min-h-[44px] text-left px-2.5 py-1.5 rounded-xl bg-slate-900/70 text-slate-300 border border-slate-700/45 hover:border-slate-500/60 cursor-pointer transition-colors';
+    }
+
+    this.patchProgressOnly(state);
+  }
+}

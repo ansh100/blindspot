@@ -14,27 +14,44 @@ export interface ViewshedStats {
   readonly siteGroundElevationsM: Readonly<Record<string, number>>;
 }
 
+export type PathSampleState = 'undetected' | 'detected' | 'locked';
+
 export interface PathSample {
   readonly distanceKm: number;
   readonly timeSec: number;
   readonly position: GeoPoint;
+  readonly headingDeg: number;
   readonly terrainElevationM: number;
   readonly targetAltitudeMsl: number;
   readonly minVisibleAltitudeMsl: number | null;
+  readonly state: PathSampleState;
   readonly detectingRadarIds: readonly string[];
+  readonly lockingRadarIds: readonly string[];
   readonly nearestDetectingRangeKm: number | null;
 }
 
-export type InterceptVerdictLevel = 'evaded' | 'marginal' | 'high_intercept';
+export type InterceptVerdictLevel = 'evaded' | 'marginal' | 'intercepted';
 
 export interface InterceptVerdict {
   readonly level: InterceptVerdictLevel;
   readonly label: string;
   readonly summary: string;
   readonly totalExposureSec: number;
+  readonly totalLockSec: number;
   readonly longestContinuousLockSec: number;
   readonly exposedDistancePct: number;
+  readonly firstDetectionSampleIndex: number | null;
   readonly firstDetectionKm: number | null;
+  readonly firstDetectionTimeSec: number | null;
+  readonly firstDetectionPosition: GeoPoint | null;
+  readonly firstDetectingRadarLabel: string | null;
+  readonly interceptSampleIndex: number | null;
+  readonly interceptKm: number | null;
+  readonly interceptTimeSec: number | null;
+  readonly interceptPosition: GeoPoint | null;
+  readonly interceptingRadarId: string | null;
+  readonly interceptingRadarLabel: string | null;
+  readonly interceptSlantRangeKm: number | null;
   readonly peakSimultaneousLocks: number;
 }
 

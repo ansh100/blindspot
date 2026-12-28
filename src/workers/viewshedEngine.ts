@@ -1,19 +1,23 @@
 import {
+  analyzeAttackPath,
   compositeViewsheds,
   computeRadarPolarViewshed,
   createDemElevationSampler,
   destinationPoint,
   effectiveRangeKmForRcs,
   getTilesForBounds,
+  haversineDistanceMeters,
   type RadarPolarViewshed,
   selectDemZoom,
   type TileCoord,
   tileKey,
 } from '../physics';
 import type {
+  GeoPoint,
   OverlayCorners,
   RadarSite,
   TargetProfile,
+  ThreatProfile,
   ViewshedQuality,
   ViewshedStats,
   WorkerRequest,
@@ -113,7 +117,6 @@ function collectRequiredTiles(
       if (probe.lng > maxLng) maxLng = probe.lng;
     }
 
-    // Add slight tile-sampling margin for bilinear edge lookups.
     const tiles = getTilesForBounds(
       { lat: minLat - 0.05, lng: minLng - 0.05 },
       { lat: maxLat + 0.05, lng: maxLng + 0.05 },
@@ -130,37 +133,102 @@ function collectRequiredTiles(
   return Array.from(unique.values());
 }
 
+function collectPathRequiredTiles(
+  waypoints: readonly GeoPoint[],
+  radars: readonly RadarSite[],
+  targetRcsM2: number,
+  demZoom: number,
+): readonly TileCoord[] {
+  if (waypoints.length === 0) {
+    return [];
+  }
+
+  let minLat = Number.POSITIVE_INFINITY;
+  let maxLat = Number.NEGATIVE_INFINITY;
+  let minLng = Number.POSITIVE_INFINITY;
+  let maxLng = Number.NEGATIVE_INFINITY;
+
+  for (const wp of waypoints) {
+    if (wp.lat < minLat) minLat = wp.lat;
+    if (wp.lat > maxLat) maxLat = wp.lat;
+    if (wp.lng < minLng) minLng = wp.lng;
+    if (wp.lng > maxLng) maxLng = wp.lng;
+  }
+
+  // Include enabled radars that could plausibly reach any waypoint along the route.
+  for (const radar of radars) {
+    if (!radar.enabled) continue;
+    const rangeM =
+      effectiveRangeKmForRcs(radar.refRangeKm, targetRcsM2, radar.maxInstrumentalRangeKm) *
+      1000;
+    if (rangeM <= 0) continue;
+
+    let nearRoute = false;
+    for (const wp of waypoints) {
+      if (haversineDistanceMeters(radar.position, wp) <= rangeM * 1.25) {
+        nearRoute = true;
+        break;
+      }
+    }
+    if (!nearRoute) continue;
+
+    if (radar.position.lat < minLat) minLat = radar.position.lat;
+    if (radar.position.lat > maxLat) maxLat = radar.position.lat;
+    if (radar.position.lng < minLng) minLng = radar.position.lng;
+    if (radar.position.lng > maxLng) maxLng = radar.position.lng;
+  }
+
+  if (!Number.isFinite(minLat) || !Number.isFinite(maxLat)) {
+    return [];
+  }
+
+  return getTilesForBounds(
+    { lat: minLat - 0.05, lng: minLng - 0.05 },
+    { lat: maxLat + 0.05, lng: maxLng + 0.05 },
+    demZoom,
+  );
+}
+
 /**
- * Pure coordinator for the viewshed Web Worker (injectable cache and postMessage
- * so stale requestId cancellation, zero-copy Transferables, and polar caching are
- * directly unit-testable in Vitest).
+ * Pure coordinator for the viewshed & attack-path Web Worker (injectable cache and
+ * postMessage so stale requestId cancellation, zero-copy Transferables, polar caching,
+ * and route evaluation are directly unit-testable in Vitest).
  */
 export class ViewshedWorkerEngine {
   private readonly tileCache: TerrariumTileCache;
   private readonly postMessage: WorkerPostMessage;
   private readonly polarCache = new Map<string, RadarPolarViewshed>();
-  private readonly cancelledRequestIds = new Set<number>();
+  private readonly cancelledViewshedIds = new Set<number>();
+  private readonly cancelledPathIds = new Set<number>();
   private latestViewshedRequestId = 0;
+  private latestPathRequestId = 0;
 
   constructor(tileCache: TerrariumTileCache, postMessage: WorkerPostMessage) {
     this.tileCache = tileCache;
     this.postMessage = postMessage;
   }
 
-  private markCancelled(requestId: number): void {
-    this.cancelledRequestIds.add(requestId);
-    if (this.cancelledRequestIds.size > MAX_CANCELLED_IDS_TRACKED) {
-      const oldest = this.cancelledRequestIds.values().next().value;
+  private trackCancelled(set: Set<number>, requestId: number): void {
+    set.add(requestId);
+    if (set.size > MAX_CANCELLED_IDS_TRACKED) {
+      const oldest = set.values().next().value;
       if (oldest !== undefined) {
-        this.cancelledRequestIds.delete(oldest);
+        set.delete(oldest);
       }
     }
   }
 
-  private isStale(requestId: number): boolean {
+  private isViewshedStale(requestId: number): boolean {
     return (
       requestId !== this.latestViewshedRequestId ||
-      this.cancelledRequestIds.has(requestId)
+      this.cancelledViewshedIds.has(requestId)
+    );
+  }
+
+  private isPathStale(requestId: number): boolean {
+    return (
+      requestId !== this.latestPathRequestId ||
+      this.cancelledPathIds.has(requestId)
     );
   }
 
@@ -195,19 +263,22 @@ export class ViewshedWorkerEngine {
 
     if (request.type === 'CANCEL') {
       if (request.channel === 'viewshed' || request.channel === 'all') {
-        this.markCancelled(request.requestId);
+        this.trackCancelled(this.cancelledViewshedIds, request.requestId);
+      }
+      if (request.channel === 'path' || request.channel === 'all') {
+        this.trackCancelled(this.cancelledPathIds, request.requestId);
       }
       return;
     }
 
     if (request.type === 'ANALYZE_PATH') {
-      this.postMessage({
-        type: 'ERROR',
-        requestId: request.requestId,
-        channel: 'path',
-        message: 'Path analysis arrives in Milestone 5.',
-        recoverable: true,
-      });
+      await this.analyzePath(
+        request.requestId,
+        request.radars,
+        request.target,
+        request.threat,
+        request.waypoints,
+      );
       return;
     }
 
@@ -219,13 +290,85 @@ export class ViewshedWorkerEngine {
     );
   }
 
+  private async analyzePath(
+    requestId: number,
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    threat: ThreatProfile,
+    waypoints: readonly GeoPoint[],
+  ): Promise<void> {
+    if (requestId < this.latestPathRequestId || this.cancelledPathIds.has(requestId)) {
+      this.postMessage({ type: 'CANCELLED', requestId, channel: 'path' });
+      return;
+    }
+
+    this.latestPathRequestId = requestId;
+
+    try {
+      const enabledRadars = radars.filter(
+        (r) =>
+          r.enabled &&
+          effectiveRangeKmForRcs(r.refRangeKm, target.rcsM2, r.maxInstrumentalRangeKm) > 0,
+      );
+      const maxRangeKm =
+        enabledRadars.length > 0
+          ? Math.max(
+              ...enabledRadars.map((r) =>
+                effectiveRangeKmForRcs(r.refRangeKm, target.rcsM2, r.maxInstrumentalRangeKm),
+              ),
+            )
+          : 100;
+      const demZoom = selectDemZoom(maxRangeKm);
+
+      const tiles = collectPathRequiredTiles(waypoints, enabledRadars, target.rcsM2, demZoom);
+      const batch = await this.tileCache.ensureTiles(tiles, {
+        shouldCancel: () => this.isPathStale(requestId),
+      });
+
+      if (this.isPathStale(requestId) || batch.cancelled) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'path' });
+        return;
+      }
+
+      const sampler = createDemElevationSampler(this.tileCache.asDemTileSource(demZoom));
+      const analysis = analyzeAttackPath(waypoints, radars, target, threat, sampler, {
+        sampleCount: 300,
+        shouldCancel: () => this.isPathStale(requestId),
+      });
+
+      if (!analysis || this.isPathStale(requestId)) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'path' });
+        return;
+      }
+
+      this.postMessage({
+        type: 'PATH_RESULT',
+        requestId,
+        analysis,
+      });
+    } catch (error) {
+      if (this.isPathStale(requestId)) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'path' });
+        return;
+      }
+      const message = error instanceof Error ? error.message : 'Attack path analysis failed';
+      this.postMessage({
+        type: 'ERROR',
+        requestId,
+        channel: 'path',
+        message,
+        recoverable: true,
+      });
+    }
+  }
+
   private async computeViewshed(
     requestId: number,
     radars: readonly RadarSite[],
     target: TargetProfile,
     quality: ViewshedQuality,
   ): Promise<void> {
-    if (requestId < this.latestViewshedRequestId || this.cancelledRequestIds.has(requestId)) {
+    if (requestId < this.latestViewshedRequestId || this.cancelledViewshedIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'viewshed' });
       return;
     }
@@ -288,9 +431,9 @@ export class ViewshedWorkerEngine {
       const tiles = collectRequiredTiles(activeRadars, target.rcsM2, demZoom);
 
       const batchStats = await this.tileCache.ensureTiles(tiles, {
-        shouldCancel: () => this.isStale(requestId),
+        shouldCancel: () => this.isViewshedStale(requestId),
         onProgress: (completed, total) => {
-          if (!this.isStale(requestId)) {
+          if (!this.isViewshedStale(requestId)) {
             this.postMessage({
               type: 'PROGRESS',
               requestId,
@@ -303,7 +446,7 @@ export class ViewshedWorkerEngine {
         },
       });
 
-      if (this.isStale(requestId) || batchStats.cancelled) {
+      if (this.isViewshedStale(requestId) || batchStats.cancelled) {
         this.postMessage({ type: 'CANCELLED', requestId, channel: 'viewshed' });
         return;
       }
@@ -314,7 +457,7 @@ export class ViewshedWorkerEngine {
       const siteGroundElevationsM: Record<string, number> = {};
 
       for (let i = 0; i < activeRadars.length; i++) {
-        if (this.isStale(requestId)) {
+        if (this.isViewshedStale(requestId)) {
           this.postMessage({ type: 'CANCELLED', requestId, channel: 'viewshed' });
           return;
         }
@@ -340,14 +483,13 @@ export class ViewshedWorkerEngine {
           const computed = computeRadarPolarViewshed(radar, target, sampler, {
             numRays: profile.numRays,
             numSteps: profile.numSteps,
-            shouldCancel: () => this.isStale(requestId),
+            shouldCancel: () => this.isViewshedStale(requestId),
           });
           if (!computed) {
             this.postMessage({ type: 'CANCELLED', requestId, channel: 'viewshed' });
             return;
           }
           polar = computed;
-          // Only cache clean DEM results so failed tiles can recover on retry.
           if (batchStats.errors === 0) {
             this.putPolarCached(polarKey, polar);
           }
@@ -357,7 +499,7 @@ export class ViewshedWorkerEngine {
         siteGroundElevationsM[radar.id] = Math.round(polar.groundElevationM);
       }
 
-      if (this.isStale(requestId)) {
+      if (this.isViewshedStale(requestId)) {
         this.postMessage({ type: 'CANCELLED', requestId, channel: 'viewshed' });
         return;
       }
@@ -372,9 +514,9 @@ export class ViewshedWorkerEngine {
       });
 
       const composite = compositeViewsheds(polars, profile.maxDimension, () =>
-        this.isStale(requestId),
+        this.isViewshedStale(requestId),
       );
-      if (!composite || this.isStale(requestId)) {
+      if (!composite || this.isViewshedStale(requestId)) {
         this.postMessage({ type: 'CANCELLED', requestId, channel: 'viewshed' });
         return;
       }
@@ -422,7 +564,7 @@ export class ViewshedWorkerEngine {
         [rgbaBuffer],
       );
     } catch (error) {
-      if (this.isStale(requestId)) {
+      if (this.isViewshedStale(requestId)) {
         this.postMessage({ type: 'CANCELLED', requestId, channel: 'viewshed' });
         return;
       }

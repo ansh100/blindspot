@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_HOTSPOT, S400_40V6M_MOUNT_M, S400_DEFAULT_MOUNT_M } from '../../data';
+import {
+  DEFAULT_HOTSPOT,
+  S400_40V6M_MOUNT_M,
+  S400_DEFAULT_MOUNT_M,
+  THREAT_PRESETS,
+} from '../../data';
 import {
   addRadarToState,
+  addWaypointToState,
   applyRadarPatch,
+  clearWaypointsInState,
   createInitialScenarioState,
   deleteRadarFromState,
   MAX_AWACS_ALT_M,
@@ -12,12 +19,16 @@ import {
   MAX_RADAR_LABEL_LEN,
   MAX_RADARS,
   MAX_SECTOR_WIDTH_DEG,
+  MAX_WAYPOINTS,
   MIN_AWACS_ALT_M,
   MIN_CUSTOM_AGL_M,
   MIN_CUSTOM_MSL_M,
   MIN_CUSTOM_RANGE_KM,
   MIN_SECTOR_WIDTH_DEG,
+  resetWaypointsToHotspotDefault,
+  selectThreatPresetInState,
   switchTargetToAgl,
+  undoWaypointInState,
   updateRadarInState,
 } from '../../state/store';
 import { parseNominatimResults } from '../../ui/locationSearch';
@@ -172,5 +183,46 @@ describe('parseNominatimResults', () => {
     expect(parsed[0]?.position.lat).toBeCloseTo(34.1526, 4);
     expect(parsed[0]?.position.lng).toBeCloseTo(77.5771, 4);
     expect(parseNominatimResults({})).toEqual([]);
+  });
+});
+
+describe('attack vector route & threat preset state helpers', () => {
+  it('syncs target altitude, reference mode, and RCS when selecting a threat preset', () => {
+    const initial = createInitialScenarioState(DEFAULT_HOTSPOT);
+    const playing = { ...initial, isPlaying: true, playbackProgress: 0.55 };
+
+    const stealth = selectThreatPresetInState(playing, 'stealth_jet');
+    expect(stealth.threatId).toBe('stealth_jet');
+    expect(stealth.target.altitudeMeters).toBe(THREAT_PRESETS.stealth_jet.defaultAltitudeMeters);
+    expect(stealth.target.altitudeReference).toBe(
+      THREAT_PRESETS.stealth_jet.defaultAltitudeReference,
+    );
+    expect(stealth.target.rcsM2).toBe(THREAT_PRESETS.stealth_jet.defaultRcsM2);
+    expect(stealth.target.rcsPresetId).toBe('stealth_jet');
+    expect(stealth.isPlaying).toBe(false);
+    expect(stealth.playbackProgress).toBe(0);
+  });
+
+  it('adds, undoes, clears, caps at MAX_WAYPOINTS, and resets waypoints cleanly', () => {
+    let state = createInitialScenarioState(DEFAULT_HOTSPOT);
+    const defaultCount = state.waypoints.length;
+    expect(defaultCount).toBeGreaterThanOrEqual(2);
+
+    state = clearWaypointsInState(state);
+    expect(state.waypoints).toHaveLength(0);
+    expect(state.pathAnalysis).toBeNull();
+    expect(undoWaypointInState(state)).toBe(state);
+
+    for (let i = 0; i < MAX_WAYPOINTS + 3; i++) {
+      state = addWaypointToState(state, { lat: 34 + i * 0.05, lng: 77 + i * 0.05 });
+    }
+    expect(state.waypoints).toHaveLength(MAX_WAYPOINTS);
+
+    const afterUndo = undoWaypointInState(state);
+    expect(afterUndo.waypoints).toHaveLength(MAX_WAYPOINTS - 1);
+
+    const reset = resetWaypointsToHotspotDefault(afterUndo);
+    expect(reset.waypoints).toHaveLength(defaultCount);
+    expect(reset.waypoints[0]).toEqual(DEFAULT_HOTSPOT.sampleWaypoints[0]);
   });
 });

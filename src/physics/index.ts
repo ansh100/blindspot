@@ -74,3 +74,11 @@ export {
   theoreticalRadarBrochureAreaKm2,
 } from './brochure';
 export type { BrochureEnvelope, UndergroundMslHint } from './brochure';
+
+export {
+  analyzeAttackPath,
+  computeRouteLengthMeters,
+  evaluateRadarPointLos,
+  sampleRouteWaypoints,
+} from './intercept';
+export type { PathAnalysisOptions, RouteSamplePoint } from './intercept';

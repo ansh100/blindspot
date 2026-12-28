@@ -1,30 +1,35 @@
 import type {
+  GeoPoint,
   RadarSite,
   TargetProfile,
+  ThreatProfile,
   ViewshedQuality,
   WorkerRequest,
   WorkerResponse,
 } from '../types';
 
 export type ViewshedResultMessage = Extract<WorkerResponse, { readonly type: 'VIEWSHED_RESULT' }>;
+export type PathResultMessage = Extract<WorkerResponse, { readonly type: 'PATH_RESULT' }>;
 export type ProgressMessage = Extract<WorkerResponse, { readonly type: 'PROGRESS' }>;
 export type ErrorMessage = Extract<WorkerResponse, { readonly type: 'ERROR' }>;
 
 export interface TerrainClientCallbacks {
   readonly onProgress?: (progress: ProgressMessage) => void;
   readonly onViewshedResult: (result: ViewshedResultMessage) => void;
+  readonly onPathResult?: (result: PathResultMessage) => void;
   readonly onError?: (error: ErrorMessage) => void;
 }
 
 /**
- * Main-thread client managing the dedicated viewshed Web Worker with
- * monotonic requestIds, automatic superseding cancellation, and stale-response filtering.
+ * Main-thread client managing the dedicated viewshed & attack-path Web Worker
+ * with independent monotonic requestIds, superseding cancellation, and stale-response filtering.
  */
 export class TerrainClient {
   private readonly worker: Worker;
   private readonly callbacks: TerrainClientCallbacks;
   private nextRequestId = 1;
   private latestViewshedRequestId = 0;
+  private latestPathRequestId = 0;
 
   constructor(callbacks: TerrainClientCallbacks) {
     this.callbacks = callbacks;
@@ -48,23 +53,35 @@ export class TerrainClient {
   }
 
   private handleResponse(message: WorkerResponse): void {
-    if (message.type === 'CANCELLED' || message.type === 'PATH_RESULT') {
+    if (message.type === 'CANCELLED') {
       return;
     }
 
-    if (message.type === 'VIEWSHED_RESULT' || message.channel === 'viewshed') {
-      if (message.requestId !== this.latestViewshedRequestId) {
+    if (message.type === 'PATH_RESULT') {
+      if (message.requestId !== this.latestPathRequestId) {
         return;
       }
-    }
-
-    if (message.type === 'PROGRESS') {
-      this.callbacks.onProgress?.(message);
+      this.callbacks.onPathResult?.(message);
       return;
     }
 
     if (message.type === 'VIEWSHED_RESULT') {
+      if (message.requestId !== this.latestViewshedRequestId) {
+        return;
+      }
       this.callbacks.onViewshedResult(message);
+      return;
+    }
+
+    if (message.channel === 'viewshed' && message.requestId !== this.latestViewshedRequestId) {
+      return;
+    }
+    if (message.channel === 'path' && message.requestId !== this.latestPathRequestId) {
+      return;
+    }
+
+    if (message.type === 'PROGRESS') {
+      this.callbacks.onProgress?.(message);
       return;
     }
 
@@ -97,6 +114,37 @@ export class TerrainClient {
       radars,
       target,
       quality,
+    };
+    this.worker.postMessage(request);
+    return requestId;
+  }
+
+  analyzePath(
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    threat: ThreatProfile,
+    waypoints: readonly GeoPoint[],
+  ): number {
+    if (this.latestPathRequestId > 0) {
+      const cancelMsg: WorkerRequest = {
+        type: 'CANCEL',
+        requestId: this.latestPathRequestId,
+        channel: 'path',
+      };
+      this.worker.postMessage(cancelMsg);
+    }
+
+    const requestId = this.nextRequestId;
+    this.nextRequestId += 1;
+    this.latestPathRequestId = requestId;
+
+    const request: WorkerRequest = {
+      type: 'ANALYZE_PATH',
+      requestId,
+      radars,
+      target,
+      threat,
+      waypoints,
     };
     this.worker.postMessage(request);
     return requestId;

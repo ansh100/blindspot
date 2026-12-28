@@ -389,3 +389,165 @@ body,
   border: 2px solid #0b0f14;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
 }
+
+/* Attack route First Detection & Intercept callout pins */
+.event-pin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.event-pin-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid #0b0f14;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+}
+
+.event-pin-detect .event-pin-icon {
+  background: #f59e0b;
+  color: #0b0f14;
+}
+
+.event-pin-intercept .event-pin-icon {
+  background: #ef4444;
+  color: #ffffff;
+}
+
+.event-pin-pill {
+  position: absolute;
+  bottom: calc(100% + 2px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(11, 15, 20, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+.event-pin-detect .event-pin-pill {
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.event-pin-intercept .event-pin-pill {
+  border-color: rgba(239, 68, 68, 0.65);
+}
+
+.event-pin-title {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.15;
+}
+
+.event-pin-detect .event-pin-title {
+  color: #fcd34d;
+}
+
+.event-pin-intercept .event-pin-title {
+  color: #fca5a5;
+}
+
+.event-pin-sub {
+  font-size: 9px;
+  color: #cbd5e1;
+  line-height: 1.15;
+}
+
+/* Animated directional threat marker */
+.threat-marker {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 8;
+}
+
+.threat-marker-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.85));
+}
+
+.threat-marker[data-state='undetected'] .threat-marker-icon {
+  color: #bae6fd;
+}
+
+.threat-marker[data-state='detected'] .threat-marker-icon {
+  color: #f59e0b;
+}
+
+.threat-marker[data-state='locked'] .threat-marker-icon {
+  color: #ef4444;
+}
+
+.threat-marker-badge {
+  position: absolute;
+  top: calc(100% - 2px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 9px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: rgba(11, 15, 20, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.6);
+}
+
+.threat-marker[data-state='detected'] .threat-marker-badge {
+  border-color: rgba(245, 158, 11, 0.6);
+  color: #fcd34d;
+}
+
+.threat-marker[data-state='locked'] .threat-marker-badge {
+  border-color: rgba(239, 68, 68, 0.65);
+  color: #fca5a5;
+}
+
+/* Collapsible 2D Terrain + Radar LOS cross-section drawer & pill */
+.profile-toggle-pill {
+  bottom: calc(var(--mobile-sheet-collapsed) + var(--safe-bottom) + 10px);
+  transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.profile-drawer {
+  bottom: calc(var(--mobile-sheet-collapsed) + var(--safe-bottom) + 8px);
+  height: 185px;
+  transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (min-width: 768px) {
+  .profile-toggle-pill {
+    bottom: calc(var(--safe-bottom) + 12px);
+  }
+
+  .profile-drawer {
+    bottom: calc(var(--safe-bottom) + 12px);
+    height: 210px;
+  }
+}
