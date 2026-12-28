@@ -8,8 +8,10 @@ import {
   createHybridDemElevationSampler,
   destinationPoint,
   effectiveStaticRadarRangeKm,
+  geoToTileFractional,
   getTilesForBounds,
   haversineDistanceMeters,
+  initialBearingDeg,
   optimizeGapFillerSites,
   type RadarPolarViewshed,
   runMonteCarloSimulation,
@@ -27,6 +29,7 @@ import type {
   OverlayCorners,
   RadarSite,
   SiteOptimizerConfig,
+  StandoffJammer,
   TargetProfile,
   ThreatProfile,
   ViewshedQuality,
@@ -79,7 +82,13 @@ function buildPolarCacheKey(
   quality: ViewshedQuality,
   atmosphere: AtmospherePreset,
   threat?: ThreatProfile,
+  standoffJammer?: StandoffJammer | null,
+  selfProtectionJamming = false,
 ): string {
+  const ewKey =
+    standoffJammer && standoffJammer.enabled
+      ? `1:${standoffJammer.position.lat.toFixed(4)}:${standoffJammer.position.lng.toFixed(4)}:${standoffJammer.altitudeMsl}:${standoffJammer.jamPowerKw}:${standoffJammer.azimuthDeg}:${standoffJammer.beamWidthDeg}`
+      : '0';
   return [
     radar.id,
     radar.position.lat.toFixed(5),
@@ -100,9 +109,45 @@ function buildPolarCacheKey(
     target.rcsPresetId,
     atmosphere,
     threat?.id ?? 'none',
+    ewKey,
+    selfProtectionJamming ? 1 : 0,
     demZoom,
     quality,
   ].join('|');
+}
+
+/**
+ * Adds DEM tile coordinates sampled every ~20 km along the geodesic from an active
+ * Standoff Jammer to each enabled radar so ridge shielding always evaluates real DEM.
+ */
+function appendJammerRayTiles(
+  unique: Map<string, TileCoord>,
+  standoffJammer: StandoffJammer | null | undefined,
+  radars: readonly RadarSite[],
+  demZoom: number,
+): void {
+  if (!standoffJammer || !standoffJammer.enabled) {
+    return;
+  }
+  const addPt = (pt: GeoPoint): void => {
+    const c = geoToTileFractional(pt, demZoom);
+    const key = tileKey(demZoom, c.tileX, c.tileY);
+    if (!unique.has(key)) {
+      unique.set(key, { z: demZoom, x: c.tileX, y: c.tileY });
+    }
+  };
+
+  addPt(standoffJammer.position);
+  for (const radar of radars) {
+    if (!radar.enabled) continue;
+    const distM = haversineDistanceMeters(standoffJammer.position, radar.position);
+    if (distM <= 1) continue;
+    const bearing = initialBearingDeg(standoffJammer.position, radar.position);
+    const steps = Math.max(2, Math.min(40, Math.ceil(distM / 20_000)));
+    for (let s = 1; s <= steps; s++) {
+      addPt(destinationPoint(standoffJammer.position, bearing, (distM * s) / steps));
+    }
+  }
 }
 
 function collectRequiredTiles(
@@ -111,6 +156,7 @@ function collectRequiredTiles(
   demZoom: number,
   atmosphere: AtmospherePreset,
   threat?: ThreatProfile,
+  standoffJammer?: StandoffJammer | null,
 ): readonly TileCoord[] {
   const unique = new Map<string, TileCoord>();
 
@@ -147,6 +193,7 @@ function collectRequiredTiles(
     }
   }
 
+  appendJammerRayTiles(unique, standoffJammer, radars, demZoom);
   return Array.from(unique.values());
 }
 
@@ -157,6 +204,7 @@ function collectPathRequiredTiles(
   threat: ThreatProfile,
   atmosphere: AtmospherePreset,
   demZoom: number,
+  standoffJammer?: StandoffJammer | null,
 ): readonly TileCoord[] {
   if (waypoints.length === 0) {
     return [];
@@ -222,11 +270,17 @@ function collectPathRequiredTiles(
     return [];
   }
 
-  return getTilesForBounds(
+  const unique = new Map<string, TileCoord>();
+  const baseTiles = getTilesForBounds(
     { lat: minLat - 0.05, lng: minLng - 0.05 },
     { lat: maxLat + 0.05, lng: maxLng + 0.05 },
     demZoom,
   );
+  for (const tile of baseTiles) {
+    unique.set(tileKey(tile.z, tile.x, tile.y), tile);
+  }
+  appendJammerRayTiles(unique, standoffJammer, radars, demZoom);
+  return Array.from(unique.values());
 }
 
 function collectRoseRequiredTiles(
@@ -400,6 +454,8 @@ export class ViewshedWorkerEngine {
         request.defendedTarget ?? null,
         request.effectiveKeepOutKm ?? 0,
         request.atmosphere ?? 'standard',
+        request.standoffJammer ?? null,
+        request.selfProtectionJamming ?? false,
       );
       return;
     }
@@ -414,6 +470,8 @@ export class ViewshedWorkerEngine {
         request.defendedTarget,
         request.config,
         request.atmosphere ?? 'standard',
+        request.standoffJammer ?? null,
+        request.selfProtectionJamming ?? false,
       );
       return;
     }
@@ -430,6 +488,8 @@ export class ViewshedWorkerEngine {
         request.keepOutMode,
         request.networkedIaccs,
         request.atmosphere ?? 'standard',
+        request.standoffJammer ?? null,
+        request.selfProtectionJamming ?? false,
       );
       return;
     }
@@ -444,6 +504,8 @@ export class ViewshedWorkerEngine {
         request.config,
         request.baselineRose ?? null,
         request.atmosphere ?? 'standard',
+        request.standoffJammer ?? null,
+        request.selfProtectionJamming ?? false,
       );
       return;
     }
@@ -455,6 +517,8 @@ export class ViewshedWorkerEngine {
       request.quality,
       request.atmosphere ?? 'standard',
       request.threat,
+      request.standoffJammer ?? null,
+      request.selfProtectionJamming ?? false,
     );
   }
 
@@ -469,6 +533,8 @@ export class ViewshedWorkerEngine {
     keepOutMode: KeepOutMode | undefined,
     networkedIaccs: boolean,
     atmosphere: AtmospherePreset,
+    standoffJammer: StandoffJammer | null,
+    selfProtectionJamming: boolean,
   ): Promise<void> {
     if (requestId < this.latestRoseRequestId || this.cancelledRoseIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'rose' });
@@ -479,7 +545,7 @@ export class ViewshedWorkerEngine {
 
     try {
       const demZoom = selectDemZoom(corridorLengthKm);
-      const tiles = collectRoseRequiredTiles(
+      const baseTiles = collectRoseRequiredTiles(
         defendedTarget.position,
         corridorLengthKm,
         radars,
@@ -488,6 +554,10 @@ export class ViewshedWorkerEngine {
         atmosphere,
         demZoom,
       );
+      const tileMap = new Map<string, TileCoord>();
+      for (const t of baseTiles) tileMap.set(tileKey(t.z, t.x, t.y), t);
+      appendJammerRayTiles(tileMap, standoffJammer, radars, demZoom);
+      const tiles = Array.from(tileMap.values());
 
       const batch = await this.tileCache.ensureTiles(tiles, {
         shouldCancel: () => this.isRoseStale(requestId),
@@ -511,6 +581,8 @@ export class ViewshedWorkerEngine {
           keepOutMode,
           networkedIaccs,
           atmosphere,
+          standoffJammer,
+          selfProtectionJamming,
           shouldCancel: () => this.isRoseStale(requestId),
           onProgress: (completed, total) => {
             if (!this.isRoseStale(requestId)) {
@@ -562,6 +634,8 @@ export class ViewshedWorkerEngine {
     config: SiteOptimizerConfig,
     baselineRose: VulnerabilityRoseResult | null,
     atmosphere: AtmospherePreset,
+    standoffJammer: StandoffJammer | null,
+    selfProtectionJamming: boolean,
   ): Promise<void> {
     if (requestId < this.latestOptimizerRequestId || this.cancelledOptimizerIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'optimizer' });
@@ -572,7 +646,7 @@ export class ViewshedWorkerEngine {
 
     try {
       const demZoom = selectDemZoom(Math.max(config.corridorLengthKm, config.maxRadiusKm * 2));
-      const tiles = collectRoseRequiredTiles(
+      const baseTiles = collectRoseRequiredTiles(
         defendedTarget.position,
         Math.max(config.corridorLengthKm, config.maxRadiusKm + 20),
         radars,
@@ -581,6 +655,10 @@ export class ViewshedWorkerEngine {
         atmosphere,
         demZoom,
       );
+      const tileMap = new Map<string, TileCoord>();
+      for (const t of baseTiles) tileMap.set(tileKey(t.z, t.x, t.y), t);
+      appendJammerRayTiles(tileMap, standoffJammer, radars, demZoom);
+      const tiles = Array.from(tileMap.values());
 
       const batch = await this.tileCache.ensureTiles(tiles, {
         shouldCancel: () => this.isOptimizerStale(requestId),
@@ -602,6 +680,8 @@ export class ViewshedWorkerEngine {
         {
           baselineRose,
           atmosphere,
+          standoffJammer,
+          selfProtectionJamming,
           shouldCancel: () => this.isOptimizerStale(requestId),
           onProgress: (completed, total) => {
             if (!this.isOptimizerStale(requestId)) {
@@ -653,6 +733,8 @@ export class ViewshedWorkerEngine {
     defendedTarget: DefendedTarget | null,
     config: MonteCarloConfig,
     atmosphere: AtmospherePreset,
+    standoffJammer: StandoffJammer | null,
+    selfProtectionJamming: boolean,
   ): Promise<void> {
     if (requestId < this.latestSimRequestId || this.cancelledSimIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'simulation' });
@@ -681,6 +763,7 @@ export class ViewshedWorkerEngine {
         threat,
         atmosphere,
         baseDemZoom,
+        standoffJammer,
       );
       const stripSpec = selectRouteStripZoom(waypoints, baseDemZoom);
       const allTiles = stripSpec.tiles.length > 0 ? [...baseTiles, ...stripSpec.tiles] : baseTiles;
@@ -713,6 +796,8 @@ export class ViewshedWorkerEngine {
         sampler,
         {
           atmosphere,
+          standoffJammer,
+          selfProtectionJamming,
           shouldCancel: () => this.isSimStale(requestId),
           onProgress: (completed, total) => {
             if (!this.isSimStale(requestId)) {
@@ -765,6 +850,8 @@ export class ViewshedWorkerEngine {
     defendedTarget: DefendedTarget | null,
     effectiveKeepOutKm: number,
     atmosphere: AtmospherePreset,
+    standoffJammer: StandoffJammer | null,
+    selfProtectionJamming: boolean,
   ): Promise<void> {
     if (requestId < this.latestPathRequestId || this.cancelledPathIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'path' });
@@ -793,6 +880,7 @@ export class ViewshedWorkerEngine {
         threat,
         atmosphere,
         baseDemZoom,
+        standoffJammer,
       );
       const stripSpec = selectRouteStripZoom(waypoints, baseDemZoom);
       const allTiles = stripSpec.tiles.length > 0 ? [...baseTiles, ...stripSpec.tiles] : baseTiles;
@@ -821,6 +909,8 @@ export class ViewshedWorkerEngine {
         defendedTarget,
         effectiveKeepOutKm,
         atmosphere,
+        standoffJammer,
+        selfProtectionJamming,
         routeDemZoom: useHybridHiRes ? stripSpec.zoom : baseDemZoom,
         shouldCancel: () => this.isPathStale(requestId),
       });
@@ -858,6 +948,8 @@ export class ViewshedWorkerEngine {
     quality: ViewshedQuality,
     atmosphere: AtmospherePreset,
     threat?: ThreatProfile,
+    standoffJammer?: StandoffJammer | null,
+    selfProtectionJamming = false,
   ): Promise<void> {
     if (requestId < this.latestViewshedRequestId || this.cancelledViewshedIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'viewshed' });
@@ -911,7 +1003,14 @@ export class ViewshedWorkerEngine {
         ),
       );
       const demZoom = selectDemZoom(maxRangeKm);
-      const tiles = collectRequiredTiles(activeRadars, target, demZoom, atmosphere, threat);
+      const tiles = collectRequiredTiles(
+        activeRadars,
+        target,
+        demZoom,
+        atmosphere,
+        threat,
+        standoffJammer,
+      );
 
       const batchStats = await this.tileCache.ensureTiles(tiles, {
         shouldCancel: () => this.isViewshedStale(requestId),
@@ -959,7 +1058,16 @@ export class ViewshedWorkerEngine {
           total: activeRadars.length,
         });
 
-        const polarKey = buildPolarCacheKey(radar, target, demZoom, quality, atmosphere, threat);
+        const polarKey = buildPolarCacheKey(
+          radar,
+          target,
+          demZoom,
+          quality,
+          atmosphere,
+          threat,
+          standoffJammer,
+          selfProtectionJamming,
+        );
         let polar = batchStats.errors === 0 ? this.getPolarCached(polarKey) : undefined;
 
         if (!polar) {
@@ -968,6 +1076,8 @@ export class ViewshedWorkerEngine {
             numSteps: profile.numSteps,
             atmosphere,
             threat,
+            standoffJammer,
+            selfProtectionJamming,
             shouldCancel: () => this.isViewshedStale(requestId),
           });
           if (!computed) {

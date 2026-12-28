@@ -19,6 +19,7 @@ import {
 } from '../state/store';
 import type {
   AtmospherePreset,
+  CompactJammerV1,
   CompactRadarV1,
   CompactScenarioV1,
   DecodedScenario,
@@ -30,6 +31,7 @@ import type {
   RcsPresetId,
   ScenarioCameraSnapshot,
   ShareableScenarioInput,
+  StandoffJammer,
   TargetProfile,
   ThreatPresetId,
 } from '../types';
@@ -177,6 +179,31 @@ export function encodeScenarioToCompact(input: ShareableScenarioInput): CompactS
         ? 'm'
         : undefined;
 
+  let ewTuple: CompactJammerV1 | undefined;
+  if (input.standoffJammer && input.standoffJammer.enabled) {
+    const jp = sanitizePoint(input.standoffJammer.position.lat, input.standoffJammer.position.lng);
+    ewTuple = [
+      1,
+      jp.lng,
+      jp.lat,
+      Math.round(clamp(input.standoffJammer.altitudeMsl, 1000, 18000)),
+      Math.round(clamp(input.standoffJammer.jamPowerKw, 25, 250)),
+      Math.round(((input.standoffJammer.azimuthDeg % 360) + 360) % 360) % 360,
+      Math.round(clamp(input.standoffJammer.beamWidthDeg, 15, 90)),
+    ];
+  }
+
+  const slicedRadars = input.radars.slice(0, MAX_RADARS);
+  const hasAnyAmbush = slicedRadars.some((r) => r.emconMode === 'ambush');
+  const emMask: readonly (0 | 1)[] | undefined = hasAnyAmbush
+    ? slicedRadars.map((r) => (r.emconMode === 'ambush' ? 1 : 0))
+    : undefined;
+
+  const seadArmCount =
+    input.seadArmCount !== undefined && input.seadArmCount > 0
+      ? Math.round(clamp(input.seadArmCount, 0, 6))
+      : 0;
+
   const payload: CompactScenarioV1 = {
     v: 1,
     h: input.hotspotId,
@@ -185,6 +212,10 @@ export function encodeScenarioToCompact(input: ShareableScenarioInput): CompactS
     b: input.showBrochure ? 1 : 0,
     ...(input.networkedIaccs ? { i: 1 as const } : {}),
     ...(atCode !== undefined ? { at: atCode } : {}),
+    ...(ewTuple !== undefined ? { ew: ewTuple } : {}),
+    ...(input.selfProtectionJamming ? { sp: 1 as const } : {}),
+    ...(emMask !== undefined ? { em: emMask } : {}),
+    ...(seadArmCount > 0 ? { sa: seadArmCount } : {}),
     t: [targetAltM, targetRef, targetRcs],
     r: radars,
     p: {
@@ -342,10 +373,21 @@ export function decodeScenarioFromHash(hash: string): DecodeUrlStateResult {
     return { kind: 'corrupted', reason: 'Missing or invalid target profile' };
   }
 
-  const radars = decodeRadars(parsed['r']);
-  if (!radars) {
+  const radarsRaw = decodeRadars(parsed['r']);
+  if (!radarsRaw) {
     return { kind: 'corrupted', reason: 'Invalid radar array' };
   }
+
+  const rawEm = Array.isArray(parsed['em']) ? parsed['em'] : null;
+  const radars: readonly RadarSite[] = rawEm
+    ? radarsRaw.map((radar, idx) => {
+        const cat = RADAR_PRESETS[radar.presetId].category;
+        if (cat === 'airborne' || cat === 'ewr') {
+          return radar;
+        }
+        return rawEm[idx] === 1 ? { ...radar, emconMode: 'ambush' } : radar;
+      })
+    : radarsRaw;
 
   const hotspotId: HotspotId =
     typeof parsed['h'] === 'string' && isHotspotId(parsed['h'])
@@ -365,6 +407,32 @@ export function decodeScenarioFromHash(hash: string): DecodeUrlStateResult {
       : parsed['at'] === 'm'
         ? 'monsoon_rain'
         : 'standard';
+
+  let standoffJammer: StandoffJammer | null = null;
+  const rawEw = parsed['ew'];
+  if (
+    Array.isArray(rawEw) &&
+    rawEw.length >= 7 &&
+    isFiniteNumber(rawEw[1]) &&
+    isFiniteNumber(rawEw[2]) &&
+    isFiniteNumber(rawEw[3]) &&
+    isFiniteNumber(rawEw[4]) &&
+    isFiniteNumber(rawEw[5]) &&
+    isFiniteNumber(rawEw[6])
+  ) {
+    standoffJammer = {
+      enabled: rawEw[0] === 1,
+      position: sanitizePoint(rawEw[2], rawEw[1]),
+      altitudeMsl: Math.round(clamp(rawEw[3], 1000, 18000)),
+      jamPowerKw: Math.round(clamp(rawEw[4], 25, 250)),
+      azimuthDeg: Math.round(((rawEw[5] % 360) + 360) % 360) % 360,
+      beamWidthDeg: Math.round(clamp(rawEw[6], 15, 90)),
+    };
+  }
+  const selfProtectionJamming = parsed['sp'] === 1;
+  const seadArmCount = isFiniteNumber(parsed['sa'])
+    ? Math.round(clamp(parsed['sa'], 0, 6))
+    : 0;
 
   let threatId: ThreatPresetId = hotspot.defaultThreatId;
   let waypoints: readonly GeoPoint[] = hotspot.sampleWaypoints.map((wp) => ({ ...wp }));
@@ -398,6 +466,9 @@ export function decodeScenarioFromHash(hash: string): DecodeUrlStateResult {
     showBrochure,
     networkedIaccs,
     atmosphere,
+    standoffJammer,
+    selfProtectionJamming,
+    seadArmCount,
     target,
     radars,
     threatId,

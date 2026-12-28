@@ -9,6 +9,7 @@ import type {
   AtmospherePreset,
   GeoPoint,
   RadarSite,
+  StandoffJammer,
   TargetProfile,
   ThreatProfile,
 } from '../types/domain';
@@ -19,8 +20,15 @@ import {
 } from './constants';
 import { runDeterministicEngagement } from './engagementEngine';
 import {
+  computeSpjRangeFactor,
+  evaluateJammerOnRadar,
+  jammerRangeFactorForAzimuth,
+  type RadarJammerProfile,
+} from './ewMath';
+import {
   computeDopplerNotchFactor,
   computeEffectiveRcsM2,
+  computeKnifeEdgeRangeFactor,
   computePeakEffectiveRangeKm,
   computeTargetAspectDeg,
   destinationPoint,
@@ -97,6 +105,8 @@ export interface PathAnalysisOptions {
   readonly defendedTarget?: DefendedTarget | null;
   readonly effectiveKeepOutKm?: number;
   readonly atmosphere?: AtmospherePreset;
+  readonly standoffJammer?: StandoffJammer | null;
+  readonly selfProtectionJamming?: boolean;
   readonly routeDemZoom?: DemZoom;
   readonly shouldCancel?: () => boolean;
 }
@@ -120,6 +130,7 @@ interface PreparedRadar {
   readonly isSamBattery: boolean;
   readonly isSensorOnly: boolean;
   readonly operational: boolean;
+  readonly jamProfile: RadarJammerProfile;
 }
 
 interface BatteryLockTracker {
@@ -329,6 +340,7 @@ export function evaluateRadarPointLos(
   const stepM = distanceM / steps;
 
   let maxTerrainAngle = Number.NEGATIVE_INFINITY;
+  let maxTerrainDistM = 0;
   for (let k = 1; k < steps; k++) {
     const d = k * stepM;
     const pt = destinationPoint(prepared.radar.position, bearing, d);
@@ -341,6 +353,7 @@ export function evaluateRadarPointLos(
     );
     if (angle > maxTerrainAngle) {
       maxTerrainAngle = angle;
+      maxTerrainDistM = d;
     }
   }
 
@@ -350,7 +363,23 @@ export function evaluateRadarPointLos(
     distanceM,
     effectiveRadiusMeters,
   );
-  const visible = targetMsl > targetTerrainM && targetAngle > maxTerrainAngle;
+  let visible = targetMsl > targetTerrainM && targetAngle > maxTerrainAngle;
+  if (!visible && targetMsl > targetTerrainM && maxTerrainDistM > 1) {
+    const d2 = distanceM - maxTerrainDistM;
+    if (d2 > 1) {
+      const excessM =
+        (Math.tan(maxTerrainAngle) - Math.tan(targetAngle)) * maxTerrainDistM;
+      const fDiff = computeKnifeEdgeRangeFactor(
+        excessM,
+        maxTerrainDistM,
+        d2,
+        prepared.radar.radarBand,
+      );
+      if (fDiff > 0 && distanceM <= activeRangeM * fDiff) {
+        visible = true;
+      }
+    }
+  }
 
   const dropM = earthCurvatureDropMeters(distanceM, effectiveRadiusMeters);
   const horizonFloorMsl = Number.isFinite(maxTerrainAngle)
@@ -391,6 +420,8 @@ export function analyzeAttackPath(
   const effectiveKeepOutM = effectiveKeepOutKm * 1000;
   const atmosphere = options?.atmosphere ?? 'standard';
   const atm = getAtmosphereParams(atmosphere);
+  const standoffJammer = options?.standoffJammer ?? null;
+  const selfProtectionJamming = options?.selfProtectionJamming ?? false;
 
   const routePoints = sampleRouteWaypoints(
     waypoints,
@@ -453,6 +484,13 @@ export function analyzeAttackPath(
       const operational =
         effectiveRangeM > 0 &&
         !(radar.mountReference === 'msl' && antennaAltMsl <= groundElevM);
+      const jamProfile = evaluateJammerOnRadar(
+        radar,
+        antennaAltMsl,
+        standoffJammer,
+        sampleElevation,
+        atm.effectiveEarthRadiusM,
+      );
       return {
         radar,
         groundElevM,
@@ -464,6 +502,7 @@ export function analyzeAttackPath(
         isSamBattery,
         isSensorOnly,
         operational,
+        jamProfile,
       };
     });
 
@@ -549,14 +588,19 @@ export function analyzeAttackPath(
     let hasNotchedDetect = false;
     const tgtAglM = Math.max(0, tgtMsl - terrainElevationM);
 
-    // Pass 1: Evaluate organic aspect-dependent RF LOS + overhead cone for every enabled sensor/SAM.
+    // Pass 1: Evaluate organic aspect-dependent RF LOS, EW burn-through & overhead cone.
     for (const pr of preparedRadars) {
       const aspectDeg = computeTargetAspectDeg(pt.position, pt.headingDeg, pr.radar.position);
       const effRcsM2 = computeEffectiveRcsM2(target.rcsM2, threat, pr.radar.radarBand, aspectDeg);
       const bandRain = atm.bandRangeFactor[pr.radar.radarBand];
+      const brgRadarToTarget = initialBearingDeg(pr.radar.position, pt.position);
+      const ewFactor =
+        jammerRangeFactorForAzimuth(pr.jamProfile, brgRadarToTarget) *
+        computeSpjRangeFactor(threat, pr.radar.radarBand, selfProtectionJamming);
       const dynamicRangeM =
         effectiveRangeKmForRcs(pr.radar.refRangeKm, effRcsM2, pr.radar.maxInstrumentalRangeKm) *
         bandRain *
+        ewFactor *
         1000;
 
       const los = evaluateRadarPointLos(

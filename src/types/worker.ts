@@ -4,6 +4,7 @@ import type {
   GeoPoint,
   OverlayCorners,
   RadarSite,
+  StandoffJammer,
   TargetProfile,
   ThreatProfile,
 } from './domain';
@@ -29,6 +30,8 @@ export type WorkerRequest =
       readonly quality: ViewshedQuality;
       readonly atmosphere?: AtmospherePreset;
       readonly threat?: ThreatProfile;
+      readonly standoffJammer?: StandoffJammer | null;
+      readonly selfProtectionJamming?: boolean;
     }
   | {
       readonly type: 'ANALYZE_PATH';
@@ -41,6 +44,8 @@ export type WorkerRequest =
       readonly defendedTarget?: DefendedTarget | null;
       readonly effectiveKeepOutKm?: number;
       readonly atmosphere?: AtmospherePreset;
+      readonly standoffJammer?: StandoffJammer | null;
+      readonly selfProtectionJamming?: boolean;
     }
   | {
       readonly type: 'RUN_MONTE_CARLO';
@@ -52,6 +57,8 @@ export type WorkerRequest =
       readonly defendedTarget: DefendedTarget | null;
       readonly config: MonteCarloConfig;
       readonly atmosphere?: AtmospherePreset;
+      readonly standoffJammer?: StandoffJammer | null;
+      readonly selfProtectionJamming?: boolean;
     }
   | {
       readonly type: 'COMPUTE_VULNERABILITY_ROSE';
@@ -65,6 +72,8 @@ export type WorkerRequest =
       readonly keepOutMode?: KeepOutMode;
       readonly networkedIaccs: boolean;
       readonly atmosphere?: AtmospherePreset;
+      readonly standoffJammer?: StandoffJammer | null;
+      readonly selfProtectionJamming?: boolean;
     }
   | {
       readonly type: 'OPTIMIZE_GAP_FILLER';
@@ -76,6 +85,8 @@ export type WorkerRequest =
       readonly config: SiteOptimizerConfig;
       readonly baselineRose?: VulnerabilityRoseResult | null;
       readonly atmosphere?: AtmospherePreset;
+      readonly standoffJammer?: StandoffJammer | null;
+      readonly selfProtectionJamming?: boolean;
     }
   | {
       readonly type: 'CANCEL';

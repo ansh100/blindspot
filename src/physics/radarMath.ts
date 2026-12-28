@@ -240,6 +240,53 @@ export function computeDopplerNotchFactor(
   return DOPPLER_NOTCH_MIN_FACTOR + (1 - DOPPLER_NOTCH_MIN_FACTOR) * smooth;
 }
 
+/** Nominal RF wavelength (meters) per radar band for ITU-R P.526 knife-edge diffraction. */
+export const RADAR_BAND_WAVELENGTH_M: Readonly<Record<RadarBand, number>> = {
+  vhf: 1.5,
+  s: 0.1,
+  c: 0.05,
+  x: 0.03,
+};
+
+/**
+ * ITU-R P.526 single knife-edge (Bullington) diffraction two-way radar range multiplier.
+ * - `d1M` / `d2M`: distances (m) from radar to ridge and ridge to target (guarded `> 1 m`).
+ * - `excessObstacleM`: ridge height (m) intruding above the direct RF line-of-sight chord.
+ * - Early-exits to `0` for `nu > 2.5` (hard mountain shadow) to keep viewsheds fast.
+ */
+export function computeKnifeEdgeRangeFactor(
+  excessObstacleM: number,
+  d1M: number,
+  d2M: number,
+  radarBand: RadarBand,
+): number {
+  if (
+    !Number.isFinite(excessObstacleM) ||
+    !Number.isFinite(d1M) ||
+    !Number.isFinite(d2M) ||
+    d1M <= 1 ||
+    d2M <= 1
+  ) {
+    return 0;
+  }
+  if (excessObstacleM <= 0) {
+    return 1.0;
+  }
+  const lambda = RADAR_BAND_WAVELENGTH_M[radarBand];
+  const nu = excessObstacleM * Math.sqrt((2 * (d1M + d2M)) / (lambda * d1M * d2M));
+  if (!Number.isFinite(nu) || nu > 2.5) {
+    return 0;
+  }
+  if (nu <= -0.78) {
+    return 1.0;
+  }
+  const ldDb = 6.9 + 20 * Math.log10(Math.sqrt((nu - 0.1) ** 2 + 1) + nu - 0.1);
+  if (!Number.isFinite(ldDb) || ldDb <= 0) {
+    return 1.0;
+  }
+  return Math.min(1, Math.max(0, 10 ** (-ldDb / 20)));
+}
+
 /** Normalized Web Mercator coordinate in [0, 1] x [0, 1]. */
 export interface MercatorPoint {
   readonly x: number;

@@ -427,5 +427,9 @@ export function createRadarFromPreset(
     commonModeFailureRate: overrides.commonModeFailureRate ?? preset.commonModeFailureRate,
     radarBand: overrides.radarBand ?? preset.radarBand,
     maxElevationDeg: overrides.maxElevationDeg ?? preset.maxElevationDeg,
+    emconMode:
+      preset.category === 'airborne' || preset.category === 'ewr'
+        ? 'always_on'
+        : (overrides.emconMode ?? 'always_on'),
   };
 }

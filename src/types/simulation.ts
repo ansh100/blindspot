@@ -51,6 +51,7 @@ export interface MonteCarloConfig {
   readonly enforceKeepOut: boolean;
   readonly keepOutMode?: KeepOutMode;
   readonly networkedIaccs?: boolean;
+  readonly seadArmCount?: number; // 0..6 leading SEAD ARMs (RudraM-II / AARGM-ER class)
 }
 
 export type FailureReasonKey =
@@ -101,6 +102,8 @@ export interface MonteCarloResult {
   readonly networkedIaccs: boolean;
   readonly remoteCuedKills: number;
   readonly effectiveKeepOutKm?: number;
+  readonly radarsSuppressedMean?: number;
+  readonly ewBurnThroughDegradationPct?: number;
   readonly computeTimeMs: number;
 }
 

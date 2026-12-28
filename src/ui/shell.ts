@@ -13,12 +13,14 @@ import type {
   BearingVulnerability,
   DefendedTarget,
   DefenseTemplateId,
+  EmconMode,
   HotspotId,
   HotspotPreset,
   MobileSheetSnap,
   MonteCarloConfig,
   OptimizedSiteCandidate,
   RadarPresetId,
+  StandoffJammer,
   TargetProfile,
   ThreatPresetId,
   UiTab,
@@ -120,6 +122,12 @@ export interface TacticalShellCallbacks {
   readonly onSelectDefenseTemplate: (templateId: DefenseTemplateId) => void;
   readonly onToggleNetworkedIaccs: () => void;
   readonly onSetAtmosphere: (atmosphere: AtmospherePreset) => void;
+  readonly onUpdateStandoffJammer: (
+    patch: Partial<StandoffJammer> & { readonly autoAimTarget?: boolean },
+    quality: ViewshedQuality,
+  ) => void;
+  readonly onToggleSelfProtectionJamming: () => void;
+  readonly onSetAllSamsEmcon: (mode: EmconMode) => void;
   readonly onSetRoseCorridorKm: (km: number) => void;
   readonly onRunVulnerabilityRose: () => void;
   readonly onSelectRoseBearing: (bearing: BearingVulnerability) => void;
@@ -145,6 +153,13 @@ interface TargetControlRefs {
   readonly rcsBtns: Map<string, HTMLButtonElement>;
   readonly atmBtns: Map<AtmospherePreset, HTMLButtonElement>;
   readonly atmCaptionEl: HTMLElement;
+  readonly sojToggleBtn: HTMLButtonElement;
+  readonly sojControlsWrap: HTMLElement;
+  readonly sojPowerValEl: HTMLElement;
+  readonly sojPowerSliderEl: HTMLInputElement;
+  readonly sojAzValEl: HTMLElement;
+  readonly sojAzSliderEl: HTMLInputElement;
+  readonly spjToggleBtn: HTMLButtonElement;
   readonly brochureToggleBtn: HTMLButtonElement;
   readonly iaccsToggleBtn: HTMLButtonElement;
   readonly mythHeadlineEl: HTMLElement;
@@ -225,6 +240,7 @@ export class TacticalShell {
       onQuickDeployDefense: callbacks.onQuickDeployDefense,
       onSelectDefenseTemplate: callbacks.onSelectDefenseTemplate,
       onToggleNetworkedIaccs: callbacks.onToggleNetworkedIaccs,
+      onSetAllSamsEmcon: callbacks.onSetAllSamsEmcon,
       onSetRoseCorridorKm: callbacks.onSetRoseCorridorKm,
       onRunVulnerabilityRose: callbacks.onRunVulnerabilityRose,
       onSelectRoseBearing: callbacks.onSelectRoseBearing,
@@ -876,6 +892,109 @@ export class TacticalShell {
     atmCaptionEl.className = 'text-[10px] leading-snug text-slate-400';
     atmBlock.append(atmLabel, atmRow, atmCaptionEl);
 
+    // Electronic Warfare (SOJ Standoff Jammer + Self-Protection Jamming) card
+    const ewCard = document.createElement('div');
+    ewCard.className = 'rounded-xl bg-slate-900/75 border border-fuchsia-500/30 p-3 space-y-2';
+
+    const ewTitle = document.createElement('div');
+    ewTitle.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-fuchsia-300';
+    ewTitle.textContent = 'Electronic Warfare (EW)';
+
+    const sojToggleBtn = document.createElement('button');
+    sojToggleBtn.id = `${scope}-soj-toggle`;
+    sojToggleBtn.type = 'button';
+    sojToggleBtn.addEventListener('click', () => {
+      this.callbacks.onUpdateStandoffJammer(
+        { enabled: !this.state.standoffJammer.enabled },
+        'full',
+      );
+    });
+
+    const sojControlsWrap = document.createElement('div');
+    sojControlsWrap.id = `${scope}-soj-controls`;
+    sojControlsWrap.className = 'space-y-2 pt-1';
+
+    const sojPowerHead = document.createElement('div');
+    sojPowerHead.className = 'flex items-baseline justify-between';
+    const sojPowerLbl = document.createElement('label');
+    sojPowerLbl.htmlFor = `${scope}-soj-power-slider`;
+    sojPowerLbl.className = 'text-[10px] font-semibold uppercase tracking-wider text-slate-400';
+    sojPowerLbl.textContent = 'Jammer Power';
+    const sojPowerValEl = document.createElement('span');
+    sojPowerValEl.id = `${scope}-soj-power-val`;
+    sojPowerValEl.className = 'font-mono-tabular text-xs font-semibold text-fuchsia-300';
+    sojPowerHead.append(sojPowerLbl, sojPowerValEl);
+
+    const sojPowerSliderEl = document.createElement('input');
+    sojPowerSliderEl.id = `${scope}-soj-power-slider`;
+    sojPowerSliderEl.type = 'range';
+    sojPowerSliderEl.min = '25';
+    sojPowerSliderEl.max = '250';
+    sojPowerSliderEl.step = '5';
+    sojPowerSliderEl.className = 'tactical-slider';
+    sojPowerSliderEl.addEventListener('input', () => {
+      const kw = Number(sojPowerSliderEl.value);
+      sojPowerValEl.textContent = `${kw} kW`;
+      this.callbacks.onUpdateStandoffJammer({ jamPowerKw: kw }, 'preview');
+    });
+    sojPowerSliderEl.addEventListener('change', () => {
+      this.callbacks.onUpdateStandoffJammer(
+        { jamPowerKw: Number(sojPowerSliderEl.value) },
+        'full',
+      );
+    });
+
+    const sojAzHead = document.createElement('div');
+    sojAzHead.className = 'flex items-baseline justify-between';
+    const sojAzLbl = document.createElement('label');
+    sojAzLbl.htmlFor = `${scope}-soj-az-slider`;
+    sojAzLbl.className = 'text-[10px] font-semibold uppercase tracking-wider text-slate-400';
+    sojAzLbl.textContent = 'Strobe Azimuth (35°)';
+    const sojAzValEl = document.createElement('span');
+    sojAzValEl.id = `${scope}-soj-az-val`;
+    sojAzValEl.className = 'font-mono-tabular text-xs font-semibold text-fuchsia-300';
+    sojAzHead.append(sojAzLbl, sojAzValEl);
+
+    const sojAzSliderEl = document.createElement('input');
+    sojAzSliderEl.id = `${scope}-soj-az-slider`;
+    sojAzSliderEl.type = 'range';
+    sojAzSliderEl.min = '0';
+    sojAzSliderEl.max = '359';
+    sojAzSliderEl.step = '1';
+    sojAzSliderEl.className = 'tactical-slider';
+    sojAzSliderEl.addEventListener('input', () => {
+      const az = Number(sojAzSliderEl.value);
+      sojAzValEl.textContent = `${az}°`;
+      this.callbacks.onUpdateStandoffJammer({ azimuthDeg: az }, 'preview');
+    });
+    sojAzSliderEl.addEventListener('change', () => {
+      this.callbacks.onUpdateStandoffJammer(
+        { azimuthDeg: Number(sojAzSliderEl.value) },
+        'full',
+      );
+    });
+
+    const sojAimBtn = document.createElement('button');
+    sojAimBtn.id = `${scope}-soj-aim-btn`;
+    sojAimBtn.type = 'button';
+    sojAimBtn.textContent = 'Auto-Aim Active Target';
+    sojAimBtn.className =
+      'w-full min-h-[38px] rounded-lg text-[11px] font-semibold bg-fuchsia-500/16 text-fuchsia-200 border border-fuchsia-500/40 hover:bg-fuchsia-500/26 cursor-pointer transition-colors';
+    sojAimBtn.addEventListener('click', () => {
+      this.callbacks.onUpdateStandoffJammer({ autoAimTarget: true }, 'full');
+    });
+
+    sojControlsWrap.append(sojPowerHead, sojPowerSliderEl, sojAzHead, sojAzSliderEl, sojAimBtn);
+
+    const spjToggleBtn = document.createElement('button');
+    spjToggleBtn.id = `${scope}-spj-toggle`;
+    spjToggleBtn.type = 'button';
+    spjToggleBtn.addEventListener('click', () => {
+      this.callbacks.onToggleSelfProtectionJamming();
+    });
+
+    ewCard.append(ewTitle, sojToggleBtn, sojControlsWrap, spjToggleBtn);
+
     const brochureToggleBtn = document.createElement('button');
     brochureToggleBtn.id = `${scope}-brochure-toggle`;
     brochureToggleBtn.type = 'button';
@@ -905,6 +1024,7 @@ export class TacticalShell {
       refBlock,
       rcsBlock,
       atmBlock,
+      ewCard,
       brochureToggleBtn,
       iaccsToggleBtn,
       statsGrid,
@@ -923,6 +1043,13 @@ export class TacticalShell {
         rcsBtns,
         atmBtns,
         atmCaptionEl,
+        sojToggleBtn,
+        sojControlsWrap,
+        sojPowerValEl,
+        sojPowerSliderEl,
+        sojAzValEl,
+        sojAzSliderEl,
+        spjToggleBtn,
         brochureToggleBtn,
         iaccsToggleBtn,
         mythHeadlineEl,
@@ -935,7 +1062,16 @@ export class TacticalShell {
   }
 
   private patchTargetRefs(refs: TargetControlRefs): void {
-    const { radars, target, showBrochure, networkedIaccs, atmosphere, stats } = this.state;
+    const {
+      radars,
+      target,
+      showBrochure,
+      networkedIaccs,
+      atmosphere,
+      standoffJammer,
+      selfProtectionJamming,
+      stats,
+    } = this.state;
 
     refs.mythHeadlineEl.textContent = stats
       ? `${stats.coverageAreaKm2.toLocaleString()} km² · ${stats.coverageVsBrochurePct.toFixed(1)}%`
@@ -1001,6 +1137,31 @@ export class TacticalShell {
             : 'min-h-[44px] px-1.5 rounded-lg text-[11px] font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-500/45 cursor-pointer truncate'
         : 'min-h-[44px] px-1.5 rounded-lg text-[11px] font-medium text-slate-400 hover:text-slate-200 border border-transparent cursor-pointer truncate';
     }
+
+    refs.sojToggleBtn.setAttribute('aria-pressed', standoffJammer.enabled ? 'true' : 'false');
+    refs.sojToggleBtn.textContent = standoffJammer.enabled
+      ? `Standoff Jammer (SOJ): ON (${standoffJammer.jamPowerKw} kW)`
+      : 'Standoff Jammer (SOJ): OFF';
+    refs.sojToggleBtn.className = standoffJammer.enabled
+      ? 'w-full min-h-[44px] rounded-xl text-xs font-semibold tracking-wide bg-fuchsia-500/22 text-fuchsia-100 border border-fuchsia-400/55 cursor-pointer transition-colors'
+      : 'w-full min-h-[44px] rounded-xl text-xs font-medium tracking-wide bg-slate-900/65 text-slate-300 border border-slate-700/45 hover:border-fuchsia-400/40 cursor-pointer transition-colors';
+    refs.sojControlsWrap.hidden = !standoffJammer.enabled;
+    refs.sojPowerValEl.textContent = `${standoffJammer.jamPowerKw} kW`;
+    if (refs.sojPowerSliderEl.value !== String(standoffJammer.jamPowerKw)) {
+      refs.sojPowerSliderEl.value = String(standoffJammer.jamPowerKw);
+    }
+    refs.sojAzValEl.textContent = `${standoffJammer.azimuthDeg}°`;
+    if (refs.sojAzSliderEl.value !== String(standoffJammer.azimuthDeg)) {
+      refs.sojAzSliderEl.value = String(standoffJammer.azimuthDeg);
+    }
+
+    refs.spjToggleBtn.setAttribute('aria-pressed', selfProtectionJamming ? 'true' : 'false');
+    refs.spjToggleBtn.textContent = selfProtectionJamming
+      ? 'Self-Protection Jamming (SPJ): ON (Manned Jets)'
+      : 'Self-Protection Jamming (SPJ): OFF';
+    refs.spjToggleBtn.className = selfProtectionJamming
+      ? 'w-full min-h-[42px] rounded-xl text-xs font-semibold tracking-wide bg-purple-500/20 text-purple-100 border border-purple-400/50 cursor-pointer transition-colors'
+      : 'w-full min-h-[42px] rounded-xl text-xs font-medium tracking-wide bg-slate-900/65 text-slate-300 border border-slate-700/45 hover:border-purple-400/40 cursor-pointer transition-colors';
 
     refs.brochureToggleBtn.setAttribute('aria-pressed', showBrochure ? 'true' : 'false');
     refs.brochureToggleBtn.textContent = showBrochure

@@ -8,6 +8,7 @@ import {
   HOTSPOTS,
   THREAT_PRESETS,
 } from './data';
+import { EwLayer } from './map/ewLayer';
 import { MapController } from './map/mapController';
 import { MarkerLayer } from './map/markerLayer';
 import { OverlayLayer } from './map/overlayLayer';
@@ -34,22 +35,27 @@ import {
   ScenarioStore,
   selectDefendedTargetInState,
   selectThreatPresetInState,
+  setAllSamsEmconInState,
   setAtmosphereInState,
   switchTargetToAgl,
   toggleNetworkedIaccsInState,
+  toggleSelfProtectionJammingInState,
   undoWaypointInState,
   updateRadarInState,
   updateSimConfigInState,
+  updateStandoffJammerInState,
 } from './state/store';
 import type {
   AtmospherePreset,
   BearingVulnerability,
   DefendedTarget,
   DefenseTemplateId,
+  EmconMode,
   GeoPoint,
   MonteCarloConfig,
   OptimizedSiteCandidate,
   RadarPresetId,
+  StandoffJammer,
   TargetProfile,
   ThreatPresetId,
   ViewshedQuality,
@@ -130,6 +136,13 @@ function bootstrap(): void {
   const targetLayer = new DefendedTargetLayer(map, (candidate) => {
     handleDeployOptimizedCandidate(candidate);
   });
+  const ewLayer = new EwLayer(map, {
+    onJammerMove: (position: GeoPoint, quality: ViewshedQuality) => {
+      store.setState(updateStandoffJammerInState(store.getState(), { position }));
+      ewLayer.sync(store.getState().standoffJammer);
+      scheduleViewshed(quality);
+    },
+  });
   const toast = new ToastBanner();
   const infoModal = new PhysicsInfoModal();
 
@@ -203,6 +216,7 @@ function bootstrap(): void {
     markerLayer.sync(s.radars, s.stats?.siteGroundElevationsM ?? {}, s.selectedRadarId);
     pathLayer.sync(s.waypoints, s.pathAnalysis, s.playbackProgress);
     syncDefendedTargetLayer();
+    ewLayer.sync(s.standoffJammer);
   };
 
   const dispatchPathAnalysis = (): void => {
@@ -229,6 +243,8 @@ function bootstrap(): void {
       defendedTarget,
       effectiveKeepOutKm,
       s.atmosphere,
+      s.standoffJammer,
+      s.selfProtectionJamming,
     );
   };
 
@@ -259,6 +275,8 @@ function bootstrap(): void {
       quality,
       s.atmosphere,
       THREAT_PRESETS[s.threatId],
+      s.standoffJammer,
+      s.selfProtectionJamming,
     );
   };
 
@@ -309,6 +327,8 @@ function bootstrap(): void {
       resolveDefendedTarget(s.defendedTargetId),
       s.simConfig,
       s.atmosphere,
+      s.standoffJammer,
+      s.selfProtectionJamming,
     );
   };
 
@@ -337,6 +357,8 @@ function bootstrap(): void {
       s.networkedIaccs,
       mode,
       s.atmosphere,
+      s.standoffJammer,
+      s.selfProtectionJamming,
     );
   };
 
@@ -381,6 +403,8 @@ function bootstrap(): void {
       },
       freshBaseline,
       s.atmosphere,
+      s.standoffJammer,
+      s.selfProtectionJamming,
     );
   };
 
@@ -472,6 +496,9 @@ function bootstrap(): void {
       waypoints: s.waypoints,
       networkedIaccs: s.networkedIaccs,
       atmosphere: s.atmosphere,
+      standoffJammer: s.standoffJammer,
+      selfProtectionJamming: s.selfProtectionJamming,
+      seadArmCount: s.simConfig.seadArmCount,
     });
     lastWrittenHash = hash;
     window.history.replaceState(null, '', hash);
@@ -981,6 +1008,29 @@ function bootstrap(): void {
         syncMapVectors();
         scheduleViewshed('full');
       },
+      onUpdateStandoffJammer: (
+        patch: Partial<StandoffJammer> & { readonly autoAimTarget?: boolean },
+        quality: ViewshedQuality,
+      ) => {
+        store.setState(updateStandoffJammerInState(store.getState(), patch));
+        ewLayer.sync(store.getState().standoffJammer);
+        scheduleViewshed(quality);
+      },
+      onToggleSelfProtectionJamming: () => {
+        store.setState(toggleSelfProtectionJammingInState(store.getState()));
+        scheduleViewshed('full');
+      },
+      onSetAllSamsEmcon: (mode: EmconMode) => {
+        store.setState(setAllSamsEmconInState(store.getState(), mode));
+        syncMapVectors();
+        schedulePathAnalysis(true);
+        toast.show(
+          mode === 'ambush'
+            ? 'All ground SAMs set to EMCON Ambush (RF-silent until 65% range)'
+            : 'All ground SAMs set to Always-On emissions',
+          { tone: 'info', durationMs: 3200 },
+        );
+      },
       onSetRoseCorridorKm: (km: number) => {
         const current = store.getState();
         if (current.roseCorridorKm === km) {
@@ -1173,6 +1223,7 @@ function bootstrap(): void {
       profileChart.destroy();
       locationSearch.destroy();
       targetLayer.destroy();
+      ewLayer.destroy();
       pathLayer.destroy();
       markerLayer.destroy();
       overlayLayer.destroy();

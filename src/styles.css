@@ -312,6 +312,69 @@ body,
   background: #a78bfa;
 }
 
+/* Standoff EW Jammer (SOJ) draggable marker */
+.soj-marker {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+
+.soj-marker:active {
+  cursor: grabbing;
+}
+
+.soj-marker-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #f0abfc;
+  background: rgba(88, 28, 135, 0.85);
+  border: 1.5px solid #e879f9;
+  box-shadow: 0 0 12px rgba(217, 70, 239, 0.65);
+}
+
+.soj-marker-pill {
+  position: absolute;
+  bottom: calc(100% - 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(24, 10, 36, 0.92);
+  border: 1px solid rgba(232, 121, 249, 0.55);
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+.soj-marker-title {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #f5d0fe;
+}
+
+.soj-marker-sub {
+  font-size: 9px;
+  color: #e879f9;
+}
+
 .radar-marker[data-enabled='false'] {
   opacity: 0.45;
 }

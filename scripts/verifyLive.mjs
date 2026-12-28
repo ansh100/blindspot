@@ -375,8 +375,65 @@ async function main() {
       return `Header shows ${zoomMatch[0]}; canvas ${canvasCheck.dims} rendered`;
     });
 
-    // ── Check 5: V2 Share Link Round-Trip (#s=...) ────────────────────────────
-    await runCheck(5, 'V2 Share Link Round-Trip (#s=...)', async () => {
+    // ── Check 5: M10A.2 SOJ Jammer, SPJ, EMCON Ambush & SEAD ARMs ─────────────
+    await runCheck(5, 'M10A.2 SOJ Jammer, SPJ, EMCON Ambush & SEAD ARMs', async () => {
+      const page = desktopPage;
+
+      // Target tab -> toggle Standoff Jammer (SOJ) ON and Self-Protection Jamming (SPJ) ON
+      await page.click('#desktop-tab-target');
+      const covBefore = (await page.locator('#desktop-panel-content .stat-val').first().textContent())?.trim() || '';
+
+      await page.click('#desktop-soj-toggle');
+      await page.waitForSelector('#soj-jammer-marker', { state: 'visible', timeout: 10_000 });
+      const sojPressed = await page.locator('#desktop-soj-toggle').getAttribute('aria-pressed');
+      assert(sojPressed === 'true', `Expected SOJ toggle aria-pressed="true", got ${sojPressed}`);
+      const sojControlsVisible = await page.locator('#desktop-soj-controls').isVisible();
+      assert(sojControlsVisible, 'Expected #desktop-soj-controls to become visible when SOJ enabled');
+
+      await page.click('#desktop-spj-toggle');
+      const spjPressed = await page.locator('#desktop-spj-toggle').getAttribute('aria-pressed');
+      assert(spjPressed === 'true', `Expected SPJ toggle aria-pressed="true", got ${spjPressed}`);
+
+      // Wait briefly for debounced viewshed recompute under SOJ
+      await page.waitForTimeout(450);
+      await waitForAppReady(page);
+
+      // Sim tab -> toggle All SAMs EMCON Ambush ON, verify AMBUSH tag in Radars tab
+      await page.click('#desktop-tab-simulate');
+      await page.click('#desktop-sim-emcon-all-toggle');
+      const emconPressed = await page.locator('#desktop-sim-emcon-all-toggle').getAttribute('aria-pressed');
+      assert(emconPressed === 'true', `Expected All-SAMs EMCON toggle aria-pressed="true", got ${emconPressed}`);
+
+      await page.click('#desktop-tab-radars');
+      const radarsWithAmbush = (await page.locator('#desktop-panel-content').textContent()) || '';
+      assert(radarsWithAmbush.includes('AMBUSH'), 'Expected AMBUSH badge on SAM cards in Radars tab');
+
+      // Sim tab -> set SEAD ARMs slider to 3 and run Monte Carlo
+      await page.click('#desktop-tab-simulate');
+      const seadSet = await page.evaluate(() => {
+        const slider = document.getElementById('desktop-sim-sead-slider');
+        if (!(slider instanceof HTMLInputElement)) return false;
+        slider.value = '3';
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        slider.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      });
+      assert(seadSet, 'Missing #desktop-sim-sead-slider');
+      const seadValText = (await page.locator('#desktop-sim-sead-slider-val').textContent())?.trim();
+      assert(seadValText === '3', `Expected SEAD slider value "3", got "${seadValText}"`);
+
+      await page.click('#desktop-sim-run-btn');
+      await waitForSimResults(page);
+
+      const simEwText = (await page.locator('#desktop-sim-results').textContent()) || '';
+      assert(simEwText.includes('SEAD SUPPRESSED'), 'Expected "SEAD SUPPRESSED" KPI in Sim results');
+      assert(simEwText.includes('EW BURN-THROUGH'), 'Expected "EW BURN-THROUGH" KPI in Sim results');
+
+      return `SOJ marker + SPJ ON (pre-SOJ cov=${covBefore}) | EMCON AMBUSH | 3 SEAD ARMs KPIs rendered`;
+    });
+
+    // ── Check 6: V2 Share Link Round-Trip (#s=...) ────────────────────────────
+    await runCheck(6, 'V2 Share Link Round-Trip (#s=...) incl. EW/EMCON/SEAD', async () => {
       const page = desktopPage;
       await page.click('#share-scenario-btn');
       await page.waitForFunction(
@@ -401,14 +458,29 @@ async function main() {
         const ewrCount = await freshPage.locator('.radar-marker-dot[data-category="ewr"]').count();
         assert(ewrCount >= 1, `Expected restored VHF EWR marker, got ${ewrCount}`);
 
-        return `Restored #s= (${shareUrl.length} chars): ${restoredAtm} + ${ewrCount} VHF EWR`;
+        // Verify SOJ marker & SPJ restored
+        await freshPage.waitForSelector('#soj-jammer-marker', { state: 'visible', timeout: 15_000 });
+        await freshPage.click('#desktop-tab-target');
+        const restoredSpj = await freshPage.locator('#desktop-spj-toggle').getAttribute('aria-pressed');
+        assert(restoredSpj === 'true', `Expected restored SPJ aria-pressed="true", got ${restoredSpj}`);
+
+        // Verify EMCON AMBUSH & SEAD ARM count restored
+        await freshPage.click('#desktop-tab-radars');
+        const restoredRadarsText = (await freshPage.locator('#desktop-panel-content').textContent()) || '';
+        assert(restoredRadarsText.includes('AMBUSH'), 'Expected restored AMBUSH badge in Radars tab');
+
+        await freshPage.click('#desktop-tab-simulate');
+        const restoredSead = (await freshPage.locator('#desktop-sim-sead-slider-val').textContent())?.trim();
+        assert(restoredSead === '3', `Expected restored SEAD ARMs "3", got "${restoredSead}"`);
+
+        return `Restored #s= (${shareUrl.length} chars): ${restoredAtm} + ${ewrCount} EWR + SOJ + SPJ + AMBUSH + ${restoredSead} SEAD`;
       } finally {
         await freshContext.close();
       }
     });
 
-    // ── Check 6: Mobile 390x844 Layout & Slider Integrity ─────────────────────
-    await runCheck(6, 'Mobile 390x844 Layout & Slider Integrity', async () => {
+    // ── Check 7: Mobile 390x844 Layout & Slider Integrity ─────────────────────
+    await runCheck(7, 'Mobile 390x844 Layout & Slider Integrity', async () => {
       const mobileContext = await browser.newContext({
         viewport: { width: 390, height: 844 },
         isMobile: true,
@@ -427,9 +499,10 @@ async function main() {
         const snap = await mobilePage.locator('#mobile-sheet').getAttribute('data-snap');
         assert(snap === 'expanded', `Expected mobile sheet expanded, got "${snap}"`);
 
-        // Target tab: atmosphere buttons & zero horizontal overflow
+        // Target tab: atmosphere & EW buttons + zero horizontal overflow
         await mobilePage.click('#mobile-tab-target');
         await mobilePage.waitForSelector('#mobile-atm-monsoon_rain', { state: 'visible', timeout: 10_000 });
+        await mobilePage.waitForSelector('#mobile-soj-toggle', { state: 'visible', timeout: 10_000 });
         const targetOverflow = await mobilePage.evaluate(() => ({
           scrollWidth: document.documentElement.scrollWidth,
           innerWidth: window.innerWidth,
@@ -439,12 +512,13 @@ async function main() {
           `Mobile Target tab horizontal overflow: ${targetOverflow.scrollWidth} > ${targetOverflow.innerWidth}`,
         );
 
-        // Sim tab: Keep-Out button, Raid Size & Decoys sliders, zero overflow, slider DOM identity
+        // Sim tab: Keep-Out button, Raid Size, Decoys & SEAD ARMs sliders, zero overflow, slider DOM identity
         await mobilePage.click('#mobile-tab-simulate');
         await mobilePage.selectOption('#mobile-sim-target-select', 'chabua_afs');
         await mobilePage.waitForSelector('#mobile-sim-keepout-toggle', { state: 'visible', timeout: 10_000 });
         await mobilePage.waitForSelector('#mobile-sim-raid-slider', { state: 'visible', timeout: 10_000 });
         await mobilePage.waitForSelector('#mobile-sim-decoy-slider', { state: 'visible', timeout: 10_000 });
+        await mobilePage.waitForSelector('#mobile-sim-sead-slider', { state: 'visible', timeout: 10_000 });
 
         const simOverflow = await mobilePage.evaluate(() => ({
           scrollWidth: document.documentElement.scrollWidth,
@@ -456,32 +530,38 @@ async function main() {
         );
 
         const sliderDrag = await mobilePage.evaluate(() => {
-          const slider = document.getElementById('mobile-sim-raid-slider');
-          if (!(slider instanceof HTMLInputElement)) {
-            return { ok: false, reason: 'missing #mobile-sim-raid-slider' };
-          }
-          const checks = [];
-          for (const nextVal of ['4', '8', '12', '16']) {
-            slider.value = nextVal;
-            slider.dispatchEvent(new Event('input', { bubbles: true }));
-            const sameNode = document.getElementById('mobile-sim-raid-slider') === slider;
-            checks.push({
-              val: nextVal,
-              isConnected: slider.isConnected,
-              sameNode,
-              labelText: document.getElementById('mobile-sim-raid-slider-val')?.textContent?.trim() || '',
-            });
-          }
-          const runBtnText = document.getElementById('mobile-sim-run-btn')?.textContent?.trim() || '';
-          return {
-            ok: checks.every((c) => c.isConnected && c.sameNode) && checks[checks.length - 1]?.labelText === '16',
-            checks,
-            runBtnText,
+          const testSlider = (id, values) => {
+            const slider = document.getElementById(id);
+            if (!(slider instanceof HTMLInputElement)) {
+              return { ok: false, reason: `missing #${id}` };
+            }
+            const checks = [];
+            for (const nextVal of values) {
+              slider.value = nextVal;
+              slider.dispatchEvent(new Event('input', { bubbles: true }));
+              const sameNode = document.getElementById(id) === slider;
+              checks.push({
+                val: nextVal,
+                isConnected: slider.isConnected,
+                sameNode,
+                labelText: document.getElementById(`${id}-val`)?.textContent?.trim() || '',
+              });
+            }
+            return {
+              ok:
+                checks.every((c) => c.isConnected && c.sameNode) &&
+                checks[checks.length - 1]?.labelText === values[values.length - 1],
+              checks,
+            };
           };
-        });
-        assert(sliderDrag.ok, `Mobile Raid Size slider DOM stability failed: ${JSON.stringify(sliderDrag)}`);
 
-        return `390x844 overflow=0 (Target ${targetOverflow.scrollWidth}px, Sim ${simOverflow.scrollWidth}px); slider isConnected=true across 4 drags`;
+          const raid = testSlider('mobile-sim-raid-slider', ['4', '8', '12', '16']);
+          const sead = testSlider('mobile-sim-sead-slider', ['1', '2', '4', '6']);
+          return { ok: raid.ok && sead.ok, raid, sead };
+        });
+        assert(sliderDrag.ok, `Mobile slider DOM stability failed: ${JSON.stringify(sliderDrag)}`);
+
+        return `390x844 overflow=0 (Target ${targetOverflow.scrollWidth}px, Sim ${simOverflow.scrollWidth}px); Raid & SEAD sliders isConnected=true`;
       } finally {
         await mobileContext.close();
       }

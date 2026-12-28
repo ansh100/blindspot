@@ -2,6 +2,7 @@ export type {
   AltitudeReference,
   AspectRcsMultipliers,
   AtmospherePreset,
+  EmconMode,
   GeoPoint,
   GuidanceType,
   HotspotId,
@@ -16,6 +17,7 @@ export type {
   RadarSite,
   RcsPreset,
   RcsPresetId,
+  StandoffJammer,
   TargetProfile,
   ThreatPresetId,
   ThreatProfile,
@@ -46,6 +48,7 @@ export type {
 
 export type {
   CompactCameraV1,
+  CompactJammerV1,
   CompactRadarV1,
   CompactScenarioV1,
   DecodedScenario,

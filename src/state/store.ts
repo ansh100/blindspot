@@ -12,6 +12,13 @@ import {
   THREAT_PRESETS,
 } from '../data';
 import {
+  DEFAULT_SOJ_ALTITUDE_MSL,
+  DEFAULT_SOJ_BEAMWIDTH_DEG,
+  DEFAULT_SOJ_POWER_KW,
+  MAX_SOJ_POWER_KW,
+  MIN_SOJ_POWER_KW,
+} from '../physics/ewMath';
+import {
   destinationPoint,
   haversineDistanceMeters,
   initialBearingDeg,
@@ -22,6 +29,7 @@ import type {
   DecodedScenario,
   DefendedTarget,
   DefenseTemplateId,
+  EmconMode,
   GeoPoint,
   HotspotPreset,
   KeepOutMode,
@@ -32,6 +40,7 @@ import type {
   RadarPresetId,
   RadarSite,
   SiteOptimizerResult,
+  StandoffJammer,
   TargetProfile,
   ThreatPresetId,
   ViewshedStats,
@@ -64,6 +73,7 @@ export const DEFAULT_SIM_CONFIG: MonteCarloConfig = {
   enforceKeepOut: true,
   keepOutMode: 'threat_aware',
   networkedIaccs: false,
+  seadArmCount: 0,
 };
 
 export type PlaybackSpeed = 1 | 10 | 30;
@@ -85,6 +95,7 @@ export interface RadarPatch {
   readonly sectorEnabled?: boolean;
   readonly sectorWidthDeg?: number;
   readonly sectorAzimuthDeg?: number;
+  readonly emconMode?: EmconMode;
 }
 
 export interface ScenarioState {
@@ -96,6 +107,8 @@ export interface ScenarioState {
   readonly terrain3d: boolean;
   readonly networkedIaccs: boolean;
   readonly atmosphere: AtmospherePreset;
+  readonly standoffJammer: StandoffJammer;
+  readonly selfProtectionJamming: boolean;
   readonly defenseTemplate: DefenseTemplateId;
   readonly selectedRadarId: string | null;
   readonly interactionMode: MapInteractionMode;
@@ -150,6 +163,26 @@ export function instantiateHotspotRadars(hotspot: HotspotPreset): RadarSite[] {
   }));
 }
 
+export function createDefaultStandoffJammer(hotspot: HotspotPreset): StandoffJammer {
+  const center: GeoPoint = {
+    lat: hotspot.camera.center[1],
+    lng: hotspot.camera.center[0],
+  };
+  const anchor = hotspot.sampleWaypoints[hotspot.sampleWaypoints.length - 1] ?? center;
+  const start = hotspot.sampleWaypoints[0];
+  const inboundBrg = start ? initialBearingDeg(anchor, start) : 60;
+  const pos = sanitizePosition(destinationPoint(anchor, inboundBrg, 130_000));
+  const az = Math.round(initialBearingDeg(pos, anchor)) % 360;
+  return {
+    enabled: false,
+    position: pos,
+    altitudeMsl: DEFAULT_SOJ_ALTITUDE_MSL,
+    jamPowerKw: DEFAULT_SOJ_POWER_KW,
+    azimuthDeg: az,
+    beamWidthDeg: DEFAULT_SOJ_BEAMWIDTH_DEG,
+  };
+}
+
 export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioState {
   const radars = instantiateHotspotRadars(hotspot);
   return {
@@ -161,6 +194,8 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     terrain3d: false,
     networkedIaccs: false,
     atmosphere: 'standard',
+    standoffJammer: createDefaultStandoffJammer(hotspot),
+    selfProtectionJamming: false,
     defenseTemplate: 'standard_2_tier',
     selectedRadarId: radars[0]?.id ?? null,
     interactionMode: { kind: 'idle' },
@@ -206,6 +241,8 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
     terrain3d: decoded.camera.is3D,
     networkedIaccs: decoded.networkedIaccs,
     atmosphere: decoded.atmosphere,
+    standoffJammer: decoded.standoffJammer ?? createDefaultStandoffJammer(hotspot),
+    selfProtectionJamming: decoded.selfProtectionJamming,
     defenseTemplate: 'standard_2_tier',
     selectedRadarId: decoded.radars[0]?.id ?? null,
     interactionMode: { kind: 'idle' },
@@ -221,7 +258,11 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
     playbackSpeed: 10,
     profileOpen: false,
     defendedTargetId: decoded.hotspotId === 'ladakh' ? 'leh_afs' : null,
-    simConfig: { ...DEFAULT_SIM_CONFIG, networkedIaccs: decoded.networkedIaccs },
+    simConfig: {
+      ...DEFAULT_SIM_CONFIG,
+      networkedIaccs: decoded.networkedIaccs,
+      seadArmCount: decoded.seadArmCount,
+    },
     simResult: null,
     simStale: false,
     simRunning: false,
@@ -325,6 +366,11 @@ export function applyRadarPatch(radar: RadarSite, patch: RadarPatch): RadarSite 
     normalizeAzimuth(patch.sectorAzimuthDeg ?? radar.sectorAzimuthDeg),
   ) % 360;
 
+  const isSensorOnly = preset.category === 'airborne' || preset.category === 'ewr';
+  const emconMode: EmconMode = isSensorOnly
+    ? 'always_on'
+    : (patch.emconMode ?? radar.emconMode);
+
   return {
     ...radar,
     label,
@@ -339,6 +385,7 @@ export function applyRadarPatch(radar: RadarSite, patch: RadarPatch): RadarSite 
     sectorEnabled,
     sectorWidthDeg,
     sectorAzimuthDeg,
+    emconMode,
   };
 }
 
@@ -573,6 +620,122 @@ export function setAtmosphereInState(
   });
 }
 
+function resolveSmartJammerAnchor(state: ScenarioState): {
+  readonly anchor: GeoPoint;
+  readonly inboundBearing: number;
+} {
+  const defTarget = state.defendedTargetId
+    ? (DEFENDED_TARGET_MAP[state.defendedTargetId] ?? null)
+    : null;
+  const anchor: GeoPoint =
+    defTarget?.position ??
+    state.waypoints[state.waypoints.length - 1] ?? {
+      lat: state.hotspot.camera.center[1],
+      lng: state.hotspot.camera.center[0],
+    };
+
+  if (state.waypoints.length >= 2 && state.waypoints[0]) {
+    const d = haversineDistanceMeters(anchor, state.waypoints[0]);
+    if (d > 5000) {
+      return { anchor, inboundBearing: initialBearingDeg(anchor, state.waypoints[0]) };
+    }
+  }
+  if (defTarget) {
+    const opp = findNearestOpposingOrigin(defTarget);
+    return { anchor, inboundBearing: initialBearingDeg(anchor, opp.position) };
+  }
+  return { anchor, inboundBearing: 60 };
+}
+
+/**
+ * Updates the Standoff EW Jammer (SOJ). When toggled from disabled -> enabled (or when
+ * repositioned > 350 km from the active defended asset/center), auto-places the jammer
+ * ~130 km along the active inbound threat bearing and auto-aims `azimuthDeg` at the target.
+ */
+export function updateStandoffJammerInState(
+  state: ScenarioState,
+  patch: Partial<StandoffJammer> & { readonly autoAimTarget?: boolean },
+): ScenarioState {
+  const prev = state.standoffJammer;
+  const nextEnabled = patch.enabled ?? prev.enabled;
+  const turningOn = !prev.enabled && nextEnabled;
+
+  let position = patch.position ? sanitizePosition(patch.position) : prev.position;
+  let azimuthDeg =
+    patch.azimuthDeg !== undefined
+      ? Math.round(normalizeAzimuth(patch.azimuthDeg)) % 360
+      : prev.azimuthDeg;
+
+  const { anchor, inboundBearing } = resolveSmartJammerAnchor(state);
+
+  if (turningOn && patch.position === undefined) {
+    const distFromAnchorM = haversineDistanceMeters(position, anchor);
+    if (distFromAnchorM > 350_000 || distFromAnchorM < 30_000) {
+      position = sanitizePosition(destinationPoint(anchor, inboundBearing, 130_000));
+    }
+    if (patch.azimuthDeg === undefined) {
+      azimuthDeg = Math.round(initialBearingDeg(position, anchor)) % 360;
+    }
+  } else if (patch.autoAimTarget) {
+    azimuthDeg = Math.round(initialBearingDeg(position, anchor)) % 360;
+  }
+
+  const nextJammer: StandoffJammer = {
+    enabled: nextEnabled,
+    position,
+    altitudeMsl: Math.round(clamp(patch.altitudeMsl ?? prev.altitudeMsl, 1000, 18000)),
+    jamPowerKw: Math.round(
+      clamp(patch.jamPowerKw ?? prev.jamPowerKw, MIN_SOJ_POWER_KW, MAX_SOJ_POWER_KW),
+    ),
+    azimuthDeg,
+    beamWidthDeg: Math.round(clamp(patch.beamWidthDeg ?? prev.beamWidthDeg, 15, 90)),
+  };
+
+  return invalidateRoseAndOptimizer({
+    ...state,
+    standoffJammer: nextJammer,
+    simStale: state.simResult !== null,
+  });
+}
+
+export function toggleSelfProtectionJammingInState(
+  state: ScenarioState,
+  enabled?: boolean,
+): ScenarioState {
+  const nextVal = enabled ?? !state.selfProtectionJamming;
+  if (nextVal === state.selfProtectionJamming) {
+    return state;
+  }
+  return invalidateRoseAndOptimizer({
+    ...state,
+    selfProtectionJamming: nextVal,
+    simStale: state.simResult !== null,
+  });
+}
+
+export function setAllSamsEmconInState(state: ScenarioState, mode: EmconMode): ScenarioState {
+  let changed = false;
+  const nextRadars = state.radars.map((radar) => {
+    const cat = RADAR_PRESETS[radar.presetId].category;
+    if (cat === 'airborne' || cat === 'ewr') {
+      return radar;
+    }
+    if (radar.emconMode === mode) {
+      return radar;
+    }
+    changed = true;
+    return { ...radar, emconMode: mode };
+  });
+  if (!changed) {
+    return state;
+  }
+  return invalidateRoseAndOptimizer({
+    ...state,
+    radars: nextRadars,
+    simStale: state.simResult !== null,
+  });
+}
+
 export function toggleNetworkedIaccsInState(
   state: ScenarioState,
   enabled?: boolean,
@@ -604,6 +767,7 @@ export function updateSimConfigInState(
       : prev.seed;
   const raidSize = Math.round(clamp(patch.raidSize ?? prev.raidSize, 1, 24));
   const decoyCount = Math.round(clamp(patch.decoyCount ?? prev.decoyCount, 0, 12));
+  const seadArmCount = Math.round(clamp(patch.seadArmCount ?? prev.seadArmCount ?? 0, 0, 6));
   const staggerIntervalSec = Math.round(
     clamp(patch.staggerIntervalSec ?? prev.staggerIntervalSec, 2, 60),
   );
@@ -643,6 +807,7 @@ export function updateSimConfigInState(
       enforceKeepOut,
       keepOutMode,
       networkedIaccs,
+      seadArmCount,
     },
   };
 

@@ -4,6 +4,7 @@ import type {
   HotspotId,
   RadarPresetId,
   RadarSite,
+  StandoffJammer,
   TargetProfile,
   ThreatPresetId,
 } from './domain';
@@ -32,6 +33,16 @@ export type CompactCameraV1 = readonly [
   is3D?: 0 | 1,
 ];
 
+export type CompactJammerV1 = readonly [
+  enabled: 0 | 1,
+  lng: number,
+  lat: number,
+  altM: number,
+  powerKw: number,
+  azDeg: number,
+  beamDeg: number,
+];
+
 /** Short-key compact JSON serialized into #s=<lz-string> */
 export interface CompactScenarioV1 {
   readonly v: 1;
@@ -41,6 +52,10 @@ export interface CompactScenarioV1 {
   readonly b: 0 | 1;
   readonly i?: 0 | 1;
   readonly at?: 'd' | 'm';
+  readonly ew?: CompactJammerV1;
+  readonly sp?: 0 | 1;
+  readonly em?: readonly (0 | 1)[];
+  readonly sa?: number;
   readonly t: readonly [altM: number, ref: 'a' | 'm', rcs: number];
   readonly r: readonly CompactRadarV1[];
   readonly p?: {
@@ -64,6 +79,9 @@ export interface ShareableScenarioInput {
   readonly showBrochure: boolean;
   readonly networkedIaccs?: boolean;
   readonly atmosphere?: AtmospherePreset;
+  readonly standoffJammer?: StandoffJammer;
+  readonly selfProtectionJamming?: boolean;
+  readonly seadArmCount?: number;
   readonly target: TargetProfile;
   readonly radars: readonly RadarSite[];
   readonly threatId: ThreatPresetId;
@@ -77,6 +95,9 @@ export interface DecodedScenario {
   readonly showBrochure: boolean;
   readonly networkedIaccs: boolean;
   readonly atmosphere: AtmospherePreset;
+  readonly standoffJammer: StandoffJammer | null;
+  readonly selfProtectionJamming: boolean;
+  readonly seadArmCount: number;
   readonly target: TargetProfile;
   readonly radars: readonly RadarSite[];
   readonly threatId: ThreatPresetId;

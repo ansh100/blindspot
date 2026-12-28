@@ -45,6 +45,7 @@ export type {
 export {
   computeDopplerNotchFactor,
   computeEffectiveRcsM2,
+  computeKnifeEdgeRangeFactor,
   computePeakEffectiveRangeKm,
   computeTargetAspectDeg,
   destinationPoint,
@@ -61,6 +62,7 @@ export {
   isWithinElevationCone,
   mercatorNormalizedToGeo,
   normalizeDegrees,
+  RADAR_BAND_WAVELENGTH_M,
   radarAltitudeMsl,
   radarHorizonKm,
   radarHorizonMeters,
@@ -69,6 +71,32 @@ export {
   targetAltitudeMsl,
 } from './radarMath';
 export type { AtmosphereParams, MercatorPoint } from './radarMath';
+
+export {
+  BAND_EW_VULNERABILITY,
+  BAND_SPJ_RANGE_FACTOR,
+  BASE_SEAD_ARM_PK,
+  computeJammingRangeFactor,
+  computeSpjRangeFactor,
+  DEFAULT_SOJ_ALTITUDE_MSL,
+  DEFAULT_SOJ_BEAMWIDTH_DEG,
+  DEFAULT_SOJ_POWER_KW,
+  EMCON_AMBUSH_RANGE_FRAC,
+  EMCON_BLINK_ARM_PK_MOD,
+  EMCON_BLINK_DURATION_SEC,
+  EMCON_WARMUP_SEC,
+  evaluateJammerOnRadar,
+  hasJammerToRadarLos,
+  jammerRangeFactorForAzimuth,
+  MAINLOBE_JAM_HALF_ANGLE_DEG,
+  MAINLOBE_MAX_FACTOR,
+  MAINLOBE_MIN_FACTOR,
+  MAX_SOJ_POWER_KW,
+  MIN_SOJ_POWER_KW,
+  SIDELOBE_MAX_FACTOR,
+  SIDELOBE_MIN_FACTOR,
+} from './ewMath';
+export type { RadarJammerProfile } from './ewMath';
 
 export {
   colorForCoverageCount,

@@ -6,6 +6,7 @@ import type {
   MonteCarloConfig,
   RadarSite,
   SiteOptimizerConfig,
+  StandoffJammer,
   TargetProfile,
   ThreatProfile,
   ViewshedQuality,
@@ -148,6 +149,8 @@ export class TerrainClient {
     quality: ViewshedQuality,
     atmosphere: AtmospherePreset = 'standard',
     threat?: ThreatProfile,
+    standoffJammer: StandoffJammer | null = null,
+    selfProtectionJamming = false,
   ): number {
     if (this.latestViewshedRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -170,6 +173,8 @@ export class TerrainClient {
       quality,
       atmosphere,
       threat,
+      standoffJammer,
+      selfProtectionJamming,
     };
     this.worker.postMessage(request);
     return requestId;
@@ -184,6 +189,8 @@ export class TerrainClient {
     defendedTarget: DefendedTarget | null = null,
     effectiveKeepOutKm = 0,
     atmosphere: AtmospherePreset = 'standard',
+    standoffJammer: StandoffJammer | null = null,
+    selfProtectionJamming = false,
   ): number {
     if (this.latestPathRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -209,6 +216,8 @@ export class TerrainClient {
       defendedTarget,
       effectiveKeepOutKm,
       atmosphere,
+      standoffJammer,
+      selfProtectionJamming,
     };
     this.worker.postMessage(request);
     return requestId;
@@ -222,6 +231,8 @@ export class TerrainClient {
     defendedTarget: DefendedTarget | null,
     config: MonteCarloConfig,
     atmosphere: AtmospherePreset = 'standard',
+    standoffJammer: StandoffJammer | null = null,
+    selfProtectionJamming = false,
   ): number {
     if (this.latestSimRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -246,6 +257,8 @@ export class TerrainClient {
       defendedTarget,
       config,
       atmosphere,
+      standoffJammer,
+      selfProtectionJamming,
     };
     this.worker.postMessage(request);
     return requestId;
@@ -261,6 +274,8 @@ export class TerrainClient {
     networkedIaccs: boolean,
     keepOutMode?: KeepOutMode,
     atmosphere: AtmospherePreset = 'standard',
+    standoffJammer: StandoffJammer | null = null,
+    selfProtectionJamming = false,
   ): number {
     if (this.latestRoseRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -287,6 +302,8 @@ export class TerrainClient {
       keepOutMode,
       networkedIaccs,
       atmosphere,
+      standoffJammer,
+      selfProtectionJamming,
     };
     this.worker.postMessage(request);
     return requestId;
@@ -300,6 +317,8 @@ export class TerrainClient {
     config: SiteOptimizerConfig,
     baselineRose?: VulnerabilityRoseResult | null,
     atmosphere: AtmospherePreset = 'standard',
+    standoffJammer: StandoffJammer | null = null,
+    selfProtectionJamming = false,
   ): number {
     if (this.latestOptimizerRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -324,6 +343,8 @@ export class TerrainClient {
       config,
       baselineRose,
       atmosphere,
+      standoffJammer,
+      selfProtectionJamming,
     };
     this.worker.postMessage(request);
     return requestId;

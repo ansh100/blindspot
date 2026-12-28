@@ -78,10 +78,10 @@ describe('RCS and threat presets', () => {
     expect(RCS_PRESET_MAP.reference_1m2.rcsM2).toBe(1.0);
   });
 
-  it('defines 5 unique threat profiles with valid speeds and defaults', () => {
-    expect(THREAT_PRESET_LIST).toHaveLength(5);
+  it('defines 6 unique threat profiles including SEAD ARM with valid speeds and defaults', () => {
+    expect(THREAT_PRESET_LIST).toHaveLength(6);
     const ids = new Set(THREAT_PRESET_LIST.map((t) => t.id));
-    expect(ids.size).toBe(5);
+    expect(ids.size).toBe(6);
     for (const threat of THREAT_PRESET_LIST) {
       expect(threat.speedKmh).toBeGreaterThan(0);
       expect(threat.defaultRcsM2).toBeGreaterThanOrEqual(MIN_RCS_M2);
@@ -89,6 +89,8 @@ describe('RCS and threat presets', () => {
       expect(threat.defaultAltitudeMeters).toBeLessThanOrEqual(MAX_ALTITUDE_M);
       expect(THREAT_PRESETS[threat.id].name).toBe(threat.name);
     }
+    expect(THREAT_PRESETS.sead_arm.speedKmh).toBe(4400);
+    expect(THREAT_PRESETS.sead_arm.isExpendable).toBe(true);
   });
 });
 

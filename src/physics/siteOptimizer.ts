@@ -7,6 +7,7 @@ import type {
   RadarSite,
   SiteOptimizerConfig,
   SiteOptimizerResult,
+  StandoffJammer,
   TargetProfile,
   ThreatProfile,
   VulnerabilityRoseResult,
@@ -35,6 +36,8 @@ const COARSE_MAX_RAY_STEPS = 48;
 export interface SiteOptimizerOptions {
   readonly baselineRose?: VulnerabilityRoseResult | null;
   readonly atmosphere?: AtmospherePreset;
+  readonly standoffJammer?: StandoffJammer | null;
+  readonly selfProtectionJamming?: boolean;
   readonly shouldCancel?: () => boolean;
   readonly onProgress?: (completed: number, total: number) => void;
 }
@@ -165,6 +168,8 @@ export function optimizeGapFillerSites(
       keepOutMode: config.keepOutMode,
       networkedIaccs: config.networkedIaccs,
       atmosphere: options?.atmosphere,
+      standoffJammer: options?.standoffJammer,
+      selfProtectionJamming: options?.selfProtectionJamming,
       shouldCancel,
     });
   if (!baselineRose) {
@@ -255,6 +260,8 @@ export function optimizeGapFillerSites(
           keepOutMode: config.keepOutMode,
           networkedIaccs: config.networkedIaccs,
           atmosphere: options?.atmosphere,
+          standoffJammer: options?.standoffJammer,
+          selfProtectionJamming: options?.selfProtectionJamming,
           sampleCount: COARSE_SAMPLES,
           rayStepMeters: COARSE_RAY_STEP_M,
           maxRaySteps: COARSE_MAX_RAY_STEPS,
@@ -328,6 +335,8 @@ export function optimizeGapFillerSites(
           keepOutMode: config.keepOutMode,
           networkedIaccs: config.networkedIaccs,
           atmosphere: options?.atmosphere,
+          standoffJammer: options?.standoffJammer,
+          selfProtectionJamming: options?.selfProtectionJamming,
           sampleCount: DEFAULT_ROSE_SAMPLES,
           rayStepMeters: DEFAULT_ROSE_RAY_STEP_M,
           maxRaySteps: DEFAULT_ROSE_MAX_RAY_STEPS,

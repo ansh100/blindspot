@@ -19,6 +19,7 @@ import {
   EARTH_RADIUS_M,
   EFFECTIVE_EARTH_RADIUS_M,
 } from './constants';
+import { EMCON_AMBUSH_RANGE_FRAC, EMCON_WARMUP_SEC } from './ewMath';
 import {
   computeDopplerNotchFactor,
   computeTargetAspectDeg,
@@ -956,8 +957,14 @@ function canBatteryLaunchAtTime(
   tgt: TargetKinematicState,
   sample: PathSample,
   networkedIaccs: boolean,
+  hasExternalSensorCue: boolean,
   effectiveRfRadiusM: number,
-): { readonly eligible: boolean; readonly engagedViaDatalink: boolean; readonly cueingLabel: string | null } {
+): {
+  readonly eligible: boolean;
+  readonly engagedViaDatalink: boolean;
+  readonly cueingLabel: string | null;
+  readonly ambushPopup: boolean;
+} {
   const preset = RADAR_PRESETS[battery.presetId];
   if (
     !battery.enabled ||
@@ -965,14 +972,19 @@ function canBatteryLaunchAtTime(
     preset.category === 'ewr' ||
     battery.missileSpeedMps <= 0
   ) {
-    return { eligible: false, engagedViaDatalink: false, cueingLabel: null };
+    return { eligible: false, engagedViaDatalink: false, cueingLabel: null, ambushPopup: false };
   }
   if (tgt.altitudeMsl > preset.maxCeilingMeters) {
-    return { eligible: false, engagedViaDatalink: false, cueingLabel: null };
+    return { eligible: false, engagedViaDatalink: false, cueingLabel: null, ambushPopup: false };
   }
   const horizM = haversineDistanceMeters(battery.position, tgt.position);
   if (horizM < preset.minRangeKm * 1000 || horizM > battery.engagementRangeKm * 1000) {
-    return { eligible: false, engagedViaDatalink: false, cueingLabel: null };
+    return { eligible: false, engagedViaDatalink: false, cueingLabel: null, ambushPopup: false };
+  }
+  // Skynet-style EMCON Ambush: stay RF-silent while external EWR/AWACS holds track until <= 65% engagement range
+  const ambushPopup = battery.emconMode === 'ambush' && networkedIaccs && hasExternalSensorCue;
+  if (ambushPopup && horizM > EMCON_AMBUSH_RANGE_FRAC * battery.engagementRangeKm * 1000) {
+    return { eligible: false, engagedViaDatalink: false, cueingLabel: null, ambushPopup: true };
   }
   if (
     !isWithinElevationCone(
@@ -983,27 +995,28 @@ function canBatteryLaunchAtTime(
       effectiveRfRadiusM,
     )
   ) {
-    return { eligible: false, engagedViaDatalink: false, cueingLabel: null };
+    return { eligible: false, engagedViaDatalink: false, cueingLabel: null, ambushPopup };
   }
   if (battery.sectorEnabled && horizM > 1) {
     const bearing = initialBearingDeg(battery.position, tgt.position);
     if (!isAzimuthInSector(bearing, battery.sectorAzimuthDeg, battery.sectorWidthDeg, true)) {
-      return { eligible: false, engagedViaDatalink: false, cueingLabel: null };
+      return { eligible: false, engagedViaDatalink: false, cueingLabel: null, ambushPopup };
     }
   }
 
   const hasOrganic = sample.lockingRadarIds.includes(battery.id) && !sample.remoteLockingRadarIds.includes(battery.id);
   if (hasOrganic) {
-    return { eligible: true, engagedViaDatalink: false, cueingLabel: null };
+    return { eligible: true, engagedViaDatalink: false, cueingLabel: null, ambushPopup };
   }
   if (networkedIaccs && sample.remoteLockingRadarIds.includes(battery.id)) {
     return {
       eligible: true,
       engagedViaDatalink: true,
       cueingLabel: sample.cueingSensorLabels[0] ?? null,
+      ambushPopup,
     };
   }
-  return { eligible: false, engagedViaDatalink: false, cueingLabel: null };
+  return { eligible: false, engagedViaDatalink: false, cueingLabel: null, ambushPopup };
 }
 
 /**
@@ -1229,6 +1242,15 @@ export function runDeterministicEngagement(
       readonly rangeM: number;
     }[] = [];
 
+    const hasExternalSensorCue =
+      networkedIaccs &&
+      sample.detectingRadarIds.some((rid) => {
+        const rObj = radarById.get(rid);
+        if (!rObj) return false;
+        const cat = RADAR_PRESETS[rObj.presetId].category;
+        return cat === 'ewr' || cat === 'airborne';
+      });
+
     for (const battery of samBatteries) {
       const check = canBatteryLaunchAtTime(
         battery,
@@ -1236,11 +1258,12 @@ export function runDeterministicEngagement(
         tgt,
         sample,
         networkedIaccs,
+        hasExternalSensorCue,
         atm.effectiveEarthRadiusM,
       );
       if (!check.eligible) {
         // Coasting tolerance: only reset battery readiness if track dropped or outside range
-        if (trackState !== 'coasting') {
+        if (trackState !== 'coasting' || check.ambushPopup) {
           batteryReadySince.set(battery.id, null);
         }
         continue;
@@ -1251,7 +1274,9 @@ export function runDeterministicEngagement(
       batteryReadySince.set(battery.id, readyAt);
 
       const reqReaction =
-        battery.reactionTimeSec + (check.engagedViaDatalink ? ACTIVE_IACCS_HANDOFF_SEC : 0);
+        battery.reactionTimeSec +
+        (check.engagedViaDatalink ? ACTIVE_IACCS_HANDOFF_SEC : 0) +
+        (check.ambushPopup ? EMCON_WARMUP_SEC : 0);
       // Since 2-of-3 track init already took ~4s, allow firm track establishment to overlap reaction time
       const effectiveWait = Math.max(2.0, reqReaction - SCAN_REVISIT_SEC);
       if (t - readyAt < effectiveWait) {

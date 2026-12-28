@@ -20,6 +20,7 @@ import type {
   BearingVulnerability,
   DefendedTarget,
   DefenseTemplateId,
+  EmconMode,
   FailureReasonKey,
   FiringDoctrine,
   KeepOutMode,
@@ -44,6 +45,7 @@ export interface SimPanelCallbacks {
   readonly onQuickDeployDefense: (target: DefendedTarget, templateId: DefenseTemplateId) => void;
   readonly onSelectDefenseTemplate: (templateId: DefenseTemplateId) => void;
   readonly onToggleNetworkedIaccs: () => void;
+  readonly onSetAllSamsEmcon: (mode: EmconMode) => void;
   readonly onSetRoseCorridorKm: (km: number) => void;
   readonly onRunVulnerabilityRose: () => void;
   readonly onSelectRoseBearing: (bearing: BearingVulnerability) => void;
@@ -451,7 +453,32 @@ export class SimPanel {
       ? 'AWACS or elevated hilltop sensors cue valley-masked ground SAMs (+2s handoff · 0.94× Pk).'
       : 'Autonomous mode: each SAM engages only threats visible to its own organic radar.';
 
-    card.append(btn, desc);
+    const groundSams = state.radars.filter((r) => {
+      const cat = RADAR_PRESETS[r.presetId].category;
+      return cat !== 'airborne' && cat !== 'ewr';
+    });
+    const allAmbush = groundSams.length > 0 && groundSams.every((r) => r.emconMode === 'ambush');
+
+    const emconAllBtn = document.createElement('button');
+    emconAllBtn.id = `${this.scope}-sim-emcon-all-toggle`;
+    emconAllBtn.type = 'button';
+    emconAllBtn.setAttribute('aria-pressed', allAmbush ? 'true' : 'false');
+    emconAllBtn.className = allAmbush
+      ? 'w-full min-h-[40px] px-3 rounded-xl text-[11px] font-semibold flex items-center justify-between gap-2 bg-fuchsia-500/20 text-fuchsia-100 border border-fuchsia-400/50 cursor-pointer transition-colors'
+      : 'w-full min-h-[40px] px-3 rounded-xl text-[11px] font-medium flex items-center justify-between gap-2 bg-slate-800/80 text-slate-300 border border-slate-700/50 hover:text-white cursor-pointer transition-colors';
+    const eLeft = document.createElement('span');
+    eLeft.textContent = 'All SAMs EMCON Ambush (RF-Silent > 65%)';
+    const eBadge = document.createElement('span');
+    eBadge.className = allAmbush
+      ? 'font-mono-tabular text-[10px] font-bold px-2 py-0.5 rounded bg-fuchsia-400/20 text-fuchsia-200'
+      : 'font-mono-tabular text-[10px] px-2 py-0.5 rounded bg-slate-900 text-slate-400';
+    eBadge.textContent = allAmbush ? 'AMBUSH' : 'ALWAYS-ON';
+    emconAllBtn.append(eLeft, eBadge);
+    emconAllBtn.addEventListener('click', () => {
+      this.callbacks.onSetAllSamsEmcon(allAmbush ? 'always_on' : 'ambush');
+    });
+
+    card.append(btn, desc, emconAllBtn);
     return card;
   }
 
@@ -725,27 +752,28 @@ export class SimPanel {
     docCaptionEl.textContent = activeCaption;
     docBlock.append(docLabel, docGrid, docCaptionEl);
 
-    // Raid Size slider (1..24) + Decoys slider (0..12)
+    // Raid Size (1..24), Decoys (0..12) + SEAD ARMs (0..6) sliders
     const raidBlock = document.createElement('div');
     raidBlock.className = 'grid grid-cols-2 gap-2.5';
 
     let draftRaidSize = cfg.raidSize;
     let draftDecoyCount = cfg.decoyCount;
+    let draftSeadArms = cfg.seadArmCount ?? 0;
     const hasRoute = state.waypoints.length >= 2;
 
-    const formatRunLabel = (raidSz: number, decoys: number): string =>
+    const formatRunLabel = (raidSz: number, decoys: number, seadArms: number): string =>
       state.simRunning
         ? (state.simProgressText ?? 'Simulating…')
         : !hasRoute
           ? 'Plot or Auto-Plot a Route First'
-          : `Run ${cfg.trials.toLocaleString()} Trials (${raidSz}w${decoys > 0 ? ` + ${decoys}d` : ''})`;
+          : `Run ${cfg.trials.toLocaleString()} Trials (${raidSz}w${decoys > 0 ? `+${decoys}d` : ''}${seadArms > 0 ? `+${seadArms}arm` : ''})`;
 
     // Run Simulation primary CTA (created early so slider input updates its label in-place without rebuilding DOM)
     const runBtn = document.createElement('button');
     runBtn.id = `${this.scope}-sim-run-btn`;
     runBtn.type = 'button';
     runBtn.disabled = state.simRunning || !hasRoute;
-    runBtn.textContent = formatRunLabel(draftRaidSize, draftDecoyCount);
+    runBtn.textContent = formatRunLabel(draftRaidSize, draftDecoyCount, draftSeadArms);
     runBtn.className =
       'w-full min-h-[44px] rounded-xl text-xs font-semibold tracking-wide bg-emerald-500/22 text-emerald-100 border border-emerald-400/55 hover:bg-emerald-500/32 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors shadow-lg shadow-emerald-950/30';
     runBtn.addEventListener('click', () => {
@@ -806,7 +834,7 @@ export class SimPanel {
         '',
         (v) => {
           draftRaidSize = v;
-          runBtn.textContent = formatRunLabel(draftRaidSize, draftDecoyCount);
+          runBtn.textContent = formatRunLabel(draftRaidSize, draftDecoyCount, draftSeadArms);
         },
         (v) => this.callbacks.onUpdateSimConfig({ raidSize: v }),
       ),
@@ -819,10 +847,24 @@ export class SimPanel {
         '',
         (v) => {
           draftDecoyCount = v;
-          runBtn.textContent = formatRunLabel(draftRaidSize, draftDecoyCount);
+          runBtn.textContent = formatRunLabel(draftRaidSize, draftDecoyCount, draftSeadArms);
         },
         (v) => this.callbacks.onUpdateSimConfig({ decoyCount: v }),
       ),
+    );
+
+    const seadControl = makeRangeControl(
+      `${this.scope}-sim-sead-slider`,
+      'SEAD ARMs (RudraM-II Escort)',
+      cfg.seadArmCount ?? 0,
+      0,
+      6,
+      '',
+      (v) => {
+        draftSeadArms = v;
+        runBtn.textContent = formatRunLabel(draftRaidSize, draftDecoyCount, draftSeadArms);
+      },
+      (v) => this.callbacks.onUpdateSimConfig({ seadArmCount: v }),
     );
 
     // Arrival Spacing toggle + Seed input
@@ -882,7 +924,7 @@ export class SimPanel {
 
     seedRow.append(seedLabel, seedInput, randBtn);
 
-    card.append(trialBlock, docBlock, raidBlock, arrivalRow, seedRow, runBtn);
+    card.append(trialBlock, docBlock, raidBlock, seadControl, arrivalRow, seedRow, runBtn);
     return card;
   }
 
@@ -985,7 +1027,30 @@ export class SimPanel {
       ),
     );
 
-    if (res.raidSize > 1 || res.decoyCount > 0) {
+    if (
+      (res.radarsSuppressedMean ?? 0) > 0 ||
+      (res.ewBurnThroughDegradationPct ?? 0) > 0 ||
+      (state.simConfig.seadArmCount ?? 0) > 0
+    ) {
+      kpiGrid.append(
+        mkKpi(
+          'SEAD SUPPRESSED',
+          `${(res.radarsSuppressedMean ?? 0).toFixed(2)} sites`,
+          `${state.simConfig.seadArmCount ?? 0} SEAD ARM${(state.simConfig.seadArmCount ?? 0) === 1 ? '' : 's'} / trial`,
+          (res.radarsSuppressedMean ?? 0) > 0 ? 'text-rose-300' : 'text-slate-200',
+        ),
+        mkKpi(
+          'EW BURN-THROUGH',
+          `-${(res.ewBurnThroughDegradationPct ?? 0).toFixed(1)}% rng`,
+          state.standoffJammer.enabled || state.selfProtectionJamming
+            ? `${state.standoffJammer.enabled ? 'SOJ' : ''}${state.standoffJammer.enabled && state.selfProtectionJamming ? ' + ' : ''}${state.selfProtectionJamming ? 'SPJ' : ''} active`
+            : 'No active jamming',
+          (res.ewBurnThroughDegradationPct ?? 0) > 0 ? 'text-fuchsia-300' : 'text-slate-300',
+        ),
+      );
+    }
+
+    if (res.raidSize > 1 || res.decoyCount > 0 || (state.simConfig.seadArmCount ?? 0) > 0) {
       const ratioStr =
         res.costExchangeRatio !== null ? `${res.costExchangeRatio.toFixed(2)} : 1` : '—';
       kpiGrid.append(

@@ -83,6 +83,22 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     vhfResonanceMultiplier: 1.5,
     description: 'Slow, low-RCS one-way attack loitering munition.',
   },
+  sead_arm: {
+    id: 'sead_arm',
+    name: 'Anti-Radiation Missile',
+    shortName: 'SEAD ARM',
+    speedKmh: 4400,
+    defaultRcsM2: 0.1,
+    defaultRcsPresetId: 'cruise_missile',
+    defaultAltitudeMeters: 12000,
+    defaultAltitudeReference: 'msl',
+    unitCostUsdK: 1200,
+    isExpendable: true,
+    maxManeuverG: 2.0,
+    aspectRcs: { nose: 1.0, beam: 4.5, tail: 2.5 },
+    vhfResonanceMultiplier: 2.0,
+    description: 'Mach 3.6 RudraM-II / AARGM-ER class SEAD anti-radiation missile.',
+  },
 };
 
 export const THREAT_PRESET_LIST: readonly ThreatProfile[] = [
@@ -91,4 +107,5 @@ export const THREAT_PRESET_LIST: readonly ThreatProfile[] = [
   THREAT_PRESETS.stealth_jet,
   THREAT_PRESETS.fighter_4_5,
   THREAT_PRESETS.owa_drone,
+  THREAT_PRESETS.sead_arm,
 ];

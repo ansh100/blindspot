@@ -2,11 +2,18 @@ import type {
   AtmospherePreset,
   GeoPoint,
   RadarSite,
+  StandoffJammer,
   TargetProfile,
   ThreatProfile,
 } from '../types/domain';
 import { DEG_TO_RAD, EARTH_RADIUS_M } from './constants';
 import {
+  computeSpjRangeFactor,
+  evaluateJammerOnRadar,
+  jammerRangeFactorForAzimuth,
+} from './ewMath';
+import {
+  computeKnifeEdgeRangeFactor,
   destinationPoint,
   effectiveStaticRadarRangeKm,
   elevationAngleRad,
@@ -60,6 +67,8 @@ export interface PolarViewshedOptions {
   readonly numSteps?: number;
   readonly atmosphere?: AtmospherePreset;
   readonly threat?: ThreatProfile;
+  readonly standoffJammer?: StandoffJammer | null;
+  readonly selfProtectionJamming?: boolean;
   readonly shouldCancel?: () => boolean;
 }
 
@@ -189,6 +198,19 @@ export function computeRadarPolarViewshed(
     };
   }
 
+  const jamProfile = evaluateJammerOnRadar(
+    radar,
+    antennaAltMsl,
+    options?.standoffJammer,
+    sampleElevation,
+    atm.effectiveEarthRadiusM,
+  );
+  const spjFactor = computeSpjRangeFactor(
+    options?.threat,
+    radar.radarBand,
+    options?.selfProtectionJamming ?? false,
+  );
+
   for (let rayIdx = 0; rayIdx < numRays; rayIdx++) {
     if (shouldCancel && rayIdx % 30 === 0 && shouldCancel()) {
       return null;
@@ -206,11 +228,17 @@ export function computeRadarPolarViewshed(
       continue;
     }
 
+    const rayEwFactor = jammerRangeFactorForAzimuth(jamProfile, azimuthDeg) * spjFactor;
+    const rayEffectiveRangeM = effectiveRangeM * rayEwFactor;
     let maxElevationAngle = Number.NEGATIVE_INFINITY;
+    let maxObstacleDistM = 0;
     const rayOffset = rayIdx * numSteps;
 
     for (let stepIdx = 0; stepIdx < numSteps; stepIdx++) {
       const distanceM = (stepIdx + 1) * stepMeters;
+      if (distanceM > rayEffectiveRangeM) {
+        break;
+      }
       const samplePt = destinationPoint(radar.position, azimuthDeg, distanceM);
       const terrainM = sampleElevation(samplePt);
       const tgtMsl = targetAltitudeMsl(target, terrainM);
@@ -235,12 +263,30 @@ export function computeRadarPolarViewshed(
         atm.effectiveEarthRadiusM,
       );
 
-      if (tgtMsl > terrainM && inCone && targetAngle > maxElevationAngle) {
-        visibility[rayOffset + stepIdx] = 1;
+      if (tgtMsl > terrainM && inCone) {
+        if (targetAngle > maxElevationAngle) {
+          visibility[rayOffset + stepIdx] = 1;
+        } else if (maxObstacleDistM > 1) {
+          const d2 = distanceM - maxObstacleDistM;
+          if (d2 > 1) {
+            const excessM =
+              (Math.tan(maxElevationAngle) - Math.tan(targetAngle)) * maxObstacleDistM;
+            const fDiff = computeKnifeEdgeRangeFactor(
+              excessM,
+              maxObstacleDistM,
+              d2,
+              radar.radarBand,
+            );
+            if (fDiff > 0 && distanceM <= rayEffectiveRangeM * fDiff) {
+              visibility[rayOffset + stepIdx] = 1;
+            }
+          }
+        }
       }
 
       if (terrainAngle > maxElevationAngle) {
         maxElevationAngle = terrainAngle;
+        maxObstacleDistM = distanceM;
       }
     }
   }

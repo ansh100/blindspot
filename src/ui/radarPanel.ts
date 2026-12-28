@@ -61,6 +61,7 @@ interface EditorRefs {
   readonly mountReference: RadarSite['mountReference'];
   readonly nameInput: HTMLInputElement;
   readonly mastBtn: HTMLButtonElement | null;
+  readonly emconBtn: HTMLButtonElement | null;
   readonly sectorBtn: HTMLButtonElement | null;
   readonly azValue: HTMLElement | null;
   readonly azSlider: HTMLInputElement | null;
@@ -529,6 +530,26 @@ export class RadarPanel {
       editor.append(mastBtn);
     }
 
+    // Skynet-style EMCON Ambush Mode Toggle (ground SAMs only)
+    let emconBtn: HTMLButtonElement | null = null;
+    const cat = RADAR_PRESETS[radar.presetId].category;
+    if (cat !== 'airborne' && cat !== 'ewr') {
+      const radarId = radar.id;
+      emconBtn = document.createElement('button');
+      emconBtn.id = `${this.scope}-radar-emcon-toggle`;
+      emconBtn.type = 'button';
+      emconBtn.addEventListener('click', () => {
+        const live = this.getLatestRadar(radarId);
+        if (!live) return;
+        this.callbacks.onUpdateRadar(
+          radarId,
+          { emconMode: live.emconMode === 'ambush' ? 'always_on' : 'ambush' },
+          'full',
+        );
+      });
+      editor.append(emconBtn);
+    }
+
     // AWACS cruise altitude editor (6,000–12,000 m MSL)
     let awacsValue: HTMLElement | null = null;
     let awacsSlider: HTMLInputElement | null = null;
@@ -786,6 +807,7 @@ export class RadarPanel {
       mountReference: radar.mountReference,
       nameInput,
       mastBtn,
+      emconBtn,
       sectorBtn,
       azValue,
       azSlider,
@@ -913,6 +935,9 @@ export class RadarPanel {
       const tags: string[] = [
         radar.radarBand === 'vhf' ? 'VHF' : `${radar.radarBand.toUpperCase()}-Band`,
       ];
+      if (radar.emconMode === 'ambush' && !isEwr && radar.presetId !== 'awacs') {
+        tags.push('AMBUSH');
+      }
       if (radar.mastExtended40V6M) tags.push('40V6M 40m');
       if (radar.sectorEnabled && radar.sectorWidthDeg < 360) {
         tags.push(`${radar.sectorWidthDeg}° @ ${radar.sectorAzimuthDeg}°`);
@@ -920,9 +945,11 @@ export class RadarPanel {
       ref.tagsEl.textContent = tags.join(' · ');
       ref.tagsEl.className = isEwr
         ? 'text-violet-300'
-        : radar.mastExtended40V6M
-          ? 'text-amber-300'
-          : 'text-cyan-300';
+        : radar.emconMode === 'ambush'
+          ? 'text-fuchsia-300'
+          : radar.mastExtended40V6M
+            ? 'text-amber-300'
+            : 'text-cyan-300';
     }
 
     if (this.editorRefs) {
@@ -940,6 +967,16 @@ export class RadarPanel {
           er.mastBtn.className = selected.mastExtended40V6M
             ? 'w-full min-h-[42px] rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/50 cursor-pointer'
             : 'w-full min-h-[42px] rounded-xl text-xs font-medium bg-slate-800/75 text-slate-300 border border-slate-600/45 hover:border-amber-400/40 cursor-pointer';
+        }
+        if (er.emconBtn) {
+          const isAmbush = selected.emconMode === 'ambush';
+          er.emconBtn.setAttribute('aria-pressed', isAmbush ? 'true' : 'false');
+          er.emconBtn.textContent = isAmbush
+            ? 'EMCON: AMBUSH (RF-Silent > 65%)'
+            : 'EMCON: Always-On';
+          er.emconBtn.className = isAmbush
+            ? 'w-full min-h-[42px] rounded-xl text-xs font-semibold bg-fuchsia-500/20 text-fuchsia-200 border border-fuchsia-400/50 cursor-pointer'
+            : 'w-full min-h-[42px] rounded-xl text-xs font-medium bg-slate-800/75 text-slate-300 border border-slate-600/45 hover:border-fuchsia-400/40 cursor-pointer';
         }
         if (er.sectorBtn) {
           er.sectorBtn.setAttribute('aria-pressed', selected.sectorEnabled ? 'true' : 'false');

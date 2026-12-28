@@ -15,6 +15,17 @@ export type RadarBand = 'vhf' | 's' | 'c' | 'x';
 
 export type AtmospherePreset = 'standard' | 'maritime_ducting' | 'monsoon_rain';
 
+export type EmconMode = 'always_on' | 'ambush';
+
+export interface StandoffJammer {
+  readonly enabled: boolean;
+  readonly position: GeoPoint;
+  readonly altitudeMsl: number; // default 10500 m
+  readonly jamPowerKw: number; // 25..250 kW (default 100)
+  readonly azimuthDeg: number; // 0..359
+  readonly beamWidthDeg: number; // 15..90 (default 35)
+}
+
 export interface AspectRcsMultipliers {
   readonly nose: number;
   readonly beam: number;
@@ -96,6 +107,7 @@ export interface RadarSite {
   readonly commonModeFailureRate: number;
   readonly radarBand: RadarBand;
   readonly maxElevationDeg: number;
+  readonly emconMode: EmconMode;
 }
 
 export type RcsPresetId =
@@ -126,7 +138,8 @@ export type ThreatPresetId =
   | 'supersonic_cruise'
   | 'stealth_jet'
   | 'fighter_4_5'
-  | 'owa_drone';
+  | 'owa_drone'
+  | 'sead_arm';
 
 export interface ThreatProfile {
   readonly id: ThreatPresetId;
