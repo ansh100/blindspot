@@ -1,0 +1,117 @@
+export interface GeoPoint {
+  readonly lat: number; // [-85.0511, 85.0511]
+  readonly lng: number; // [-180, 180]
+}
+
+/** MapLibre / GeoJSON coordinate order */
+export type LngLatTuple = readonly [lng: number, lat: number];
+
+/** 4 corners for MapLibre ImageSource: [NW, NE, SE, SW] */
+export type OverlayCorners = readonly [LngLatTuple, LngLatTuple, LngLatTuple, LngLatTuple];
+
+export type AltitudeReference = 'agl' | 'msl';
+
+export type RadarPresetId =
+  | 's400'
+  | 'patriot_pac3'
+  | 'akash_ng'
+  | 'hq9b'
+  | 'pantsir_shorad'
+  | 'awacs'
+  | 'custom';
+
+export type RadarCategory = 'long_sam' | 'medium_sam' | 'shorad' | 'airborne' | 'custom';
+
+export interface RadarPreset {
+  readonly id: RadarPresetId;
+  readonly name: string;
+  readonly shortName: string;
+  readonly category: RadarCategory;
+  readonly refRangeKm: number; // Detection range at 1.0 m² RCS
+  readonly maxInstrumentalRangeKm: number;
+  readonly minRangeKm: number;
+  readonly maxCeilingMeters: number;
+  readonly defaultMountHeightMeters: number;
+  readonly mountReference: AltitudeReference; // 'agl' for ground SAMs, 'msl' for AWACS
+  readonly supports40V6MMast: boolean; // True for S-400 (toggles 8 m <-> 40 m)
+  readonly defaultSectorWidthDeg: number; // 360 for omni, 120 for Patriot PAC-3
+  readonly supportsSectorRotation: boolean;
+  readonly missileSpeedMps: number; // Used for intercept feasibility calculation
+  readonly reactionTimeSec: number;
+}
+
+export interface RadarSite {
+  readonly id: string;
+  readonly presetId: RadarPresetId;
+  readonly label: string;
+  readonly position: GeoPoint;
+  readonly enabled: boolean;
+  readonly refRangeKm: number;
+  readonly maxInstrumentalRangeKm: number;
+  readonly mountHeightMeters: number;
+  readonly mountReference: AltitudeReference;
+  readonly mastExtended40V6M: boolean; // S-400 40 m mast toggle
+  readonly sectorEnabled: boolean; // e.g. Patriot 120° sector mode vs 360°
+  readonly sectorWidthDeg: number; // 15..360
+  readonly sectorAzimuthDeg: number; // 0..360 (clockwise from North)
+  readonly missileSpeedMps: number;
+  readonly reactionTimeSec: number;
+}
+
+export type RcsPresetId =
+  | 'stealth_jet'
+  | 'owa_drone'
+  | 'cruise_missile'
+  | 'reference_1m2'
+  | 'fighter_4_5'
+  | 'custom';
+
+export interface RcsPreset {
+  readonly id: Exclude<RcsPresetId, 'custom'>;
+  readonly name: string;
+  readonly shortName: string;
+  readonly rcsM2: number;
+  readonly description: string;
+}
+
+export interface TargetProfile {
+  readonly altitudeMeters: number; // 30..15000
+  readonly altitudeReference: AltitudeReference; // 'agl' | 'msl'
+  readonly rcsM2: number; // 0.0005..100 (reference = 1.0 m²)
+  readonly rcsPresetId: RcsPresetId;
+}
+
+export type ThreatPresetId = 'cruise_missile' | 'stealth_jet' | 'fighter_4_5' | 'owa_drone';
+
+export interface ThreatProfile {
+  readonly id: ThreatPresetId;
+  readonly name: string;
+  readonly shortName: string;
+  readonly speedKmh: number;
+  readonly defaultRcsM2: number;
+  readonly defaultAltitudeMeters: number;
+  readonly defaultAltitudeReference: AltitudeReference;
+  readonly description: string;
+}
+
+export type HotspotId = 'ladakh' | 'taiwan_strait' | 'black_sea' | 'persian_gulf';
+
+export interface HotspotPreset {
+  readonly id: HotspotId;
+  readonly name: string;
+  readonly shortName: string;
+  readonly regionTag: string;
+  readonly description: string;
+  readonly camera: {
+    readonly center: LngLatTuple;
+    readonly zoom: number;
+  };
+  readonly defaultTarget: TargetProfile;
+  readonly defaultThreatId: ThreatPresetId;
+  readonly radars: readonly Omit<RadarSite, 'id'>[];
+  readonly sampleWaypoints: readonly GeoPoint[];
+}
+
+export type UiTab = 'radars' | 'target' | 'attack';
+
+export type MobileSheetSnap = 'collapsed' | 'half' | 'expanded';

@@ -1,0 +1,217 @@
+@import "maplibre-gl/dist/maplibre-gl.css";
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #0b0f14;
+  --surface-panel: rgba(15, 20, 27, 0.9);
+  --surface-elevated: rgba(24, 31, 41, 0.92);
+  --border-hairline: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(148, 163, 184, 0.28);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --accent-emerald: #10b981;
+  --accent-cyan: #22d3ee;
+  --accent-amber: #f59e0b;
+  --top-bar-height: 56px;
+  --mobile-sheet-collapsed: 78px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tactical-surface {
+  background: var(--surface-panel);
+  border: 1px solid var(--border-hairline);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+/* Map canvas occupies full viewport */
+#map-container {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Position MapLibre controls cleanly away from header and mobile sheet */
+.maplibregl-ctrl-top-right {
+  top: calc(var(--top-bar-height) + var(--safe-top) + 12px);
+  right: calc(var(--safe-right) + 8px);
+}
+
+.maplibregl-ctrl-bottom-right {
+  bottom: calc(var(--mobile-sheet-collapsed) + var(--safe-bottom) + 10px);
+  right: calc(var(--safe-right) + 8px);
+}
+
+@media (min-width: 768px) {
+  .maplibregl-ctrl-bottom-right {
+    bottom: calc(var(--safe-bottom) + 12px);
+    right: calc(var(--safe-right) + 12px);
+  }
+}
+
+/* Dark theme overrides for MapLibre GL JS controls */
+.maplibregl-ctrl-group {
+  background: var(--surface-panel) !important;
+  border: 1px solid var(--border-hairline) !important;
+  border-radius: 10px !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45) !important;
+  overflow: hidden;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.maplibregl-ctrl-group button {
+  width: 38px !important;
+  height: 38px !important;
+  background-color: transparent !important;
+  border-bottom-color: var(--border-hairline) !important;
+}
+
+.maplibregl-ctrl-group button:hover {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+.maplibregl-ctrl-icon {
+  filter: invert(0.88) hue-rotate(180deg);
+}
+
+.maplibregl-ctrl-scale {
+  background: rgba(11, 15, 20, 0.8) !important;
+  color: #cbd5e1 !important;
+  border: 1px solid var(--border-strong) !important;
+  border-top: none !important;
+  font-family: var(--font-mono) !important;
+  font-size: 10px !important;
+  padding: 1px 6px !important;
+  border-radius: 0 0 4px 4px;
+}
+
+.maplibregl-ctrl-attrib {
+  background: rgba(11, 15, 20, 0.72) !important;
+  color: #94a3b8 !important;
+  border: 1px solid var(--border-hairline) !important;
+  backdrop-filter: blur(8px);
+}
+
+.maplibregl-ctrl-attrib a {
+  color: #cbd5e1 !important;
+}
+
+.maplibregl-ctrl-attrib-button {
+  background-color: rgba(15, 20, 27, 0.9) !important;
+  filter: invert(0.88);
+}
+
+/* Desktop collapsible left drawer */
+.desktop-drawer {
+  position: fixed;
+  top: calc(var(--top-bar-height) + var(--safe-top) + 12px);
+  left: calc(var(--safe-left) + 12px);
+  bottom: calc(var(--safe-bottom) + 46px);
+  width: 340px;
+  transform: translateX(0);
+  opacity: 1;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+  z-index: 20;
+}
+
+.desktop-drawer[data-collapsed='true'] {
+  transform: translateX(calc(-100% - 20px));
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Mobile 3-state collapsible bottom sheet */
+.mobile-sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 82dvh;
+  max-height: calc(100dvh - var(--top-bar-height) - var(--safe-top) - 12px);
+  border-radius: 16px 16px 0 0;
+  border-bottom: none;
+  padding-bottom: var(--safe-bottom);
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 25;
+  touch-action: pan-y;
+  will-change: transform;
+}
+
+.mobile-sheet[data-dragging='true'] {
+  transition: none;
+}
+
+.mobile-sheet[data-snap='collapsed'] {
+  transform: translateY(calc(100% - var(--mobile-sheet-collapsed) - var(--safe-bottom)));
+}
+
+.mobile-sheet[data-snap='half'] {
+  transform: translateY(44%);
+}
+
+.mobile-sheet[data-snap='expanded'] {
+  transform: translateY(0%);
+}
+
+/* Subtle custom scrollbars for drawer content */
+.tactical-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+}
+
+.tactical-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.tactical-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.tactical-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+}
+
+/* Subtle hairline separator inside dark panels */
+.panel-divider {
+  border-color: var(--border-hairline);
+}
+
+/* Select arrow styling for mobile hotspot picker */
+.hotspot-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-right: 28px;
+}
