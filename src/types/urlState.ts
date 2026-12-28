@@ -38,6 +38,7 @@ export interface CompactScenarioV1 {
   readonly n?: string;
   readonly c: CompactCameraV1;
   readonly b: 0 | 1;
+  readonly i?: 0 | 1;
   readonly t: readonly [altM: number, ref: 'a' | 'm', rcs: number];
   readonly r: readonly CompactRadarV1[];
   readonly p?: {
@@ -59,6 +60,7 @@ export interface ShareableScenarioInput {
   readonly customTitle?: string | null;
   readonly camera: ScenarioCameraSnapshot;
   readonly showBrochure: boolean;
+  readonly networkedIaccs?: boolean;
   readonly target: TargetProfile;
   readonly radars: readonly RadarSite[];
   readonly threatId: ThreatPresetId;
@@ -70,6 +72,7 @@ export interface DecodedScenario {
   readonly customTitle: string | null;
   readonly camera: ScenarioCameraSnapshot;
   readonly showBrochure: boolean;
+  readonly networkedIaccs: boolean;
   readonly target: TargetProfile;
   readonly radars: readonly RadarSite[];
   readonly threatId: ThreatPresetId;

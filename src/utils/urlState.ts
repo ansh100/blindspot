@@ -175,6 +175,7 @@ export function encodeScenarioToCompact(input: ShareableScenarioInput): CompactS
     ...(title.length > 0 ? { n: title } : {}),
     c: [center.lng, center.lat, zoom, pitch, bearing, input.camera.is3D ? 1 : 0],
     b: input.showBrochure ? 1 : 0,
+    ...(input.networkedIaccs ? { i: 1 as const } : {}),
     t: [targetAltM, targetRef, targetRcs],
     r: radars,
     p: {
@@ -348,6 +349,7 @@ export function decodeScenarioFromHash(hash: string): DecodeUrlStateResult {
   const customTitle = customTitleRaw.length > 0 ? customTitleRaw : null;
 
   const showBrochure = parsed['b'] === 0 ? false : true;
+  const networkedIaccs = parsed['i'] === 1;
 
   let threatId: ThreatPresetId = hotspot.defaultThreatId;
   let waypoints: readonly GeoPoint[] = hotspot.sampleWaypoints.map((wp) => ({ ...wp }));
@@ -379,6 +381,7 @@ export function decodeScenarioFromHash(hash: string): DecodeUrlStateResult {
     customTitle,
     camera,
     showBrochure,
+    networkedIaccs,
     target,
     radars,
     threatId,

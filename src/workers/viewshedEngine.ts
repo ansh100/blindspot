@@ -2,11 +2,13 @@ import {
   analyzeAttackPath,
   compositeViewsheds,
   computeRadarPolarViewshed,
+  computeVulnerabilityRose,
   createDemElevationSampler,
   destinationPoint,
   effectiveRangeKmForRcs,
   getTilesForBounds,
   haversineDistanceMeters,
+  optimizeGapFillerSites,
   type RadarPolarViewshed,
   runMonteCarloSimulation,
   selectDemZoom,
@@ -19,10 +21,12 @@ import type {
   MonteCarloConfig,
   OverlayCorners,
   RadarSite,
+  SiteOptimizerConfig,
   TargetProfile,
   ThreatProfile,
   ViewshedQuality,
   ViewshedStats,
+  VulnerabilityRoseResult,
   WorkerRequest,
   WorkerResponse,
 } from '../types';
@@ -192,10 +196,50 @@ function collectPathRequiredTiles(
   );
 }
 
+function collectRoseRequiredTiles(
+  center: GeoPoint,
+  corridorLengthKm: number,
+  radars: readonly RadarSite[],
+  targetRcsM2: number,
+  demZoom: number,
+): readonly TileCoord[] {
+  const radiusM = Math.max(40, corridorLengthKm) * 1000;
+  let minLat = center.lat;
+  let maxLat = center.lat;
+  let minLng = center.lng;
+  let maxLng = center.lng;
+
+  for (let i = 0; i < 8; i++) {
+    const probe = destinationPoint(center, i * 45, radiusM);
+    if (probe.lat < minLat) minLat = probe.lat;
+    if (probe.lat > maxLat) maxLat = probe.lat;
+    if (probe.lng < minLng) minLng = probe.lng;
+    if (probe.lng > maxLng) maxLng = probe.lng;
+  }
+
+  for (const radar of radars) {
+    if (!radar.enabled) continue;
+    const rangeM =
+      effectiveRangeKmForRcs(radar.refRangeKm, targetRcsM2, radar.maxInstrumentalRangeKm) * 1000;
+    if (rangeM <= 0) continue;
+    if (haversineDistanceMeters(radar.position, center) <= radiusM + rangeM) {
+      if (radar.position.lat < minLat) minLat = radar.position.lat;
+      if (radar.position.lat > maxLat) maxLat = radar.position.lat;
+      if (radar.position.lng < minLng) minLng = radar.position.lng;
+      if (radar.position.lng > maxLng) maxLng = radar.position.lng;
+    }
+  }
+
+  return getTilesForBounds(
+    { lat: minLat - 0.05, lng: minLng - 0.05 },
+    { lat: maxLat + 0.05, lng: maxLng + 0.05 },
+    demZoom,
+  );
+}
+
 /**
- * Pure coordinator for the viewshed, attack-path & Monte Carlo Web Worker (injectable
- * cache and postMessage so stale requestId cancellation, zero-copy Transferables,
- * polar caching, route evaluation, and Monte Carlo batches are unit-testable in Vitest).
+ * Pure coordinator for the viewshed, attack-path, Monte Carlo, Vulnerability Rose &
+ * Site Optimizer Web Worker (injectable cache and postMessage for direct Vitest coverage).
  */
 export class ViewshedWorkerEngine {
   private readonly tileCache: TerrariumTileCache;
@@ -204,9 +248,13 @@ export class ViewshedWorkerEngine {
   private readonly cancelledViewshedIds = new Set<number>();
   private readonly cancelledPathIds = new Set<number>();
   private readonly cancelledSimIds = new Set<number>();
+  private readonly cancelledRoseIds = new Set<number>();
+  private readonly cancelledOptimizerIds = new Set<number>();
   private latestViewshedRequestId = 0;
   private latestPathRequestId = 0;
   private latestSimRequestId = 0;
+  private latestRoseRequestId = 0;
+  private latestOptimizerRequestId = 0;
 
   constructor(tileCache: TerrariumTileCache, postMessage: WorkerPostMessage) {
     this.tileCache = tileCache;
@@ -241,6 +289,20 @@ export class ViewshedWorkerEngine {
     return (
       requestId !== this.latestSimRequestId ||
       this.cancelledSimIds.has(requestId)
+    );
+  }
+
+  private isRoseStale(requestId: number): boolean {
+    return (
+      requestId !== this.latestRoseRequestId ||
+      this.cancelledRoseIds.has(requestId)
+    );
+  }
+
+  private isOptimizerStale(requestId: number): boolean {
+    return (
+      requestId !== this.latestOptimizerRequestId ||
+      this.cancelledOptimizerIds.has(requestId)
     );
   }
 
@@ -283,6 +345,12 @@ export class ViewshedWorkerEngine {
       if (request.channel === 'simulation' || request.channel === 'all') {
         this.trackCancelled(this.cancelledSimIds, request.requestId);
       }
+      if (request.channel === 'rose' || request.channel === 'all') {
+        this.trackCancelled(this.cancelledRoseIds, request.requestId);
+      }
+      if (request.channel === 'optimizer' || request.channel === 'all') {
+        this.trackCancelled(this.cancelledOptimizerIds, request.requestId);
+      }
       return;
     }
 
@@ -293,6 +361,7 @@ export class ViewshedWorkerEngine {
         request.target,
         request.threat,
         request.waypoints,
+        request.networkedIaccs ?? false,
       );
       return;
     }
@@ -310,12 +379,215 @@ export class ViewshedWorkerEngine {
       return;
     }
 
+    if (request.type === 'COMPUTE_VULNERABILITY_ROSE') {
+      await this.computeRose(
+        request.requestId,
+        request.radars,
+        request.target,
+        request.threat,
+        request.defendedTarget,
+        request.corridorLengthKm,
+        request.enforceKeepOut,
+        request.networkedIaccs,
+      );
+      return;
+    }
+
+    if (request.type === 'OPTIMIZE_GAP_FILLER') {
+      await this.optimizeSites(
+        request.requestId,
+        request.radars,
+        request.target,
+        request.threat,
+        request.defendedTarget,
+        request.config,
+        request.baselineRose ?? null,
+      );
+      return;
+    }
+
     await this.computeViewshed(
       request.requestId,
       request.radars,
       request.target,
       request.quality,
     );
+  }
+
+  private async computeRose(
+    requestId: number,
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    threat: ThreatProfile,
+    defendedTarget: DefendedTarget,
+    corridorLengthKm: number,
+    enforceKeepOut: boolean,
+    networkedIaccs: boolean,
+  ): Promise<void> {
+    if (requestId < this.latestRoseRequestId || this.cancelledRoseIds.has(requestId)) {
+      this.postMessage({ type: 'CANCELLED', requestId, channel: 'rose' });
+      return;
+    }
+
+    this.latestRoseRequestId = requestId;
+
+    try {
+      const demZoom = selectDemZoom(corridorLengthKm);
+      const tiles = collectRoseRequiredTiles(
+        defendedTarget.position,
+        corridorLengthKm,
+        radars,
+        target.rcsM2,
+        demZoom,
+      );
+
+      const batch = await this.tileCache.ensureTiles(tiles, {
+        shouldCancel: () => this.isRoseStale(requestId),
+      });
+
+      if (this.isRoseStale(requestId) || batch.cancelled) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'rose' });
+        return;
+      }
+
+      const sampler = createDemElevationSampler(this.tileCache.asDemTileSource(demZoom));
+      const result = computeVulnerabilityRose(
+        defendedTarget,
+        radars,
+        target,
+        threat,
+        sampler,
+        {
+          corridorLengthKm,
+          enforceKeepOut,
+          networkedIaccs,
+          shouldCancel: () => this.isRoseStale(requestId),
+          onProgress: (completed, total) => {
+            if (!this.isRoseStale(requestId)) {
+              this.postMessage({
+                type: 'PROGRESS',
+                requestId,
+                channel: 'rose',
+                stage: 'scanning_rose',
+                completed,
+                total,
+              });
+            }
+          },
+        },
+      );
+
+      if (!result || this.isRoseStale(requestId)) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'rose' });
+        return;
+      }
+
+      this.postMessage({
+        type: 'ROSE_RESULT',
+        requestId,
+        result,
+      });
+    } catch (error) {
+      if (this.isRoseStale(requestId)) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'rose' });
+        return;
+      }
+      const message = error instanceof Error ? error.message : 'Vulnerability rose scan failed';
+      this.postMessage({
+        type: 'ERROR',
+        requestId,
+        channel: 'rose',
+        message,
+        recoverable: true,
+      });
+    }
+  }
+
+  private async optimizeSites(
+    requestId: number,
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    threat: ThreatProfile,
+    defendedTarget: DefendedTarget,
+    config: SiteOptimizerConfig,
+    baselineRose: VulnerabilityRoseResult | null,
+  ): Promise<void> {
+    if (requestId < this.latestOptimizerRequestId || this.cancelledOptimizerIds.has(requestId)) {
+      this.postMessage({ type: 'CANCELLED', requestId, channel: 'optimizer' });
+      return;
+    }
+
+    this.latestOptimizerRequestId = requestId;
+
+    try {
+      const demZoom = selectDemZoom(Math.max(config.corridorLengthKm, config.maxRadiusKm * 2));
+      const tiles = collectRoseRequiredTiles(
+        defendedTarget.position,
+        Math.max(config.corridorLengthKm, config.maxRadiusKm + 20),
+        radars,
+        target.rcsM2,
+        demZoom,
+      );
+
+      const batch = await this.tileCache.ensureTiles(tiles, {
+        shouldCancel: () => this.isOptimizerStale(requestId),
+      });
+
+      if (this.isOptimizerStale(requestId) || batch.cancelled) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'optimizer' });
+        return;
+      }
+
+      const sampler = createDemElevationSampler(this.tileCache.asDemTileSource(demZoom));
+      const result = optimizeGapFillerSites(
+        defendedTarget,
+        radars,
+        target,
+        threat,
+        config,
+        sampler,
+        {
+          baselineRose,
+          shouldCancel: () => this.isOptimizerStale(requestId),
+          onProgress: (completed, total) => {
+            if (!this.isOptimizerStale(requestId)) {
+              this.postMessage({
+                type: 'PROGRESS',
+                requestId,
+                channel: 'optimizer',
+                stage: 'optimizing',
+                completed,
+                total,
+              });
+            }
+          },
+        },
+      );
+
+      if (!result || this.isOptimizerStale(requestId)) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'optimizer' });
+        return;
+      }
+
+      this.postMessage({
+        type: 'OPTIMIZER_RESULT',
+        requestId,
+        result,
+      });
+    } catch (error) {
+      if (this.isOptimizerStale(requestId)) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'optimizer' });
+        return;
+      }
+      const message = error instanceof Error ? error.message : 'Gap-filler site optimization failed';
+      this.postMessage({
+        type: 'ERROR',
+        requestId,
+        channel: 'optimizer',
+        message,
+        recoverable: true,
+      });
+    }
   }
 
   private async runMonteCarlo(
@@ -418,6 +690,7 @@ export class ViewshedWorkerEngine {
     target: TargetProfile,
     threat: ThreatProfile,
     waypoints: readonly GeoPoint[],
+    networkedIaccs: boolean,
   ): Promise<void> {
     if (requestId < this.latestPathRequestId || this.cancelledPathIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'path' });
@@ -455,6 +728,7 @@ export class ViewshedWorkerEngine {
       const sampler = createDemElevationSampler(this.tileCache.asDemTileSource(demZoom));
       const analysis = analyzeAttackPath(waypoints, radars, target, threat, sampler, {
         sampleCount: 300,
+        networkedIaccs,
         shouldCancel: () => this.isPathStale(requestId),
       });
 

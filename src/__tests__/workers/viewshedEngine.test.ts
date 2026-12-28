@@ -306,4 +306,117 @@ describe('ViewshedWorkerEngine', () => {
     expect(simRes.result.totalRealWeapons).toBe(200);
     expect(simRes.result.totalKills).toBeGreaterThan(100);
   });
+
+  it('runs COMPUTE_VULNERABILITY_ROSE & OPTIMIZE_GAP_FILLER off-thread with independent requestId cancellation', async () => {
+    const deferredResolvers: (() => void)[] = [];
+    const loader = vi.fn<TileLoader>(
+      () =>
+        new Promise<Float32Array>((resolve) => {
+          deferredResolvers.push(() => resolve(makeUniformTile(450)));
+        }),
+    );
+
+    const posted: WorkerResponse[] = [];
+    const cache = new TerrariumTileCache(loader, { maxConcurrency: 6 });
+    const engine = new ViewshedWorkerEngine(cache, (msg) => {
+      posted.push(msg);
+    });
+
+    const targetPos = { lat: 30.3681, lng: 76.8167 };
+    const defendedTarget = {
+      id: 'ambala-test',
+      name: 'Ambala AFS',
+      category: 'airbase' as const,
+      side: 'blue' as const,
+      sector: 'northern_western' as const,
+      position: targetPos,
+      keepOutRadiusKm: 15,
+      hardening: 'hardened' as const,
+      leakersToNeutralize: 4,
+      notes: 'Test asset',
+    };
+    const radar = createRadarFromPreset('kusha_m2', targetPos, 'kusha-1');
+
+    const r1 = engine.handleMessage({
+      type: 'COMPUTE_VULNERABILITY_ROSE',
+      requestId: 11,
+      radars: [radar],
+      target: TARGET,
+      threat: THREAT_PRESETS.cruise_missile,
+      defendedTarget,
+      corridorLengthKm: 120,
+      enforceKeepOut: true,
+      networkedIaccs: false,
+    });
+
+    await Promise.resolve();
+    const r2 = engine.handleMessage({
+      type: 'COMPUTE_VULNERABILITY_ROSE',
+      requestId: 12,
+      radars: [radar],
+      target: TARGET,
+      threat: THREAT_PRESETS.cruise_missile,
+      defendedTarget,
+      corridorLengthKm: 120,
+      enforceKeepOut: true,
+      networkedIaccs: false,
+    });
+
+    // Drain any queued batches as tile cache concurrency unlocks subsequent tiles.
+    let done = false;
+    const both = Promise.all([r1, r2]).then(() => {
+      done = true;
+    });
+    while (!done) {
+      while (deferredResolvers.length > 0) {
+        deferredResolvers.shift()?.();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    await both;
+
+    expect(
+      posted.some((m) => m.type === 'CANCELLED' && m.channel === 'rose' && m.requestId === 11),
+    ).toBe(true);
+    expect(posted.some((m) => m.type === 'ROSE_RESULT' && m.requestId === 11)).toBe(false);
+
+    const roseRes = posted.find((m) => m.type === 'ROSE_RESULT' && m.requestId === 12);
+    expect(roseRes).toBeDefined();
+    if (!roseRes || roseRes.type !== 'ROSE_RESULT') return;
+    expect(roseRes.result.bearings).toHaveLength(36);
+    expect(roseRes.result.defendedCount).toBe(36);
+
+    // Run OPTIMIZE_GAP_FILLER with 0 radars on land -> should return Top 3 candidates cleanly!
+    const fastPosted: WorkerResponse[] = [];
+    const fastEngine = new ViewshedWorkerEngine(
+      new TerrariumTileCache(async () => makeUniformTile(450)),
+      (msg) => {
+        fastPosted.push(msg);
+      },
+    );
+
+    await fastEngine.handleMessage({
+      type: 'OPTIMIZE_GAP_FILLER',
+      requestId: 21,
+      radars: [],
+      target: TARGET,
+      threat: THREAT_PRESETS.cruise_missile,
+      defendedTarget,
+      config: {
+        presetId: 'barak_8',
+        minRadiusKm: 10,
+        maxRadiusKm: 30,
+        corridorLengthKm: 120,
+        enforceKeepOut: true,
+        networkedIaccs: false,
+      },
+      baselineRose: null,
+    });
+
+    const optRes = fastPosted.find((m) => m.type === 'OPTIMIZER_RESULT' && m.requestId === 21);
+    expect(optRes).toBeDefined();
+    if (!optRes || optRes.type !== 'OPTIMIZER_RESULT') return;
+    expect(optRes.result.candidates.length).toBeGreaterThanOrEqual(1);
+    expect(optRes.result.candidates[0]?.elevationM).toBeGreaterThan(0.5);
+  });
 });

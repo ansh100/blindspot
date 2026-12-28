@@ -355,14 +355,18 @@ export class AttackPanel {
         this.verdictCardEl.className =
           'rounded-xl bg-slate-900/80 border border-slate-700/50 p-3 space-y-2';
       } else if (verdict.level === 'intercepted') {
-        this.verdictBadgeEl.textContent = verdict.label;
+        this.verdictBadgeEl.textContent = verdict.engagedViaDatalink
+          ? `${verdict.label} · IACCS`
+          : verdict.label;
         this.verdictBadgeEl.className =
           'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-red-500/20 text-red-200 border border-red-500/50';
         this.verdictSummaryEl.textContent = verdict.summary;
         this.verdictCardEl.className =
           'rounded-xl bg-red-950/35 border border-red-500/45 p-3 space-y-2';
       } else if (verdict.level === 'marginal') {
-        this.verdictBadgeEl.textContent = verdict.label;
+        this.verdictBadgeEl.textContent = verdict.engagedViaDatalink
+          ? `${verdict.label} · IACCS`
+          : verdict.label;
         this.verdictBadgeEl.className =
           'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-200 border border-amber-500/50';
         this.verdictSummaryEl.textContent = verdict.summary;
@@ -384,7 +388,11 @@ export class AttackPanel {
         this.lockValEl.textContent = `${verdict.longestContinuousLockSec.toFixed(1)}s`;
         this.firstDetectValEl.textContent =
           verdict.firstDetectionKm !== null ? `${verdict.firstDetectionKm.toFixed(1)} km` : 'None';
-        this.batteryValEl.textContent = verdict.interceptingRadarLabel ?? 'None';
+        this.batteryValEl.textContent = verdict.interceptingRadarLabel
+          ? verdict.engagedViaDatalink && verdict.cueingSensorLabel
+            ? `${verdict.interceptingRadarLabel} (via ${verdict.cueingSensorLabel})`
+            : verdict.interceptingRadarLabel
+          : 'None';
       } else {
         this.exposureValEl.textContent = '—';
         this.lockValEl.textContent = '—';

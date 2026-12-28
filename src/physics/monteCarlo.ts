@@ -14,7 +14,11 @@ import type {
   ThreatProfile,
   WilsonInterval,
 } from '../types';
-import { analyzeAttackPath } from './intercept';
+import {
+  analyzeAttackPath,
+  IACCS_HANDOFF_LATENCY_SEC,
+  IACCS_PK_MODIFIER,
+} from './intercept';
 import {
   effectiveRangeKmForRcs,
   haversineDistanceMeters,
@@ -34,6 +38,7 @@ interface WindowSampleMetric {
   readonly rangeRatio: number;
   readonly aglMeters: number;
   readonly insideKeepOut: boolean;
+  readonly isRemoteCued: boolean;
 }
 
 interface BatteryLockWindow {
@@ -46,6 +51,7 @@ interface BatteryLockWindow {
 interface ActiveSamBattery {
   readonly radar: RadarSite;
   readonly effectiveRangeM: number;
+  readonly engagementRangeM: number;
   readonly antennaAltMsl: number;
 }
 
@@ -112,13 +118,15 @@ export function computeDetectionProbability(rangeRatio: number): number {
 
 /**
  * Dynamic single-shot kill probability (Pk) adjusted for outer slant range,
- * ultra-low-altitude ground clutter (< 150 m AGL), and supersonic target speed (> 340 m/s).
+ * ultra-low-altitude ground clutter (< 150 m AGL), supersonic target speed (> 340 m/s),
+ * and optional IACCS remote-cueing cooperative guidance modifier (0.94x).
  */
 export function computeDynamicPk(
   basePk: number,
   rangeRatio: number,
   aglMeters: number,
   speedMps: number,
+  isRemoteCued = false,
 ): number {
   if (basePk <= 0) {
     return 0;
@@ -129,8 +137,9 @@ export function computeDynamicPk(
     aglMeters >= 150 ? 1.0 : 0.75 + 0.25 * (Math.max(0, aglMeters) / 150);
   const fSpeed =
     speedMps <= 340 ? 1.0 : Math.max(0.75, 1 - 0.15 * ((speedMps - 340) / 340));
+  const fDatalink = isRemoteCued ? IACCS_PK_MODIFIER : 1.0;
 
-  return Math.min(0.95, Math.max(0.05, basePk * fRange * fClutter * fSpeed));
+  return Math.min(0.95, Math.max(0.05, basePk * fRange * fClutter * fSpeed * fDatalink));
 }
 
 function findSampleAtOrAfterTime(
@@ -188,13 +197,14 @@ function extractBatteryLockWindows(
       if (isLockedByBattery) {
         const horizM = haversineDistanceMeters(battery.radar.position, sample.position);
         const slantRangeM = Math.hypot(horizM, sample.targetAltitudeMsl - battery.antennaAltMsl);
-        const rangeRatio =
-          battery.effectiveRangeM > 0 ? Math.min(1, horizM / battery.effectiveRangeM) : 1;
+        const denomRangeM = Math.max(1, Math.min(battery.engagementRangeM, battery.effectiveRangeM) || battery.engagementRangeM);
+        const rangeRatio = Math.min(1, horizM / denomRangeM);
         const aglMeters = Math.max(0, sample.targetAltitudeMsl - sample.terrainElevationM);
         const insideKeepOut =
           keepOutM > 0 && defendedTarget !== null
             ? haversineDistanceMeters(sample.position, defendedTarget.position) <= keepOutM
             : false;
+        const isRemoteCued = sample.remoteLockingRadarIds.includes(battery.radar.id);
 
         currentMetrics.push({
           timeSec: sample.timeSec,
@@ -202,6 +212,7 @@ function extractBatteryLockWindows(
           rangeRatio,
           aglMeters,
           insideKeepOut,
+          isRemoteCued,
         });
       } else if (currentMetrics.length > 0) {
         const first = currentMetrics[0];
@@ -261,7 +272,8 @@ function reserveChannel(
  * Pure seeded Monte Carlo engagement simulator.
  * Reuses terrain-evaluated route LOS segments (`analyzeAttackPath`) as baseline geometry,
  * then simulates N stochastic trials with Pd/Pk degradation, reaction jitter, firing
- * doctrines (1-Shot / SLS / SSL), raid saturation, decoys, magazine depletion, and keep-out.
+ * doctrines (1-Shot / SLS / SSL), raid saturation, decoys, magazine depletion, keep-out,
+ * and optional IACCS Engage-on-Remote cooperative firing (+2s handoff, 0.94x Pk).
  *
  * Returns `null` if cancelled via `options.shouldCancel`.
  */
@@ -277,6 +289,7 @@ export function runMonteCarloSimulation(
 ): MonteCarloResult | null {
   const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const shouldCancel = options?.shouldCancel;
+  const networkedIaccs = config.networkedIaccs ?? false;
 
   const trials = Math.max(1, Math.min(2000, Math.floor(config.trials)));
   const raidSize = Math.max(1, Math.min(24, Math.floor(config.raidSize)));
@@ -289,6 +302,7 @@ export function runMonteCarloSimulation(
     options?.precomputedPath ??
     analyzeAttackPath(waypoints, radars, target, threat, sampleElevation, {
       sampleCount: 300,
+      networkedIaccs,
       shouldCancel,
     });
   if (!pathAnalysis) {
@@ -312,12 +326,16 @@ export function runMonteCarloSimulation(
     const antennaAltMsl = radarAltitudeMsl(radar, groundElevM);
     const effectiveRangeM =
       effectiveRangeKmForRcs(radar.refRangeKm, target.rcsM2, radar.maxInstrumentalRangeKm) * 1000;
-    if (effectiveRangeM <= 0) continue;
+    const engagementRangeKm =
+      radar.engagementRangeKm > 0 ? radar.engagementRangeKm : radar.refRangeKm;
+    const engagementRangeM = engagementRangeKm * 1000;
+    if (effectiveRangeM <= 0 || engagementRangeM <= 0) continue;
     if (radar.mountReference === 'msl' && antennaAltMsl <= groundElevM) continue;
 
     batteries.push({
       radar,
       effectiveRangeM,
+      engagementRangeM,
       antennaAltMsl,
     });
   }
@@ -338,6 +356,7 @@ export function runMonteCarloSimulation(
   let missionKillTrials = 0;
   let totalRealLeakers = 0;
   let totalRealKills = 0;
+  let remoteCuedKills = 0;
   let totalInterceptorsFired = 0;
   let totalDefenseCostUsdK = 0;
   let totalOffenseCostUsdK = 0;
@@ -411,15 +430,21 @@ export function runMonteCarloSimulation(
         const firstMetric = win.samples[0];
         if (!firstMetric) continue;
 
-        // Smooth Pd draw near outer RCS-scaled envelope.
-        const pd = computeDetectionProbability(firstMetric.rangeRatio);
+        // Smooth Pd draw near outer RCS-scaled envelope (cooperative tracks have high track continuity).
+        const pd = firstMetric.isRemoteCued
+          ? 0.96
+          : computeDetectionProbability(firstMetric.rangeRatio);
         if (rng() >= pd) {
           continue;
         }
 
-        // Reaction-time jitter (+/- 1.5 s).
+        // Reaction-time jitter (+/- 1.5 s) + IACCS cooperative handoff (+2.0 s) when remotely cued.
         const reactionJitter = (rng() * 2 - 1) * REACTION_JITTER_HALF_SEC;
-        const effectiveReactionSec = Math.max(2, battery.radar.reactionTimeSec + reactionJitter);
+        const handoffLatency = firstMetric.isRemoteCued ? IACCS_HANDOFF_LATENCY_SEC : 0;
+        const effectiveReactionSec = Math.max(
+          2,
+          battery.radar.reactionTimeSec + handoffLatency + reactionJitter,
+        );
         const launchRelTarget = win.startTimeSec + effectiveReactionSec;
 
         const launchSample = findSampleAtOrAfterTime(win.samples, launchRelTarget);
@@ -457,18 +482,19 @@ export function runMonteCarloSimulation(
           continue;
         }
 
+        const isRemoteShot = launchSample.isRemoteCued || interceptSample.isRemoteCued;
         const pk = computeDynamicPk(
           battery.radar.basePk,
           interceptSample.rangeRatio,
           interceptSample.aglMeters,
           speedMps,
+          isRemoteShot,
         );
 
         let roundsFired = 0;
         let hit = false;
 
         if (config.doctrine === 'shoot_shoot_look') {
-          // Fire 2-round salvo if >= 2 rounds remain; cleanly fall back to last 1 round if only 1 left.
           if (ammoNow >= 2) {
             roundsFired = 2;
             remainingAmmo[win.batteryIndex] = ammoNow - 2;
@@ -502,6 +528,7 @@ export function runMonteCarloSimulation(
                     intercept2Sample.rangeRatio,
                     intercept2Sample.aglMeters,
                     speedMps,
+                    secondLaunchSample.isRemoteCued || intercept2Sample.isRemoteCued,
                   );
                   hit = rng() < pk2;
                 } else if (intercept2Sample?.insideKeepOut) {
@@ -511,7 +538,6 @@ export function runMonteCarloSimulation(
             }
           }
         } else {
-          // 1_shot doctrine
           roundsFired = 1;
           remainingAmmo[win.batteryIndex] = ammoNow - 1;
           hit = rng() < pk;
@@ -529,6 +555,9 @@ export function runMonteCarloSimulation(
               (batteryRealKills[win.batteryIndex] ?? 0) + 1;
             trialRealKilled += 1;
             totalRealKills += 1;
+            if (isRemoteShot) {
+              remoteCuedKills += 1;
+            }
           }
           break;
         } else {
@@ -646,6 +675,8 @@ export function runMonteCarloSimulation(
     meanDefenseCostUsdK,
     meanOffenseCostUsdK,
     costExchangeRatio,
+    networkedIaccs,
+    remoteCuedKills,
     computeTimeMs,
   };
 }

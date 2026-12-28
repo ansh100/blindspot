@@ -20,16 +20,20 @@ import type {
   AltitudeReference,
   DecodedScenario,
   DefendedTarget,
+  DefenseTemplateId,
   GeoPoint,
   HotspotPreset,
   MonteCarloConfig,
   MonteCarloResult,
+  OptimizedSiteCandidate,
   PathAnalysisResult,
   RadarPresetId,
   RadarSite,
+  SiteOptimizerResult,
   TargetProfile,
   ThreatPresetId,
   ViewshedStats,
+  VulnerabilityRoseResult,
 } from '../types';
 
 export const MAX_RADARS = 12;
@@ -56,6 +60,7 @@ export const DEFAULT_SIM_CONFIG: MonteCarloConfig = {
   staggerIntervalSec: 12,
   doctrine: 'shoot_shoot_look',
   enforceKeepOut: true,
+  networkedIaccs: false,
 };
 
 export type PlaybackSpeed = 1 | 10 | 30;
@@ -86,6 +91,8 @@ export interface ScenarioState {
   readonly target: TargetProfile;
   readonly showBrochure: boolean;
   readonly terrain3d: boolean;
+  readonly networkedIaccs: boolean;
+  readonly defenseTemplate: DefenseTemplateId;
   readonly selectedRadarId: string | null;
   readonly interactionMode: MapInteractionMode;
   readonly stats: ViewshedStats | null;
@@ -104,6 +111,17 @@ export interface ScenarioState {
   readonly simResult: MonteCarloResult | null;
   readonly simRunning: boolean;
   readonly simProgressText: string | null;
+  readonly roseCorridorKm: number;
+  readonly roseResult: VulnerabilityRoseResult | null;
+  readonly roseStale: boolean;
+  readonly roseRunning: boolean;
+  readonly roseProgressText: string | null;
+  readonly optimizerPresetId: RadarPresetId;
+  readonly optimizerMinRadiusKm: number;
+  readonly optimizerMaxRadiusKm: number;
+  readonly optimizerResult: SiteOptimizerResult | null;
+  readonly optimizerRunning: boolean;
+  readonly optimizerProgressText: string | null;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -136,6 +154,8 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     target: { ...hotspot.defaultTarget },
     showBrochure: true,
     terrain3d: false,
+    networkedIaccs: false,
+    defenseTemplate: 'standard_2_tier',
     selectedRadarId: radars[0]?.id ?? null,
     interactionMode: { kind: 'idle' },
     stats: null,
@@ -154,6 +174,17 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     simResult: null,
     simRunning: false,
     simProgressText: null,
+    roseCorridorKm: 160,
+    roseResult: null,
+    roseStale: false,
+    roseRunning: false,
+    roseProgressText: null,
+    optimizerPresetId: 'qrsam',
+    optimizerMinRadiusKm: 10,
+    optimizerMaxRadiusKm: 45,
+    optimizerResult: null,
+    optimizerRunning: false,
+    optimizerProgressText: null,
   };
 }
 
@@ -166,6 +197,8 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
     target: decoded.target,
     showBrochure: decoded.showBrochure,
     terrain3d: decoded.camera.is3D,
+    networkedIaccs: decoded.networkedIaccs,
+    defenseTemplate: 'standard_2_tier',
     selectedRadarId: decoded.radars[0]?.id ?? null,
     interactionMode: { kind: 'idle' },
     stats: null,
@@ -180,10 +213,21 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
     playbackSpeed: 10,
     profileOpen: false,
     defendedTargetId: decoded.hotspotId === 'ladakh' ? 'leh_afs' : null,
-    simConfig: { ...DEFAULT_SIM_CONFIG },
+    simConfig: { ...DEFAULT_SIM_CONFIG, networkedIaccs: decoded.networkedIaccs },
     simResult: null,
     simRunning: false,
     simProgressText: null,
+    roseCorridorKm: 160,
+    roseResult: null,
+    roseStale: false,
+    roseRunning: false,
+    roseProgressText: null,
+    optimizerPresetId: 'qrsam',
+    optimizerMinRadiusKm: 10,
+    optimizerMaxRadiusKm: 45,
+    optimizerResult: null,
+    optimizerRunning: false,
+    optimizerProgressText: null,
   };
 }
 
@@ -246,9 +290,11 @@ export function applyRadarPatch(radar: RadarSite, patch: RadarPatch): RadarSite 
   }
 
   let refRangeKm = radar.refRangeKm;
+  let engagementRangeKm = radar.engagementRangeKm;
   let maxInstrumentalRangeKm = radar.maxInstrumentalRangeKm;
   if (radar.presetId === 'custom' && patch.refRangeKm !== undefined) {
     refRangeKm = Math.round(clamp(patch.refRangeKm, MIN_CUSTOM_RANGE_KM, MAX_CUSTOM_RANGE_KM));
+    engagementRangeKm = refRangeKm;
     maxInstrumentalRangeKm = Math.max(refRangeKm, Math.min(500, Math.round(refRangeKm * 1.5)));
   }
 
@@ -276,6 +322,7 @@ export function applyRadarPatch(radar: RadarSite, patch: RadarPatch): RadarSite 
     position,
     enabled,
     refRangeKm,
+    engagementRangeKm,
     maxInstrumentalRangeKm,
     mountHeightMeters,
     mountReference,
@@ -301,6 +348,21 @@ function nextUniqueLabel(radars: readonly RadarSite[], presetId: RadarPresetId):
   return `${base} #${idx}`;
 }
 
+/**
+ * Stale-analysis guardrail: marks any displayed 360° Vulnerability Rose as outdated
+ * and clears optimizer candidate pins from the map whenever scenario geometry changes.
+ */
+export function invalidateRoseAndOptimizer(state: ScenarioState): ScenarioState {
+  if (!state.roseResult && !state.optimizerResult && !state.roseStale) {
+    return state;
+  }
+  return {
+    ...state,
+    roseStale: state.roseResult !== null,
+    optimizerResult: null,
+  };
+}
+
 export function addRadarToState(
   state: ScenarioState,
   presetId: RadarPresetId,
@@ -321,12 +383,12 @@ export function addRadarToState(
   const label = nextUniqueLabel(state.radars, presetId);
   const newRadar = createRadarFromPreset(presetId, safePos, id, { label });
 
-  return {
+  return invalidateRoseAndOptimizer({
     ...state,
     radars: [...state.radars, newRadar],
     selectedRadarId: newRadar.id,
     interactionMode: { kind: 'idle' },
-  };
+  });
 }
 
 export function updateRadarInState(
@@ -347,10 +409,10 @@ export function updateRadarInState(
     return state;
   }
 
-  return {
+  return invalidateRoseAndOptimizer({
     ...state,
     radars: nextRadars,
-  };
+  });
 }
 
 export function deleteRadarFromState(state: ScenarioState, radarId: string): ScenarioState {
@@ -366,25 +428,25 @@ export function deleteRadarFromState(state: ScenarioState, radarId: string): Sce
       ? { kind: 'idle' }
       : state.interactionMode;
 
-  return {
+  return invalidateRoseAndOptimizer({
     ...state,
     radars: nextRadars,
     selectedRadarId: nextSelectedId,
     interactionMode: nextMode,
-  };
+  });
 }
 
 export function switchTargetToAgl(state: ScenarioState): ScenarioState {
   if (state.target.altitudeReference === 'agl') {
     return state;
   }
-  return {
+  return invalidateRoseAndOptimizer({
     ...state,
     target: {
       ...state.target,
       altitudeReference: 'agl',
     },
-  };
+  });
 }
 
 /**
@@ -396,7 +458,7 @@ export function selectThreatPresetInState(
   threatId: ThreatPresetId,
 ): ScenarioState {
   const threat = THREAT_PRESETS[threatId];
-  return {
+  return invalidateRoseAndOptimizer({
     ...state,
     threatId,
     target: {
@@ -407,7 +469,7 @@ export function selectThreatPresetInState(
     },
     playbackProgress: 0,
     isPlaying: false,
-  };
+  });
 }
 
 export function addWaypointToState(state: ScenarioState, position: GeoPoint): ScenarioState {
@@ -466,7 +528,29 @@ export function selectDefendedTargetInState(
     ...state,
     defendedTargetId: safeId,
     simResult: null,
+    roseResult: safeId === state.defendedTargetId ? state.roseResult : null,
+    roseStale: false,
+    optimizerResult: null,
   };
+}
+
+export function toggleNetworkedIaccsInState(
+  state: ScenarioState,
+  enabled?: boolean,
+): ScenarioState {
+  const nextVal = enabled ?? !state.networkedIaccs;
+  if (nextVal === state.networkedIaccs) {
+    return state;
+  }
+  return invalidateRoseAndOptimizer({
+    ...state,
+    networkedIaccs: nextVal,
+    simConfig: {
+      ...state.simConfig,
+      networkedIaccs: nextVal,
+    },
+    simResult: null,
+  });
 }
 
 export function updateSimConfigInState(
@@ -484,9 +568,14 @@ export function updateSimConfigInState(
   const staggerIntervalSec = Math.round(
     clamp(patch.staggerIntervalSec ?? prev.staggerIntervalSec, 2, 60),
   );
+  const enforceKeepOut = patch.enforceKeepOut ?? prev.enforceKeepOut;
+  const networkedIaccs = patch.networkedIaccs ?? state.networkedIaccs;
+  const keepOutChanged = enforceKeepOut !== prev.enforceKeepOut;
+  const iaccsChanged = networkedIaccs !== state.networkedIaccs;
 
-  return {
+  const updated: ScenarioState = {
     ...state,
+    networkedIaccs,
     simConfig: {
       trials,
       seed,
@@ -495,9 +584,12 @@ export function updateSimConfigInState(
       arrivalMode: patch.arrivalMode ?? prev.arrivalMode,
       staggerIntervalSec,
       doctrine: patch.doctrine ?? prev.doctrine,
-      enforceKeepOut: patch.enforceKeepOut ?? prev.enforceKeepOut,
+      enforceKeepOut,
+      networkedIaccs,
     },
   };
+
+  return keepOutChanged || iaccsChanged ? invalidateRoseAndOptimizer(updated) : updated;
 }
 
 /**
@@ -523,24 +615,39 @@ export function hasNearbyGroundSam(
 }
 
 /**
- * Quick-deploys a realistic 2-layer ground SAM defense (1 S-400 + 1 Akash-NG)
- * positioned around `target` facing the nearest opposing launch origin.
+ * Quick-deploys a selectable layered ground SAM template positioned around `target`
+ * facing the nearest opposing launch origin:
+ * - `standard_2_tier`: 1 S-400 + 1 Akash-NG
+ * - `indigenous_3_tier`: 1 Kusha-M2 + 1 Barak-8 + 1 QRSAM
  */
 export function quickDeployDefenseForTarget(
   state: ScenarioState,
   target: DefendedTarget,
+  templateId: DefenseTemplateId = state.defenseTemplate,
 ): ScenarioState {
   const origin = findNearestOpposingOrigin(target);
   const threatBearing = initialBearingDeg(target.position, origin.position);
+  const shortTarget = target.name.replace(/\s+(AFS|Air Command|Rail-Road Bridge)$/i, '').slice(0, 16);
 
-  const s400Pos = sanitizePosition(destinationPoint(target.position, threatBearing, 12_000));
-  const akashPos = sanitizePosition(
-    destinationPoint(target.position, (threatBearing + 75) % 360, 6_000),
-  );
+  const specs: readonly {
+    readonly presetId: RadarPresetId;
+    readonly distM: number;
+    readonly bearingOffsetDeg: number;
+    readonly prefix: string;
+  }[] =
+    templateId === 'indigenous_3_tier'
+      ? [
+          { presetId: 'kusha_m2', distM: 18_000, bearingOffsetDeg: 0, prefix: 'Kusha-M2' },
+          { presetId: 'barak_8', distM: 10_000, bearingOffsetDeg: 65, prefix: 'Barak-8' },
+          { presetId: 'qrsam', distM: 4_500, bearingOffsetDeg: -65, prefix: 'QRSAM' },
+        ]
+      : [
+          { presetId: 's400', distM: 12_000, bearingOffsetDeg: 0, prefix: 'S-400' },
+          { presetId: 'akash_ng', distM: 6_000, bearingOffsetDeg: 75, prefix: 'Akash-NG' },
+        ];
 
-  // If near MAX_RADARS capacity, trim farthest sites beyond 350 km to make room cleanly.
-  let baseRadars = [...state.radars];
-  while (baseRadars.length > MAX_RADARS - 2) {
+  const baseRadars = [...state.radars];
+  while (baseRadars.length > MAX_RADARS - specs.length) {
     let farthestIdx = -1;
     let farthestDist = -1;
     for (let i = 0; i < baseRadars.length; i++) {
@@ -559,26 +666,51 @@ export function quickDeployDefenseForTarget(
     }
   }
 
-  const shortTarget = target.name.replace(/\s+(AFS|Air Command|Rail-Road Bridge)$/i, '').slice(0, 18);
-  const s400Id = `qd-${target.id}-s400-${Date.now().toString(36)}-${uniqueCounter++}`;
-  const akashId = `qd-${target.id}-akash-${Date.now().toString(36)}-${uniqueCounter++}`;
-
-  const s400Site = createRadarFromPreset('s400', s400Pos, s400Id, {
-    label: `S-400 ${shortTarget}`.slice(0, MAX_RADAR_LABEL_LEN),
-    sectorAzimuthDeg: Math.round(threatBearing) % 360,
-  });
-  const akashSite = createRadarFromPreset('akash_ng', akashPos, akashId, {
-    label: `Akash-NG ${shortTarget}`.slice(0, MAX_RADAR_LABEL_LEN),
-    sectorAzimuthDeg: Math.round(threatBearing) % 360,
+  const deployed: RadarSite[] = specs.map((spec) => {
+    const az = ((threatBearing + spec.bearingOffsetDeg) % 360 + 360) % 360;
+    const pos = sanitizePosition(destinationPoint(target.position, az, spec.distM));
+    const id = `qd-${target.id}-${spec.presetId}-${Date.now().toString(36)}-${uniqueCounter++}`;
+    return createRadarFromPreset(spec.presetId, pos, id, {
+      label: `${spec.prefix} ${shortTarget}`.slice(0, MAX_RADAR_LABEL_LEN),
+      sectorAzimuthDeg: Math.round(threatBearing) % 360,
+    });
   });
 
-  return {
+  return invalidateRoseAndOptimizer({
     ...state,
-    radars: [...baseRadars, s400Site, akashSite],
-    selectedRadarId: s400Site.id,
+    defenseTemplate: templateId,
+    radars: [...baseRadars, ...deployed],
+    selectedRadarId: deployed[0]?.id ?? state.selectedRadarId,
     interactionMode: { kind: 'idle' },
     simResult: null,
-  };
+  });
+}
+
+/**
+ * Deploys a ranked ridge candidate returned by the Gap-Filler Site Optimizer
+ * directly into the active radar network and clears stale optimizer pins.
+ */
+export function deployOptimizedCandidateInState(
+  state: ScenarioState,
+  candidate: OptimizedSiteCandidate,
+): ScenarioState {
+  const baseRadars = [...state.radars];
+  if (baseRadars.length >= MAX_RADARS) {
+    baseRadars.pop();
+  }
+  const id = `opt-${candidate.presetId}-${Date.now().toString(36)}-${uniqueCounter++}`;
+  const site = createRadarFromPreset(candidate.presetId, sanitizePosition(candidate.position), id, {
+    label: candidate.label.slice(0, MAX_RADAR_LABEL_LEN),
+    sectorAzimuthDeg: candidate.bearingFromTargetDeg,
+  });
+
+  return invalidateRoseAndOptimizer({
+    ...state,
+    radars: [...baseRadars, site],
+    selectedRadarId: site.id,
+    interactionMode: { kind: 'idle' },
+    simResult: null,
+  });
 }
 
 export type StateListener = (state: ScenarioState) => void;

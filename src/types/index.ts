@@ -46,16 +46,23 @@ export type {
 
 export type {
   BatteryKillSummary,
+  BearingStatus,
+  BearingVulnerability,
   DefendedTarget,
+  DefenseTemplateId,
   FailureReasonKey,
   FiringDoctrine,
   MonteCarloConfig,
   MonteCarloResult,
   MonteCarloTrialCount,
+  OptimizedSiteCandidate,
   RaidArrivalMode,
+  SiteOptimizerConfig,
+  SiteOptimizerResult,
   TargetCategory,
   TargetHardening,
   TargetSector,
   TargetSide,
+  VulnerabilityRoseResult,
   WilsonInterval,
 } from './simulation';

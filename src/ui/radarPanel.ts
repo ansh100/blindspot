@@ -337,9 +337,11 @@ export class RadarPanel {
         specEl.textContent =
           preset.mountReference === 'msl'
             ? `${preset.refRangeKm}km · Air`
-            : preset.defaultSectorWidthDeg < 360
-              ? `${preset.refRangeKm}km · ${preset.defaultSectorWidthDeg}°`
-              : `${preset.refRangeKm}km ref`;
+            : preset.engagementRangeKm > 0 && preset.engagementRangeKm < preset.refRangeKm
+              ? `Eng ${preset.engagementRangeKm} km · Search ${preset.refRangeKm} km`
+              : preset.defaultSectorWidthDeg < 360
+                ? `${preset.refRangeKm}km · ${preset.defaultSectorWidthDeg}°`
+                : `${preset.refRangeKm}km ref`;
 
         itemBtn.append(nameEl, specEl);
         itemBtn.addEventListener('click', () => {
@@ -848,7 +850,10 @@ export class RadarPanel {
       ref.labelEl.className = radar.enabled
         ? 'text-xs font-semibold text-slate-100 truncate'
         : 'text-xs font-medium text-slate-500 line-through truncate';
-      ref.rangeEl.textContent = `${effRangeKm} km eff`;
+      ref.rangeEl.textContent =
+        radar.engagementRangeKm > 0 && radar.engagementRangeKm < radar.refRangeKm
+          ? `Eng ${radar.engagementRangeKm} · Search ${effRangeKm} km`
+          : `${effRangeKm} km eff`;
       ref.elevEl.className =
         radar.mountReference === 'msl' ? 'text-amber-300' : 'text-emerald-300';
       ref.elevEl.textContent =

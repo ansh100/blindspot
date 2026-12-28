@@ -13,6 +13,7 @@ import { MarkerLayer } from './map/markerLayer';
 import { OverlayLayer } from './map/overlayLayer';
 import { PathLayer } from './map/pathLayer';
 import { DefendedTargetLayer } from './map/targetLayer';
+import { destinationPoint } from './physics';
 import {
   addRadarToState,
   addWaypointToState,
@@ -20,6 +21,8 @@ import {
   createInitialScenarioState,
   createScenarioStateFromDecoded,
   deleteRadarFromState,
+  deployOptimizedCandidateInState,
+  invalidateRoseAndOptimizer,
   type PlaybackSpeed,
   quickDeployDefenseForTarget,
   type RadarPatch,
@@ -28,14 +31,19 @@ import {
   selectDefendedTargetInState,
   selectThreatPresetInState,
   switchTargetToAgl,
+  toggleNetworkedIaccsInState,
   undoWaypointInState,
   updateRadarInState,
   updateSimConfigInState,
 } from './state/store';
 import type {
+  BearingVulnerability,
   DefendedTarget,
+  DefenseTemplateId,
   GeoPoint,
   MonteCarloConfig,
+  OptimizedSiteCandidate,
+  RadarPresetId,
   TargetProfile,
   ThreatPresetId,
   ViewshedQuality,
@@ -46,6 +54,7 @@ import { LocationSearchControl } from './ui/locationSearch';
 import { PlacementBanner } from './ui/placementBanner';
 import { ProfileChart } from './ui/profileChart';
 import { TacticalShell } from './ui/shell';
+import type { OriginPlotChoice } from './ui/simPanel';
 import { ToastBanner } from './ui/toast';
 import { decodeScenarioFromHash, encodeScenarioToHash } from './utils/urlState';
 import { TerrainClient } from './workers/terrainClient';
@@ -112,7 +121,9 @@ function bootstrap(): void {
   const map = mapController.getMap();
   const overlayLayer = new OverlayLayer(map);
   const pathLayer = new PathLayer(map);
-  const targetLayer = new DefendedTargetLayer(map);
+  const targetLayer = new DefendedTargetLayer(map, (candidate) => {
+    handleDeployOptimizedCandidate(candidate);
+  });
   const toast = new ToastBanner();
   const infoModal = new PhysicsInfoModal();
 
@@ -171,6 +182,7 @@ function bootstrap(): void {
   const syncDefendedTargetLayer = (): void => {
     const s = store.getState();
     targetLayer.sync(resolveDefendedTarget(s.defendedTargetId), s.simConfig.enforceKeepOut);
+    targetLayer.syncCandidates(s.optimizerResult?.candidates ?? []);
   };
 
   const syncMapVectors = (): void => {
@@ -194,7 +206,7 @@ function bootstrap(): void {
 
     store.patchState({ pathComputing: true });
     const threat = THREAT_PRESETS[s.threatId];
-    terrainClient.analyzePath(s.radars, s.target, threat, s.waypoints);
+    terrainClient.analyzePath(s.radars, s.target, threat, s.waypoints, s.networkedIaccs);
   };
 
   const schedulePathAnalysis = (immediate = false): void => {
@@ -270,6 +282,108 @@ function bootstrap(): void {
     );
   };
 
+  const dispatchVulnerabilityRose = (): void => {
+    const s = store.getState();
+    const defendedTarget = resolveDefendedTarget(s.defendedTargetId);
+    if (!defendedTarget) {
+      toast.show('Select a Defended Asset before scanning 360° bearings', {
+        tone: 'warning',
+        durationMs: 3600,
+      });
+      return;
+    }
+    store.patchState({
+      roseRunning: true,
+      roseProgressText: 'Scanning 0/36…',
+    });
+    terrainClient.computeVulnerabilityRose(
+      s.radars,
+      s.target,
+      THREAT_PRESETS[s.threatId],
+      defendedTarget,
+      s.roseCorridorKm,
+      s.simConfig.enforceKeepOut,
+      s.networkedIaccs,
+    );
+  };
+
+  const dispatchSiteOptimizer = (): void => {
+    const s = store.getState();
+    const defendedTarget = resolveDefendedTarget(s.defendedTargetId);
+    if (!defendedTarget) {
+      toast.show('Select a Defended Asset before running the Site Optimizer', {
+        tone: 'warning',
+        durationMs: 3600,
+      });
+      return;
+    }
+    const freshBaseline =
+      s.roseResult &&
+      !s.roseStale &&
+      s.roseResult.targetId === defendedTarget.id &&
+      s.roseResult.corridorLengthKm === s.roseCorridorKm &&
+      s.roseResult.enforceKeepOut === s.simConfig.enforceKeepOut &&
+      s.roseResult.networkedIaccs === s.networkedIaccs
+        ? s.roseResult
+        : null;
+
+    store.patchState({
+      optimizerRunning: true,
+      optimizerProgressText: 'Harvesting ridges…',
+    });
+    terrainClient.optimizeGapFiller(
+      s.radars,
+      s.target,
+      THREAT_PRESETS[s.threatId],
+      defendedTarget,
+      {
+        presetId: s.optimizerPresetId,
+        minRadiusKm: s.optimizerMinRadiusKm,
+        maxRadiusKm: s.optimizerMaxRadiusKm,
+        corridorLengthKm: s.roseCorridorKm,
+        enforceKeepOut: s.simConfig.enforceKeepOut,
+        networkedIaccs: s.networkedIaccs,
+      },
+      freshBaseline,
+    );
+  };
+
+  const plotRouteAlongBearing = (
+    target: DefendedTarget,
+    bearing: BearingVulnerability,
+    corridorKm: number,
+    autoRunMonteCarlo: boolean,
+  ): void => {
+    stopPlaybackLoop();
+    const midpoint = destinationPoint(target.position, bearing.bearingDeg, (corridorKm * 1000) / 2);
+    const route: GeoPoint[] = [bearing.startPoint, midpoint, target.position];
+    store.patchState({
+      waypoints: route,
+      playbackProgress: 0,
+      isPlaying: false,
+      simResult: null,
+    });
+    syncMapVectors();
+    schedulePathAnalysis(true);
+    mapController.flyToPoint(midpoint, 6.8);
+    if (autoRunMonteCarlo) {
+      dispatchMonteCarlo();
+    }
+  };
+
+  const handleDeployOptimizedCandidate = (candidate: OptimizedSiteCandidate): void => {
+    store.setState(deployOptimizedCandidateInState(store.getState(), candidate));
+    syncMapVectors();
+    scheduleViewshed('full');
+    toast.show(
+      `Deployed #${candidate.rank} ${candidate.label} (${Math.round(candidate.elevationM).toLocaleString()} m DEM) — Re-scan 360° Rose to confirm`,
+      {
+        tone: 'success',
+        durationMs: 4600,
+      },
+    );
+  };
+
   const handleScrub = (progress01: number): void => {
     const clamped = Math.min(1, Math.max(0, progress01));
     stopPlaybackLoop();
@@ -320,6 +434,7 @@ function bootstrap(): void {
       radars: s.radars,
       threatId: s.threatId,
       waypoints: s.waypoints,
+      networkedIaccs: s.networkedIaccs,
     });
     lastWrittenHash = hash;
     window.history.replaceState(null, '', hash);
@@ -449,6 +564,22 @@ function bootstrap(): void {
         });
         return;
       }
+      if (progress.channel === 'rose') {
+        const roseText =
+          progress.stage === 'fetching_tiles'
+            ? `DEM ${progress.completed}/${progress.total}…`
+            : `Scanning ${progress.completed}/${progress.total}…`;
+        store.patchState({ roseProgressText: roseText });
+        return;
+      }
+      if (progress.channel === 'optimizer') {
+        const optText =
+          progress.stage === 'fetching_tiles'
+            ? `DEM ${progress.completed}/${progress.total}…`
+            : `Scoring ${progress.completed}/${progress.total}…`;
+        store.patchState({ optimizerProgressText: optText });
+        return;
+      }
       const text =
         progress.stage === 'fetching_tiles'
           ? `DEM ${progress.completed}/${progress.total}`
@@ -485,10 +616,41 @@ function bootstrap(): void {
         simProgressText: null,
       });
     },
+    onRoseResult: (msg) => {
+      store.patchState({
+        roseResult: msg.result,
+        roseStale: false,
+        roseRunning: false,
+        roseProgressText: null,
+      });
+    },
+    onOptimizerResult: (msg) => {
+      store.patchState({
+        optimizerResult: msg.result,
+        optimizerRunning: false,
+        optimizerProgressText: null,
+      });
+      targetLayer.syncCandidates(msg.result.candidates);
+      const top = msg.result.candidates[0];
+      if (top) {
+        toast.show(
+          `Found Top-${msg.result.candidates.length} ridge sites — #1 closes +${top.blindBearingsClosed} blind corridors`,
+          { tone: 'success', durationMs: 4400 },
+        );
+      } else if (msg.result.message) {
+        toast.show(msg.result.message, { tone: 'info', durationMs: 4200 });
+      }
+    },
     onError: (error) => {
       if (error.channel === 'simulation') {
         store.patchState({ simRunning: false, simProgressText: null });
         toast.show('Monte Carlo simulation failed — try again', { tone: 'warning' });
+      } else if (error.channel === 'rose') {
+        store.patchState({ roseRunning: false, roseProgressText: null });
+        toast.show('360° Vulnerability Rose scan failed — try again', { tone: 'warning' });
+      } else if (error.channel === 'optimizer') {
+        store.patchState({ optimizerRunning: false, optimizerProgressText: null });
+        toast.show('Gap-Filler Site Optimizer failed — try again', { tone: 'warning' });
       } else if (error.channel === 'path') {
         store.patchState({ pathComputing: false });
       } else {
@@ -537,8 +699,9 @@ function bootstrap(): void {
         scheduleViewshed('full');
       },
       onTargetChange: (nextTarget: TargetProfile, quality: ViewshedQuality) => {
-        const rcsChanged = nextTarget.rcsM2 !== store.getState().target.rcsM2;
-        store.patchState({ target: nextTarget });
+        const current = store.getState();
+        const rcsChanged = nextTarget.rcsM2 !== current.target.rcsM2;
+        store.setState(invalidateRoseAndOptimizer({ ...current, target: nextTarget }));
         if (rcsChanged) {
           syncMapVectors();
         }
@@ -668,9 +831,37 @@ function bootstrap(): void {
           mapController.flyToPoint(selected.position, 7.2);
         }
       },
-      onAutoPlotRoute: (target: DefendedTarget) => {
+      onPlotOriginChoice: (target: DefendedTarget, choice: OriginPlotChoice) => {
+        const s = store.getState();
+        if (choice.kind === 'worst_blind') {
+          const rose = s.roseResult;
+          if (!rose || s.roseStale || rose.targetId !== target.id) {
+            dispatchVulnerabilityRose();
+            toast.show('Scanning 360° Vulnerability Rose to find worst blind corridor…', {
+              tone: 'info',
+              durationMs: 3600,
+            });
+            return;
+          }
+          const worst =
+            rose.bearings.find((b) => b.bearingDeg === rose.worstBearingDeg) ??
+            rose.bearings.find((b) => b.status === 'blind') ??
+            rose.bearings[0];
+          if (worst) {
+            plotRouteAlongBearing(target, worst, rose.corridorLengthKm, false);
+            toast.show(
+              `Plotted worst corridor: ${String(worst.bearingDeg).padStart(3, '0')}° → ${target.name}`,
+              { tone: 'info', durationMs: 3800 },
+            );
+          }
+          return;
+        }
+
         stopPlaybackLoop();
-        const origin = findNearestOpposingOrigin(target);
+        const origin =
+          choice.kind === 'specific_base'
+            ? (DEFENDED_TARGET_MAP[choice.baseId] ?? findNearestOpposingOrigin(target))
+            : findNearestOpposingOrigin(target);
         const route = buildAttackRouteToTarget(origin, target);
         store.patchState({
           waypoints: route,
@@ -687,14 +878,64 @@ function bootstrap(): void {
           durationMs: 3800,
         });
       },
-      onQuickDeployDefense: (target: DefendedTarget) => {
-        store.setState(quickDeployDefenseForTarget(store.getState(), target));
+      onQuickDeployDefense: (target: DefendedTarget, templateId: DefenseTemplateId) => {
+        store.setState(quickDeployDefenseForTarget(store.getState(), target, templateId));
         syncMapVectors();
         scheduleViewshed('full');
-        toast.show(`Deployed S-400 + Akash-NG defending ${target.name}`, {
+        const label =
+          templateId === 'indigenous_3_tier'
+            ? 'Kusha-M2 + Barak-8 + QRSAM'
+            : 'S-400 + Akash-NG';
+        toast.show(`Deployed ${label} defending ${target.name}`, {
           tone: 'success',
           durationMs: 3800,
         });
+      },
+      onSelectDefenseTemplate: (templateId: DefenseTemplateId) => {
+        store.patchState({ defenseTemplate: templateId });
+      },
+      onToggleNetworkedIaccs: () => {
+        const nextState = toggleNetworkedIaccsInState(store.getState());
+        store.setState(nextState);
+        schedulePathAnalysis(true);
+        toast.show(
+          nextState.networkedIaccs
+            ? 'IACCS Engage-on-Remote ON — sensors can cue masked SAMs'
+            : 'Autonomous SAM mode — organic radar LOS required',
+          { tone: 'info', durationMs: 3200 },
+        );
+      },
+      onSetRoseCorridorKm: (km: number) => {
+        const current = store.getState();
+        if (current.roseCorridorKm === km) {
+          return;
+        }
+        store.setState(invalidateRoseAndOptimizer({ ...current, roseCorridorKm: km }));
+      },
+      onRunVulnerabilityRose: () => {
+        dispatchVulnerabilityRose();
+      },
+      onSelectRoseBearing: (bearing: BearingVulnerability) => {
+        const s = store.getState();
+        const defendedTarget = resolveDefendedTarget(s.defendedTargetId);
+        if (!defendedTarget) {
+          return;
+        }
+        const corridorKm = s.roseResult?.corridorLengthKm ?? s.roseCorridorKm;
+        plotRouteAlongBearing(defendedTarget, bearing, corridorKm, true);
+        toast.show(
+          `Plotted ${String(bearing.bearingDeg).padStart(3, '0')}° inbound corridor & running Monte Carlo…`,
+          { tone: 'info', durationMs: 3400 },
+        );
+      },
+      onSetOptimizerPreset: (presetId: RadarPresetId) => {
+        store.patchState({ optimizerPresetId: presetId, optimizerResult: null });
+      },
+      onRunSiteOptimizer: () => {
+        dispatchSiteOptimizer();
+      },
+      onDeployOptimizedCandidate: (candidate: OptimizedSiteCandidate) => {
+        handleDeployOptimizedCandidate(candidate);
       },
       onUpdateSimConfig: (patch: Partial<MonteCarloConfig>) => {
         const prevKeepOut = store.getState().simConfig.enforceKeepOut;
@@ -736,6 +977,7 @@ function bootstrap(): void {
   );
 
   let prevPlayingProgressOnly = -1;
+  let prevOptimizerResult = store.getState().optimizerResult;
   const unsubscribeStore = store.subscribe((state) => {
     const isAnimFrameProgress =
       state.isPlaying &&
@@ -746,6 +988,11 @@ function bootstrap(): void {
     if (!isAnimFrameProgress) {
       shell.updateState(state);
       profileChart.update(state.pathAnalysis, state.playbackProgress, state.profileOpen);
+    }
+
+    if (state.optimizerResult !== prevOptimizerResult) {
+      prevOptimizerResult = state.optimizerResult;
+      targetLayer.syncCandidates(state.optimizerResult?.candidates ?? []);
     }
 
     placementBanner.update(state.interactionMode, state.radars, state.waypoints);

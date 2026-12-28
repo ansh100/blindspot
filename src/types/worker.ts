@@ -6,10 +6,17 @@ import type {
   TargetProfile,
   ThreatProfile,
 } from './domain';
-import type { DefendedTarget, MonteCarloConfig, MonteCarloResult } from './simulation';
+import type {
+  DefendedTarget,
+  MonteCarloConfig,
+  MonteCarloResult,
+  SiteOptimizerConfig,
+  SiteOptimizerResult,
+  VulnerabilityRoseResult,
+} from './simulation';
 
 export type ViewshedQuality = 'preview' | 'full';
-export type WorkerChannel = 'viewshed' | 'path' | 'simulation';
+export type WorkerChannel = 'viewshed' | 'path' | 'simulation' | 'rose' | 'optimizer';
 
 export type WorkerRequest =
   | {
@@ -26,6 +33,7 @@ export type WorkerRequest =
       readonly target: TargetProfile;
       readonly threat: ThreatProfile;
       readonly waypoints: readonly GeoPoint[];
+      readonly networkedIaccs?: boolean;
     }
   | {
       readonly type: 'RUN_MONTE_CARLO';
@@ -36,6 +44,27 @@ export type WorkerRequest =
       readonly waypoints: readonly GeoPoint[];
       readonly defendedTarget: DefendedTarget | null;
       readonly config: MonteCarloConfig;
+    }
+  | {
+      readonly type: 'COMPUTE_VULNERABILITY_ROSE';
+      readonly requestId: number;
+      readonly radars: readonly RadarSite[];
+      readonly target: TargetProfile;
+      readonly threat: ThreatProfile;
+      readonly defendedTarget: DefendedTarget;
+      readonly corridorLengthKm: number;
+      readonly enforceKeepOut: boolean;
+      readonly networkedIaccs: boolean;
+    }
+  | {
+      readonly type: 'OPTIMIZE_GAP_FILLER';
+      readonly requestId: number;
+      readonly radars: readonly RadarSite[];
+      readonly target: TargetProfile;
+      readonly threat: ThreatProfile;
+      readonly defendedTarget: DefendedTarget;
+      readonly config: SiteOptimizerConfig;
+      readonly baselineRose?: VulnerabilityRoseResult | null;
     }
   | {
       readonly type: 'CANCEL';
@@ -51,7 +80,13 @@ export type WorkerResponse =
       readonly type: 'PROGRESS';
       readonly requestId: number;
       readonly channel: WorkerChannel;
-      readonly stage: 'fetching_tiles' | 'raycasting' | 'compositing' | 'simulating';
+      readonly stage:
+        | 'fetching_tiles'
+        | 'raycasting'
+        | 'compositing'
+        | 'simulating'
+        | 'scanning_rose'
+        | 'optimizing';
       readonly completed: number;
       readonly total: number;
     }
@@ -74,6 +109,16 @@ export type WorkerResponse =
       readonly type: 'SIMULATION_RESULT';
       readonly requestId: number;
       readonly result: MonteCarloResult;
+    }
+  | {
+      readonly type: 'ROSE_RESULT';
+      readonly requestId: number;
+      readonly result: VulnerabilityRoseResult;
+    }
+  | {
+      readonly type: 'OPTIMIZER_RESULT';
+      readonly requestId: number;
+      readonly result: SiteOptimizerResult;
     }
   | {
       readonly type: 'CANCELLED';

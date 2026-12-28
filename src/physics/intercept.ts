@@ -19,6 +19,9 @@ import {
 } from './radarMath';
 import type { ElevationSampler } from './terrarium';
 
+export const IACCS_HANDOFF_LATENCY_SEC = 2.0;
+export const IACCS_PK_MODIFIER = 0.94;
+
 export interface RouteSamplePoint {
   readonly distanceKm: number;
   readonly position: GeoPoint;
@@ -29,6 +32,7 @@ export interface PathAnalysisOptions {
   readonly sampleCount?: number;
   readonly rayStepMeters?: number;
   readonly maxRaySteps?: number;
+  readonly networkedIaccs?: boolean;
   readonly shouldCancel?: () => boolean;
 }
 
@@ -45,9 +49,11 @@ interface PreparedRadar {
   readonly groundElevM: number;
   readonly antennaAltMsl: number;
   readonly effectiveRangeM: number;
+  readonly engagementRangeM: number;
   readonly minRangeM: number;
   readonly maxCeilingM: number;
   readonly isSamBattery: boolean;
+  readonly isAirborneSensor: boolean;
   readonly operational: boolean;
 }
 
@@ -56,6 +62,8 @@ interface BatteryLockTracker {
   lockStartTimeSec: number | null;
   bestMarginSec: number;
   bestMarginRangeKm: number | null;
+  bestMarginRemote: boolean;
+  bestMarginCueingLabel: string | null;
   longestLockSec: number;
 }
 
@@ -266,7 +274,7 @@ export function evaluateRadarPointLos(
  * Pure attack vector analyzer & intercept feasibility engine.
  * Evaluates every sample along the route against all enabled radars using the exact
  * same 4/3-Earth curvature, DEM terrain raycasting, directional sector, and RCS math
- * as the viewshed raycaster.
+ * as the viewshed raycaster. Supports both Autonomous and Networked IACCS (Engage-on-Remote) modes.
  *
  * Returns `null` if cancelled mid-computation.
  */
@@ -280,6 +288,7 @@ export function analyzeAttackPath(
 ): PathAnalysisResult | null {
   const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const shouldCancel = options?.shouldCancel;
+  const networkedIaccs = options?.networkedIaccs ?? false;
 
   const routePoints = sampleRouteWaypoints(
     waypoints,
@@ -306,6 +315,8 @@ export function analyzeAttackPath(
       interceptingRadarId: null,
       interceptingRadarLabel: null,
       interceptSlantRangeKm: null,
+      engagedViaDatalink: false,
+      cueingSensorLabel: null,
       peakSimultaneousLocks: 0,
     };
     return {
@@ -333,18 +344,24 @@ export function analyzeAttackPath(
         radar.maxInstrumentalRangeKm,
       );
       const effectiveRangeM = effectiveRangeKm * 1000;
+      const isAirborneSensor = preset.category === 'airborne';
+      const isSamBattery = !isAirborneSensor && radar.missileSpeedMps > 0;
+      const engagementRangeKm =
+        radar.engagementRangeKm > 0 ? radar.engagementRangeKm : radar.refRangeKm;
+      const engagementRangeM = isSamBattery ? engagementRangeKm * 1000 : 0;
       const operational =
         effectiveRangeM > 0 &&
         !(radar.mountReference === 'msl' && antennaAltMsl <= groundElevM);
-      const isSamBattery = preset.category !== 'airborne' && radar.missileSpeedMps > 0;
       return {
         radar,
         groundElevM,
         antennaAltMsl,
         effectiveRangeM,
+        engagementRangeM,
         minRangeM: preset.minRangeKm * 1000,
         maxCeilingM: preset.maxCeilingMeters,
         isSamBattery,
+        isAirborneSensor,
         operational,
       };
     });
@@ -359,6 +376,8 @@ export function analyzeAttackPath(
         lockStartTimeSec: null,
         bestMarginSec: Number.NEGATIVE_INFINITY,
         bestMarginRangeKm: null,
+        bestMarginRemote: false,
+        bestMarginCueingLabel: null,
         longestLockSec: 0,
       });
     }
@@ -386,6 +405,8 @@ export function analyzeAttackPath(
   let interceptingRadarId: string | null = null;
   let interceptingRadarLabel: string | null = null;
   let interceptSlantRangeKm: number | null = null;
+  let interceptEngagedViaDatalink = false;
+  let interceptCueingSensorLabel: string | null = null;
   let interceptReactionSec = 0;
   let interceptFlyoutSec = 0;
 
@@ -404,11 +425,16 @@ export function analyzeAttackPath(
     const tgtMsl = targetAltitudeMsl(target, terrainElevationM);
 
     const detectingRadarIds: string[] = [];
+    const detectingLabels: string[] = [];
+    let primaryCueingLabel: string | null = null;
     const lockingRadarIds: string[] = [];
+    const remoteLockingRadarIds: string[] = [];
     const lockingSlantRangeById = new Map<string, number>();
+    const organicLockSet = new Set<string>();
     let nearestDetectingRangeKm: number | null = null;
     let minVisibleAltitudeMsl: number | null = null;
 
+    // Pass 1: Evaluate organic radar LOS for every enabled sensor/SAM.
     for (const pr of preparedRadars) {
       const los = evaluateRadarPointLos(
         pr,
@@ -434,20 +460,60 @@ export function analyzeAttackPath(
       }
 
       detectingRadarIds.push(pr.radar.id);
+      detectingLabels.push(pr.radar.label);
+      if (pr.isAirborneSensor || primaryCueingLabel === null) {
+        primaryCueingLabel = pr.radar.label;
+      }
+
       const rangeKm = los.distanceM / 1000;
       if (nearestDetectingRangeKm === null || rangeKm < nearestDetectingRangeKm) {
         nearestDetectingRangeKm = rangeKm;
       }
 
-      // Ground SAM lock requires inside min..max engagement range and altitude ceiling.
-      // AWACS is airborne sensor-only (isSamBattery === false) and triggers detected only.
+      // Organic ground SAM lock: radar sees target AND target is within kinematic envelope & ceiling.
       if (
         pr.isSamBattery &&
         los.distanceM >= pr.minRangeM &&
+        los.distanceM <= pr.engagementRangeM &&
         tgtMsl <= pr.maxCeilingM
       ) {
+        organicLockSet.add(pr.radar.id);
         lockingRadarIds.push(pr.radar.id);
         lockingSlantRangeById.set(pr.radar.id, los.slantRangeM);
+      }
+    }
+
+    // Pass 2 (IACCS Engage-on-Remote): If networked mode is ON and ANY friendly sensor holds clear
+    // radar LOS, allow valley-masked SAMs to engage if the threat is inside their kinematic envelope.
+    if (networkedIaccs && detectingRadarIds.length > 0 && tgtMsl > terrainElevationM) {
+      for (const pr of preparedRadars) {
+        if (!pr.isSamBattery || !pr.operational || organicLockSet.has(pr.radar.id)) {
+          continue;
+        }
+        if (tgtMsl > pr.maxCeilingM) {
+          continue;
+        }
+        const horizM = haversineDistanceMeters(pr.radar.position, pt.position);
+        if (horizM < pr.minRangeM || horizM > pr.engagementRangeM) {
+          continue;
+        }
+        if (pr.radar.sectorEnabled && horizM > 1) {
+          const bearing = initialBearingDeg(pr.radar.position, pt.position);
+          if (
+            !isAzimuthInSector(
+              bearing,
+              pr.radar.sectorAzimuthDeg,
+              pr.radar.sectorWidthDeg,
+              true,
+            )
+          ) {
+            continue;
+          }
+        }
+        const slantRangeM = Math.hypot(horizM, tgtMsl - pr.antennaAltMsl);
+        lockingRadarIds.push(pr.radar.id);
+        remoteLockingRadarIds.push(pr.radar.id);
+        lockingSlantRangeById.set(pr.radar.id, slantRangeM);
       }
     }
 
@@ -503,13 +569,17 @@ export function analyzeAttackPath(
         tracker.longestLockSec = tracker.continuousLockSec;
       }
 
+      const isRemote = !organicLockSet.has(batteryId);
+      const handoffLatency = isRemote ? IACCS_HANDOFF_LATENCY_SEC : 0;
       const flyoutSec = slantRangeM / pr.radar.missileSpeedMps;
-      const requiredSec = pr.radar.reactionTimeSec + flyoutSec;
+      const requiredSec = pr.radar.reactionTimeSec + handoffLatency + flyoutSec;
       const marginSec = tracker.continuousLockSec - requiredSec;
 
       if (marginSec > tracker.bestMarginSec) {
         tracker.bestMarginSec = marginSec;
         tracker.bestMarginRangeKm = slantRangeM / 1000;
+        tracker.bestMarginRemote = isRemote;
+        tracker.bestMarginCueingLabel = isRemote ? primaryCueingLabel : null;
       }
 
       if (marginSec >= 0 && interceptSampleIndex === null) {
@@ -520,7 +590,9 @@ export function analyzeAttackPath(
         interceptingRadarId = pr.radar.id;
         interceptingRadarLabel = pr.radar.label;
         interceptSlantRangeKm = slantRangeM / 1000;
-        interceptReactionSec = pr.radar.reactionTimeSec;
+        interceptEngagedViaDatalink = isRemote;
+        interceptCueingSensorLabel = isRemote ? primaryCueingLabel : null;
+        interceptReactionSec = pr.radar.reactionTimeSec + handoffLatency;
         interceptFlyoutSec = flyoutSec;
       }
     }
@@ -536,6 +608,8 @@ export function analyzeAttackPath(
       state,
       detectingRadarIds,
       lockingRadarIds,
+      remoteLockingRadarIds,
+      cueingSensorLabels: detectingLabels,
       nearestDetectingRangeKm,
     });
   }
@@ -544,6 +618,8 @@ export function analyzeAttackPath(
   let closestMarginalMarginSec = Number.NEGATIVE_INFINITY;
   let closestMarginalBatteryLabel: string | null = null;
   let closestMarginalRangeKm: number | null = null;
+  let closestMarginalRemote = false;
+  let closestMarginalCueingLabel: string | null = null;
 
   for (const [batteryId, tracker] of trackers.entries()) {
     if (tracker.longestLockSec > longestContinuousLockSec) {
@@ -553,6 +629,8 @@ export function analyzeAttackPath(
       closestMarginalMarginSec = tracker.bestMarginSec;
       closestMarginalBatteryLabel = radarById.get(batteryId)?.radar.label ?? null;
       closestMarginalRangeKm = tracker.bestMarginRangeKm;
+      closestMarginalRemote = tracker.bestMarginRemote;
+      closestMarginalCueingLabel = tracker.bestMarginCueingLabel;
     }
   }
 
@@ -564,10 +642,14 @@ export function analyzeAttackPath(
     const tti = interceptTimeSec ?? 0;
     const dist = interceptKm ?? 0;
     const slant = interceptSlantRangeKm ?? 0;
+    const cueSuffix =
+      interceptEngagedViaDatalink && interceptCueingSensorLabel
+        ? ` · IACCS cued via ${interceptCueingSensorLabel}`
+        : '';
     verdict = {
       level: 'intercepted',
       label: 'INTERCEPTED',
-      summary: `${interceptingRadarLabel} intercepts at ${dist.toFixed(1)} km (T+${tti.toFixed(0)}s · ${slant.toFixed(1)} km slant · ${interceptReactionSec.toFixed(0)}s react + ${interceptFlyoutSec.toFixed(0)}s flyout).`,
+      summary: `${interceptingRadarLabel} intercepts at ${dist.toFixed(1)} km (T+${tti.toFixed(0)}s · ${slant.toFixed(1)} km slant · ${interceptReactionSec.toFixed(0)}s react + ${interceptFlyoutSec.toFixed(0)}s flyout${cueSuffix}).`,
       totalExposureSec,
       totalLockSec,
       longestContinuousLockSec,
@@ -584,6 +666,8 @@ export function analyzeAttackPath(
       interceptingRadarId,
       interceptingRadarLabel,
       interceptSlantRangeKm,
+      engagedViaDatalink: interceptEngagedViaDatalink,
+      cueingSensorLabel: interceptCueingSensorLabel,
       peakSimultaneousLocks,
     };
   } else if (
@@ -593,10 +677,14 @@ export function analyzeAttackPath(
     const shortfall = Math.abs(closestMarginalMarginSec);
     const rangeNote =
       closestMarginalRangeKm !== null ? ` at ${closestMarginalRangeKm.toFixed(1)} km` : '';
+    const cueNote =
+      closestMarginalRemote && closestMarginalCueingLabel
+        ? ` (IACCS via ${closestMarginalCueingLabel})`
+        : '';
     verdict = {
       level: 'marginal',
       label: 'MARGINAL',
-      summary: `${closestMarginalBatteryLabel} achieved lock${rangeNote}, ${shortfall.toFixed(1)}s short of reaction + flyout threshold.`,
+      summary: `${closestMarginalBatteryLabel} achieved lock${rangeNote}${cueNote}, ${shortfall.toFixed(1)}s short of reaction + flyout threshold.`,
       totalExposureSec,
       totalLockSec,
       longestContinuousLockSec,
@@ -613,6 +701,8 @@ export function analyzeAttackPath(
       interceptingRadarId: null,
       interceptingRadarLabel: closestMarginalBatteryLabel,
       interceptSlantRangeKm: closestMarginalRangeKm,
+      engagedViaDatalink: closestMarginalRemote,
+      cueingSensorLabel: closestMarginalCueingLabel,
       peakSimultaneousLocks,
     };
   } else {
@@ -643,6 +733,8 @@ export function analyzeAttackPath(
       interceptingRadarId: null,
       interceptingRadarLabel: null,
       interceptSlantRangeKm: null,
+      engagedViaDatalink: false,
+      cueingSensorLabel: null,
       peakSimultaneousLocks,
     };
   }

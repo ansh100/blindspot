@@ -30,6 +30,8 @@ export interface DefendedTarget {
   readonly notes: string;
 }
 
+export type DefenseTemplateId = 'standard_2_tier' | 'indigenous_3_tier';
+
 export type FiringDoctrine = '1_shot' | 'shoot_look_shoot' | 'shoot_shoot_look';
 
 export type RaidArrivalMode = 'simultaneous_salvo' | 'staggered';
@@ -45,6 +47,7 @@ export interface MonteCarloConfig {
   readonly staggerIntervalSec: number; // spacing in staggered mode
   readonly doctrine: FiringDoctrine;
   readonly enforceKeepOut: boolean;
+  readonly networkedIaccs?: boolean;
 }
 
 export type FailureReasonKey =
@@ -92,5 +95,74 @@ export interface MonteCarloResult {
   readonly meanDefenseCostUsdK: number;
   readonly meanOffenseCostUsdK: number;
   readonly costExchangeRatio: number | null;
+  readonly networkedIaccs: boolean;
+  readonly remoteCuedKills: number;
+  readonly computeTimeMs: number;
+}
+
+export type BearingStatus = 'defended' | 'marginal' | 'blind';
+
+export interface BearingVulnerability {
+  readonly bearingDeg: number; // 0, 10, ..., 350 (inbound azimuth from target outward)
+  readonly status: BearingStatus;
+  readonly startPoint: GeoPoint;
+  readonly interceptKm: number | null;
+  readonly firstDetectionKm: number | null;
+  readonly interceptingRadarLabel: string | null;
+  readonly engagedViaDatalink: boolean;
+  readonly cueingSensorLabel: string | null;
+  readonly longestLockSec: number;
+  readonly insideKeepOutOnly: boolean;
+}
+
+export interface VulnerabilityRoseResult {
+  readonly targetId: string;
+  readonly targetName: string;
+  readonly corridorLengthKm: number;
+  readonly enforceKeepOut: boolean;
+  readonly networkedIaccs: boolean;
+  readonly bearings: readonly BearingVulnerability[];
+  readonly defendedCount: number;
+  readonly marginalCount: number;
+  readonly blindCount: number;
+  readonly perimeterSecurityPct: number;
+  readonly worstBearingDeg: number;
+  readonly computeTimeMs: number;
+}
+
+export interface SiteOptimizerConfig {
+  readonly presetId: RadarPresetId;
+  readonly minRadiusKm: number;
+  readonly maxRadiusKm: number;
+  readonly corridorLengthKm: number;
+  readonly enforceKeepOut: boolean;
+  readonly networkedIaccs: boolean;
+}
+
+export interface OptimizedSiteCandidate {
+  readonly rank: 1 | 2 | 3;
+  readonly presetId: RadarPresetId;
+  readonly position: GeoPoint;
+  readonly elevationM: number;
+  readonly distanceFromTargetKm: number;
+  readonly bearingFromTargetDeg: number;
+  readonly blindBearingsClosed: number;
+  readonly closedBearingsDeg: readonly number[];
+  readonly baselineDefendedCount: number;
+  readonly projectedDefendedCount: number;
+  readonly baselineSecurityPct: number;
+  readonly projectedSecurityPct: number;
+  readonly label: string;
+}
+
+export interface SiteOptimizerResult {
+  readonly targetId: string;
+  readonly presetId: RadarPresetId;
+  readonly baselineDefendedCount: number;
+  readonly baselineSecurityPct: number;
+  readonly totalBlindBearings: number;
+  readonly evaluatedCandidates: number;
+  readonly candidates: readonly OptimizedSiteCandidate[];
+  readonly message: string | null;
   readonly computeTimeMs: number;
 }

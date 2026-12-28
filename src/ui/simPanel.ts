@@ -2,6 +2,7 @@ import {
   DEFENDED_TARGET_CATALOG,
   DEFENDED_TARGET_MAP,
   findNearestOpposingOrigin,
+  RADAR_PRESETS,
   TARGET_SECTOR_LABELS,
   TARGET_SECTOR_ORDER,
 } from '../data';
@@ -11,26 +12,53 @@ import {
   type ScenarioState,
 } from '../state/store';
 import type {
+  BearingVulnerability,
   DefendedTarget,
+  DefenseTemplateId,
   FailureReasonKey,
   FiringDoctrine,
   MonteCarloConfig,
   MonteCarloResult,
   MonteCarloTrialCount,
+  OptimizedSiteCandidate,
+  RadarPresetId,
   RaidArrivalMode,
   TargetCategory,
 } from '../types';
+import { buildVulnerabilityRoseSvg } from './vulnerabilityRose';
+
+export type OriginPlotChoice =
+  | { readonly kind: 'nearest_opposing' }
+  | { readonly kind: 'worst_blind' }
+  | { readonly kind: 'specific_base'; readonly baseId: string };
 
 export interface SimPanelCallbacks {
   readonly onSelectDefendedTarget: (targetId: string | null) => void;
-  readonly onAutoPlotRoute: (target: DefendedTarget) => void;
-  readonly onQuickDeployDefense: (target: DefendedTarget) => void;
+  readonly onPlotOriginChoice: (target: DefendedTarget, choice: OriginPlotChoice) => void;
+  readonly onQuickDeployDefense: (target: DefendedTarget, templateId: DefenseTemplateId) => void;
+  readonly onSelectDefenseTemplate: (templateId: DefenseTemplateId) => void;
+  readonly onToggleNetworkedIaccs: () => void;
+  readonly onSetRoseCorridorKm: (km: number) => void;
+  readonly onRunVulnerabilityRose: () => void;
+  readonly onSelectRoseBearing: (bearing: BearingVulnerability) => void;
+  readonly onSetOptimizerPreset: (presetId: RadarPresetId) => void;
+  readonly onRunSiteOptimizer: () => void;
+  readonly onDeployOptimizedCandidate: (candidate: OptimizedSiteCandidate) => void;
   readonly onUpdateSimConfig: (patch: Partial<MonteCarloConfig>) => void;
   readonly onRandomizeSeed: () => void;
   readonly onRunSimulation: () => void;
 }
 
 const TRIAL_OPTIONS: readonly MonteCarloTrialCount[] = [100, 250, 500, 1000];
+const ROSE_CORRIDOR_OPTIONS: readonly number[] = [120, 160, 250];
+const OPTIMIZER_PRESET_OPTIONS: readonly RadarPresetId[] = [
+  'qrsam',
+  'akash_ng',
+  'barak_8',
+  'kusha_m1',
+  'kusha_m2',
+  's400',
+];
 
 const DOCTRINE_OPTIONS: readonly {
   readonly id: FiringDoctrine;
@@ -78,13 +106,15 @@ function formatUsdK(usdK: number): string {
 }
 
 /**
- * Dedicated Milestone 7 Operations Research / Monte Carlo panel mounted inside
- * both the desktop drawer and mobile bottom sheet.
+ * Dedicated V2 Operations Research panel mounted inside both the desktop drawer and mobile
+ * bottom sheet: Defended Target Catalog, Layered Defense Templates, IACCS Engage-on-Remote,
+ * 360° Threat-Axis Vulnerability Rose, Terrain Gap-Filler Optimizer, and Monte Carlo Engine.
  */
 export class SimPanel {
   private readonly scope: 'desktop' | 'mobile';
   private readonly callbacks: SimPanelCallbacks;
   private latestState: ScenarioState | null = null;
+  private selectedOriginValue = 'nearest_opposing';
 
   constructor(scope: 'desktop' | 'mobile', callbacks: SimPanelCallbacks) {
     this.scope = scope;
@@ -109,6 +139,9 @@ export class SimPanel {
 
     wrap.append(
       this.buildTargetCatalogCard(state),
+      this.buildIaccsCard(state),
+      this.buildVulnerabilityRoseCard(state),
+      this.buildOptimizerCard(state),
       this.buildParametersCard(state),
       this.buildResultsCard(state),
     );
@@ -196,63 +229,384 @@ export class SimPanel {
       notes.className = 'text-[11px] leading-snug text-slate-400';
       notes.textContent = selected.notes;
 
-      const actionsRow = document.createElement('div');
-      actionsRow.className = 'grid grid-cols-2 gap-1.5';
-
+      // Keep-Out toggle
       const keepOutBtn = document.createElement('button');
       keepOutBtn.id = `${this.scope}-sim-keepout-toggle`;
       keepOutBtn.type = 'button';
       keepOutBtn.setAttribute('aria-pressed', state.simConfig.enforceKeepOut ? 'true' : 'false');
       keepOutBtn.textContent = state.simConfig.enforceKeepOut
-        ? `Keep-Out ${selected.keepOutRadiusKm}km: ON`
-        : 'Keep-Out Ring: OFF';
+        ? `Keep-Out Ring (${selected.keepOutRadiusKm} km): ENFORCED`
+        : `Keep-Out Ring (${selected.keepOutRadiusKm} km): IGNORED`;
       keepOutBtn.className = state.simConfig.enforceKeepOut
-        ? 'min-h-[40px] px-2 rounded-lg text-[11px] font-semibold bg-amber-500/18 text-amber-200 border border-amber-500/45 cursor-pointer transition-colors'
-        : 'min-h-[40px] px-2 rounded-lg text-[11px] font-medium bg-slate-800/80 text-slate-400 border border-slate-700/50 hover:text-slate-200 cursor-pointer transition-colors';
+        ? 'w-full min-h-[38px] px-2.5 rounded-lg text-[11px] font-semibold bg-amber-500/16 text-amber-200 border border-amber-500/45 cursor-pointer transition-colors'
+        : 'w-full min-h-[38px] px-2.5 rounded-lg text-[11px] font-medium bg-slate-800/80 text-slate-400 border border-slate-700/50 hover:text-slate-200 cursor-pointer transition-colors';
       keepOutBtn.addEventListener('click', () => {
         const current = this.latestState?.simConfig.enforceKeepOut ?? true;
         this.callbacks.onUpdateSimConfig({ enforceKeepOut: !current });
       });
 
+      // Origin Selector dropdown + Plot Route button
+      const originRow = document.createElement('div');
+      originRow.className = 'flex items-center gap-1.5';
+
       const nearestOrigin = findNearestOpposingOrigin(selected);
+      const originSelect = document.createElement('select');
+      originSelect.id = `${this.scope}-sim-origin-select`;
+      originSelect.setAttribute('aria-label', 'Attack route origin');
+      originSelect.className =
+        'flex-1 min-w-0 min-h-[40px] rounded-lg bg-[#0b0f14] border border-slate-600/50 px-2 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-400/70 cursor-pointer';
+
+      const optNearest = document.createElement('option');
+      optNearest.value = 'nearest_opposing';
+      optNearest.textContent = `Nearest: ${nearestOrigin.name}`;
+      optNearest.className = 'bg-[#0f141b]';
+      originSelect.append(optNearest);
+
+      const optWorst = document.createElement('option');
+      optWorst.value = 'worst_blind';
+      optWorst.textContent = state.roseResult
+        ? `Worst Blind Corridor (${String(state.roseResult.worstBearingDeg).padStart(3, '0')}°)`
+        : 'Worst Blind Corridor (Scan 360° first)';
+      optWorst.className = 'bg-[#0f141b]';
+      originSelect.append(optWorst);
+
+      const regionalGroup = document.createElement('optgroup');
+      regionalGroup.label = 'Specific Regional Bases';
+      regionalGroup.className = 'bg-[#0f141b] text-slate-300';
+      for (const base of DEFENDED_TARGET_CATALOG) {
+        if (base.sector !== 'regional_launch' || base.id === selected.id) continue;
+        const opt = document.createElement('option');
+        opt.value = `base:${base.id}`;
+        opt.textContent = base.name;
+        opt.className = 'bg-[#0f141b] text-slate-100';
+        regionalGroup.append(opt);
+      }
+      originSelect.append(regionalGroup);
+
+      originSelect.value = this.selectedOriginValue;
+      originSelect.addEventListener('change', () => {
+        this.selectedOriginValue = originSelect.value;
+      });
+
       const autoPlotBtn = document.createElement('button');
       autoPlotBtn.id = `${this.scope}-sim-autoplot-btn`;
       autoPlotBtn.type = 'button';
-      autoPlotBtn.title = `Generate attack corridor from ${nearestOrigin.name} to ${selected.name}`;
-      autoPlotBtn.textContent = `Plot from ${nearestOrigin.name.replace(/^(PAF|PLAAF)\s+/, '')}`;
+      autoPlotBtn.textContent = 'Plot Route';
       autoPlotBtn.className =
-        'min-h-[40px] px-2 rounded-lg text-[11px] font-semibold bg-cyan-500/15 text-cyan-200 border border-cyan-500/40 hover:bg-cyan-500/25 cursor-pointer truncate transition-colors';
+        'min-h-[40px] px-3 rounded-lg text-[11px] font-semibold bg-cyan-500/18 text-cyan-200 border border-cyan-500/45 hover:bg-cyan-500/28 cursor-pointer shrink-0 transition-colors';
       autoPlotBtn.addEventListener('click', () => {
-        this.callbacks.onAutoPlotRoute(selected);
+        const val = originSelect.value;
+        const choice: OriginPlotChoice =
+          val === 'worst_blind'
+            ? { kind: 'worst_blind' }
+            : val.startsWith('base:')
+              ? { kind: 'specific_base', baseId: val.slice(5) }
+              : { kind: 'nearest_opposing' };
+        this.callbacks.onPlotOriginChoice(selected, choice);
       });
 
-      actionsRow.append(keepOutBtn, autoPlotBtn);
-      card.append(metaRow, notes, actionsRow);
+      originRow.append(originSelect, autoPlotBtn);
 
-      // Quick-Deploy Defense guardrail when no enabled ground SAM is within 350 km.
-      if (!hasNearbyGroundSam(state.radars, selected.position, QUICK_DEFENSE_RADIUS_KM)) {
-        const quickBox = document.createElement('div');
-        quickBox.id = `${this.scope}-sim-quickdeploy-banner`;
-        quickBox.className =
-          'rounded-lg bg-amber-500/12 border border-amber-500/45 p-2.5 space-y-2';
+      // Defense Template Quick-Deploy block (prominent amber warning when no SAM within 350 km,
+      // or compact template deployer anytime)
+      const hasSam = hasNearbyGroundSam(state.radars, selected.position, QUICK_DEFENSE_RADIUS_KM);
+      const deployBox = document.createElement('div');
+      deployBox.id = hasSam
+        ? `${this.scope}-sim-template-box`
+        : `${this.scope}-sim-quickdeploy-banner`;
+      deployBox.className = hasSam
+        ? 'rounded-lg bg-black/25 border border-slate-700/45 p-2 space-y-1.5'
+        : 'rounded-lg bg-amber-500/12 border border-amber-500/45 p-2.5 space-y-2';
 
-        const warnText = document.createElement('p');
-        warnText.className = 'text-[11px] leading-snug text-amber-200';
-        warnText.textContent = `No enabled ground SAM within ${QUICK_DEFENSE_RADIUS_KM} km of ${selected.name}. Deploy a layered defense to simulate.`;
+      const deployTitle = document.createElement('div');
+      deployTitle.className = hasSam
+        ? 'text-[10px] font-semibold uppercase tracking-wider text-slate-400'
+        : 'text-[11px] leading-snug text-amber-200';
+      deployTitle.textContent = hasSam
+        ? 'Quick-Deploy IADS Template'
+        : `No enabled ground SAM within ${QUICK_DEFENSE_RADIUS_KM} km of ${selected.name}. Deploy a layered defense:`;
 
-        const deployBtn = document.createElement('button');
-        deployBtn.id = `${this.scope}-sim-quickdeploy-btn`;
-        deployBtn.type = 'button';
-        deployBtn.textContent = 'Quick-Deploy Defense (S-400 + Akash-NG)';
-        deployBtn.className =
-          'w-full min-h-[40px] rounded-lg text-[11px] font-semibold bg-amber-500/22 text-amber-100 border border-amber-400/55 hover:bg-amber-500/32 cursor-pointer transition-colors';
-        deployBtn.addEventListener('click', () => {
-          this.callbacks.onQuickDeployDefense(selected);
+      const tmplRow = document.createElement('div');
+      tmplRow.className = 'grid grid-cols-2 gap-1';
+
+      const templates: readonly { readonly id: DefenseTemplateId; readonly label: string }[] = [
+        { id: 'standard_2_tier', label: '2-Tier (S-400 + Akash)' },
+        { id: 'indigenous_3_tier', label: '3-Tier (Kusha+Barak+QR)' },
+      ];
+      for (const tmpl of templates) {
+        const btn = document.createElement('button');
+        btn.id = `${this.scope}-sim-tmpl-${tmpl.id}`;
+        btn.type = 'button';
+        const active = state.defenseTemplate === tmpl.id;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.textContent = tmpl.label;
+        btn.className = active
+          ? 'min-h-[34px] px-1.5 rounded-lg text-[10px] font-semibold bg-emerald-500/18 text-emerald-200 border border-emerald-500/45 cursor-pointer truncate'
+          : 'min-h-[34px] px-1.5 rounded-lg text-[10px] font-medium bg-slate-800/80 text-slate-400 border border-slate-700/50 hover:text-slate-200 cursor-pointer truncate';
+        btn.addEventListener('click', () => {
+          this.callbacks.onSelectDefenseTemplate(tmpl.id);
         });
-
-        quickBox.append(warnText, deployBtn);
-        card.append(quickBox);
+        tmplRow.append(btn);
       }
+
+      const deployBtn = document.createElement('button');
+      deployBtn.id = `${this.scope}-sim-quickdeploy-btn`;
+      deployBtn.type = 'button';
+      deployBtn.textContent =
+        state.defenseTemplate === 'indigenous_3_tier'
+          ? 'Deploy Indigenous 3-Tier (Kusha-M2 + Barak-8 + QRSAM)'
+          : 'Quick-Deploy Defense (S-400 + Akash-NG)';
+      deployBtn.className = hasSam
+        ? 'w-full min-h-[38px] rounded-lg text-[11px] font-semibold bg-emerald-500/16 text-emerald-200 border border-emerald-500/40 hover:bg-emerald-500/26 cursor-pointer transition-colors'
+        : 'w-full min-h-[40px] rounded-lg text-[11px] font-semibold bg-amber-500/22 text-amber-100 border border-amber-400/55 hover:bg-amber-500/32 cursor-pointer transition-colors';
+      deployBtn.addEventListener('click', () => {
+        const activeTmpl = this.latestState?.defenseTemplate ?? 'standard_2_tier';
+        this.callbacks.onQuickDeployDefense(selected, activeTmpl);
+      });
+
+      deployBox.append(deployTitle, tmplRow, deployBtn);
+      card.append(metaRow, notes, keepOutBtn, originRow, deployBox);
+    }
+
+    return card;
+  }
+
+  private buildIaccsCard(state: ScenarioState): HTMLElement {
+    const card = document.createElement('div');
+    card.className = 'rounded-xl bg-slate-900/75 border border-slate-700/50 p-3 space-y-1.5';
+
+    const btn = document.createElement('button');
+    btn.id = `${this.scope}-sim-iaccs-toggle`;
+    btn.type = 'button';
+    btn.setAttribute('aria-pressed', state.networkedIaccs ? 'true' : 'false');
+    btn.className = state.networkedIaccs
+      ? 'w-full min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 bg-cyan-500/20 text-cyan-100 border border-cyan-400/55 cursor-pointer transition-colors'
+      : 'w-full min-h-[42px] px-3 rounded-xl text-xs font-medium flex items-center justify-between gap-2 bg-slate-800/80 text-slate-300 border border-slate-700/50 hover:text-white cursor-pointer transition-colors';
+
+    const left = document.createElement('span');
+    left.textContent = 'Networked IACCS (Engage-on-Remote)';
+    const badge = document.createElement('span');
+    badge.className = state.networkedIaccs
+      ? 'font-mono-tabular text-[10px] font-bold px-2 py-0.5 rounded bg-cyan-400/20 text-cyan-200'
+      : 'font-mono-tabular text-[10px] px-2 py-0.5 rounded bg-slate-900 text-slate-400';
+    badge.textContent = state.networkedIaccs ? 'ON' : 'OFF';
+    btn.append(left, badge);
+    btn.addEventListener('click', () => {
+      this.callbacks.onToggleNetworkedIaccs();
+    });
+
+    const desc = document.createElement('p');
+    desc.className = 'text-[10px] leading-snug text-slate-400';
+    desc.textContent = state.networkedIaccs
+      ? 'AWACS or elevated hilltop sensors cue valley-masked ground SAMs (+2s handoff · 0.94× Pk).'
+      : 'Autonomous mode: each SAM engages only threats visible to its own organic radar.';
+
+    card.append(btn, desc);
+    return card;
+  }
+
+  private buildVulnerabilityRoseCard(state: ScenarioState): HTMLElement {
+    const card = document.createElement('div');
+    card.id = `${this.scope}-rose-card`;
+    card.className = 'rounded-xl bg-slate-900/75 border border-slate-700/50 p-3 space-y-2.5';
+
+    const head = document.createElement('div');
+    head.className = 'flex items-center justify-between gap-2';
+    const title = document.createElement('span');
+    title.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-emerald-300';
+    title.textContent = '360° Threat-Axis Vulnerability Rose';
+
+    const rightTag = document.createElement('span');
+    if (state.roseStale && state.roseResult) {
+      rightTag.id = `${this.scope}-rose-stale-badge`;
+      rightTag.className =
+        'font-mono-tabular text-[9px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200';
+      rightTag.textContent = 'Outdated — Re-scan';
+    } else if (state.roseResult) {
+      rightTag.className = 'font-mono-tabular text-[10px] text-slate-400';
+      rightTag.textContent = `${state.roseResult.computeTimeMs}ms`;
+    }
+    head.append(title, rightTag);
+
+    const ctrlRow = document.createElement('div');
+    ctrlRow.className = 'flex items-center gap-1.5';
+
+    const corridorGroup = document.createElement('div');
+    corridorGroup.className = 'grid grid-cols-3 gap-1 shrink-0';
+    for (const km of ROSE_CORRIDOR_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.id = `${this.scope}-rose-km-${km}`;
+      btn.type = 'button';
+      const active = state.roseCorridorKm === km;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.textContent = `${km}k`;
+      btn.className = active
+        ? 'min-h-[38px] px-2 rounded-lg font-mono-tabular text-[10px] font-semibold bg-emerald-500/18 text-emerald-200 border border-emerald-500/45 cursor-pointer'
+        : 'min-h-[38px] px-2 rounded-lg font-mono-tabular text-[10px] text-slate-400 bg-slate-800/75 border border-slate-700/50 hover:text-slate-200 cursor-pointer';
+      btn.addEventListener('click', () => {
+        this.callbacks.onSetRoseCorridorKm(km);
+      });
+      corridorGroup.append(btn);
+    }
+
+    const scanBtn = document.createElement('button');
+    scanBtn.id = `${this.scope}-rose-scan-btn`;
+    scanBtn.type = 'button';
+    scanBtn.disabled = state.roseRunning || !state.defendedTargetId;
+    scanBtn.textContent = state.roseRunning
+      ? (state.roseProgressText ?? 'Scanning 360°…')
+      : state.roseStale
+        ? 'Re-scan 360°'
+        : 'Scan 360°';
+    scanBtn.className =
+      'flex-1 min-h-[38px] px-2.5 rounded-lg text-[11px] font-semibold bg-emerald-500/20 text-emerald-100 border border-emerald-400/50 hover:bg-emerald-500/30 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors';
+    scanBtn.addEventListener('click', () => {
+      this.callbacks.onRunVulnerabilityRose();
+    });
+
+    ctrlRow.append(corridorGroup, scanBtn);
+    card.append(head, ctrlRow);
+
+    if (state.roseResult) {
+      const r = state.roseResult;
+      const scoreLine = document.createElement('div');
+      scoreLine.id = `${this.scope}-rose-score`;
+      scoreLine.className =
+        'font-mono-tabular text-[11px] flex items-center justify-between bg-black/30 border border-slate-700/40 rounded-lg px-2.5 py-1.5';
+      const leftScore = document.createElement('span');
+      leftScore.className = 'text-slate-200 font-semibold';
+      leftScore.textContent = `${r.defendedCount} / 36 defended · ${r.perimeterSecurityPct.toFixed(1)}%`;
+      const rightCounts = document.createElement('span');
+      rightCounts.className = 'text-[10px] text-slate-400';
+      rightCounts.textContent = `${r.marginalCount} marg · ${r.blindCount} blind`;
+      scoreLine.append(leftScore, rightCounts);
+
+      const roseSvg = buildVulnerabilityRoseSvg(r, this.scope, (bearing) => {
+        this.callbacks.onSelectRoseBearing(bearing);
+      });
+
+      card.append(scoreLine, roseSvg);
+    } else {
+      const hint = document.createElement('p');
+      hint.className = 'text-[11px] text-slate-400 leading-snug';
+      hint.textContent = state.defendedTargetId
+        ? 'Scan 36 inbound compass bearings (every 10°) to reveal terrain blind corridors around the active target.'
+        : 'Select a Defended Target above to run a 360° perimeter vulnerability scan.';
+      card.append(hint);
+    }
+
+    return card;
+  }
+
+  private buildOptimizerCard(state: ScenarioState): HTMLElement {
+    const card = document.createElement('div');
+    card.id = `${this.scope}-optimizer-card`;
+    card.className = 'rounded-xl bg-slate-900/75 border border-slate-700/50 p-3 space-y-2.5';
+
+    const head = document.createElement('div');
+    head.className = 'flex items-center justify-between gap-2';
+    const title = document.createElement('span');
+    title.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-cyan-300';
+    title.textContent = 'Terrain Gap-Filler Site Optimizer';
+    const ringTag = document.createElement('span');
+    ringTag.className = 'font-mono-tabular text-[10px] text-slate-400';
+    ringTag.textContent = `${state.optimizerMinRadiusKm}–${state.optimizerMaxRadiusKm} km ring`;
+    head.append(title, ringTag);
+
+    const row = document.createElement('div');
+    row.className = 'flex items-center gap-1.5';
+
+    const presetSelect = document.createElement('select');
+    presetSelect.id = `${this.scope}-opt-preset-select`;
+    presetSelect.setAttribute('aria-label', 'Gap-filler SAM preset');
+    presetSelect.className =
+      'min-h-[40px] rounded-lg bg-[#0b0f14] border border-slate-600/50 px-2 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-400/70 cursor-pointer shrink-0';
+    for (const pid of OPTIMIZER_PRESET_OPTIONS) {
+      const opt = document.createElement('option');
+      opt.value = pid;
+      opt.textContent = RADAR_PRESETS[pid].shortName;
+      opt.className = 'bg-[#0f141b]';
+      presetSelect.append(opt);
+    }
+    presetSelect.value = state.optimizerPresetId;
+    presetSelect.addEventListener('change', () => {
+      const val = presetSelect.value as RadarPresetId;
+      this.callbacks.onSetOptimizerPreset(val);
+    });
+
+    const optBtn = document.createElement('button');
+    optBtn.id = `${this.scope}-opt-run-btn`;
+    optBtn.type = 'button';
+    optBtn.disabled = state.optimizerRunning || !state.defendedTargetId;
+    optBtn.textContent = state.optimizerRunning
+      ? (state.optimizerProgressText ?? 'Scoring ridges…')
+      : 'Suggest Optimal Site';
+    optBtn.className =
+      'flex-1 min-h-[40px] px-2.5 rounded-lg text-[11px] font-semibold bg-cyan-500/20 text-cyan-100 border border-cyan-400/50 hover:bg-cyan-500/30 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors';
+    optBtn.addEventListener('click', () => {
+      this.callbacks.onRunSiteOptimizer();
+    });
+
+    row.append(presetSelect, optBtn);
+    card.append(head, row);
+
+    const optRes = state.optimizerResult;
+    if (optRes) {
+      if (optRes.message) {
+        const msg = document.createElement('div');
+        msg.id = `${this.scope}-opt-message`;
+        msg.className =
+          'rounded-lg bg-emerald-500/12 border border-emerald-500/35 px-2.5 py-2 text-[11px] text-emerald-200 leading-snug';
+        msg.textContent = optRes.message;
+        card.append(msg);
+      }
+
+      if (optRes.candidates.length > 0) {
+        const list = document.createElement('div');
+        list.id = `${this.scope}-opt-candidates`;
+        list.className = 'space-y-1.5';
+
+        for (const cand of optRes.candidates) {
+          const item = document.createElement('div');
+          item.className =
+            'rounded-lg bg-black/30 border border-cyan-500/30 p-2 flex items-center justify-between gap-2';
+
+          const info = document.createElement('div');
+          info.className = 'min-w-0 space-y-0.5';
+
+          const l1 = document.createElement('div');
+          l1.className = 'text-[11px] font-semibold text-slate-100 truncate';
+          l1.textContent = `#${cand.rank} · ${cand.elevationM.toLocaleString()} m ridge (${cand.distanceFromTargetKm} km ${cand.bearingFromTargetDeg}°)`;
+
+          const l2 = document.createElement('div');
+          l2.className = 'font-mono-tabular text-[10px] text-cyan-300';
+          l2.textContent =
+            `Closes +${cand.blindBearingsClosed} blind · ${cand.baselineSecurityPct.toFixed(0)}% → ${cand.projectedSecurityPct.toFixed(0)}%`;
+
+          info.append(l1, l2);
+
+          const deployBtn = document.createElement('button');
+          deployBtn.id = `${this.scope}-opt-deploy-${cand.rank}`;
+          deployBtn.type = 'button';
+          deployBtn.textContent = 'Deploy';
+          deployBtn.className =
+            'min-h-[36px] px-2.5 rounded-lg text-[11px] font-semibold bg-emerald-500/20 text-emerald-100 border border-emerald-400/50 hover:bg-emerald-500/32 cursor-pointer shrink-0 transition-colors';
+          deployBtn.addEventListener('click', () => {
+            this.callbacks.onDeployOptimizedCandidate(cand);
+          });
+
+          item.append(info, deployBtn);
+          list.append(item);
+        }
+
+        card.append(list);
+      }
+    } else {
+      const hint = document.createElement('p');
+      hint.className = 'text-[10px] text-slate-400 leading-snug';
+      hint.textContent =
+        'Evaluates land ridges (>0.5 m DEM) to find the Top 3 gap-filler sites that close the most blind corridors.';
+      card.append(hint);
     }
 
     return card;
@@ -479,7 +833,6 @@ export class SimPanel {
       return wrap;
     }
 
-    // Header badge
     const top = document.createElement('div');
     top.className = 'flex items-center justify-between gap-2';
     const title = document.createElement('span');
@@ -487,10 +840,11 @@ export class SimPanel {
     title.textContent = `Simulation Results (${res.computeTimeMs}ms)`;
     const seedBadge = document.createElement('span');
     seedBadge.className = 'font-mono-tabular text-[10px] text-slate-400';
-    seedBadge.textContent = `SEED ${res.seed}`;
+    seedBadge.textContent = res.networkedIaccs
+      ? `IACCS ON · SEED ${res.seed}`
+      : `SEED ${res.seed}`;
     top.append(title, seedBadge);
 
-    // Headline Penetration Banner
     const penTone =
       res.penetrationRatePct >= 50
         ? 'bg-red-500/14 border-red-500/50 text-red-200'
@@ -509,11 +863,11 @@ export class SimPanel {
     const penCi = document.createElement('div');
     penCi.className = 'font-mono-tabular text-[10px] opacity-85';
     penCi.textContent =
-      `95% Wilson CI: ${res.penetrationCi95.lowerPct.toFixed(1)}%–${res.penetrationCi95.upperPct.toFixed(1)}% · Weapon leaker rate: ${res.weaponLeakerRatePct.toFixed(1)}%`;
+      `95% Wilson CI: ${res.penetrationCi95.lowerPct.toFixed(1)}%–${res.penetrationCi95.upperPct.toFixed(1)}% · Weapon leaker rate: ${res.weaponLeakerRatePct.toFixed(1)}%` +
+      (res.remoteCuedKills > 0 ? ` · ${res.remoteCuedKills} remote-cued kills` : '');
 
     headline.append(penMain, penCi);
 
-    // KPI grid
     const kpiGrid = document.createElement('div');
     kpiGrid.className = 'grid grid-cols-2 gap-1.5';
 
@@ -578,7 +932,6 @@ export class SimPanel {
 
     wrap.append(top, headline, kpiGrid);
 
-    // Kills by Battery Layer bars
     if (res.killsByBattery.length > 0) {
       const layerSec = document.createElement('div');
       layerSec.className = 'space-y-1.5 pt-1 border-t panel-divider';
@@ -614,7 +967,6 @@ export class SimPanel {
       wrap.append(layerSec);
     }
 
-    // Failure Reason Breakdown bars
     const failSec = document.createElement('div');
     failSec.className = 'space-y-1.5 pt-1 border-t panel-divider';
     const fTitle = document.createElement('div');

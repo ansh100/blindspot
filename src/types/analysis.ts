@@ -27,6 +27,8 @@ export interface PathSample {
   readonly state: PathSampleState;
   readonly detectingRadarIds: readonly string[];
   readonly lockingRadarIds: readonly string[];
+  readonly remoteLockingRadarIds: readonly string[];
+  readonly cueingSensorLabels: readonly string[];
   readonly nearestDetectingRangeKm: number | null;
 }
 
@@ -52,6 +54,8 @@ export interface InterceptVerdict {
   readonly interceptingRadarId: string | null;
   readonly interceptingRadarLabel: string | null;
   readonly interceptSlantRangeKm: number | null;
+  readonly engagedViaDatalink: boolean;
+  readonly cueingSensorLabel: string | null;
   readonly peakSimultaneousLocks: number;
 }
 

@@ -3,9 +3,11 @@ import type {
   GeoPoint,
   MonteCarloConfig,
   RadarSite,
+  SiteOptimizerConfig,
   TargetProfile,
   ThreatProfile,
   ViewshedQuality,
+  VulnerabilityRoseResult,
   WorkerRequest,
   WorkerResponse,
 } from '../types';
@@ -16,6 +18,8 @@ export type SimulationResultMessage = Extract<
   WorkerResponse,
   { readonly type: 'SIMULATION_RESULT' }
 >;
+export type RoseResultMessage = Extract<WorkerResponse, { readonly type: 'ROSE_RESULT' }>;
+export type OptimizerResultMessage = Extract<WorkerResponse, { readonly type: 'OPTIMIZER_RESULT' }>;
 export type ProgressMessage = Extract<WorkerResponse, { readonly type: 'PROGRESS' }>;
 export type ErrorMessage = Extract<WorkerResponse, { readonly type: 'ERROR' }>;
 
@@ -24,12 +28,14 @@ export interface TerrainClientCallbacks {
   readonly onViewshedResult: (result: ViewshedResultMessage) => void;
   readonly onPathResult?: (result: PathResultMessage) => void;
   readonly onSimulationResult?: (result: SimulationResultMessage) => void;
+  readonly onRoseResult?: (result: RoseResultMessage) => void;
+  readonly onOptimizerResult?: (result: OptimizerResultMessage) => void;
   readonly onError?: (error: ErrorMessage) => void;
 }
 
 /**
- * Main-thread client managing the dedicated viewshed, attack-path & Monte Carlo Web Worker
- * with independent monotonic requestIds, superseding cancellation, and stale-response filtering.
+ * Main-thread client managing the dedicated viewshed, attack-path, Monte Carlo,
+ * 360° Vulnerability Rose & Site Optimizer Web Worker with independent monotonic requestIds.
  */
 export class TerrainClient {
   private readonly worker: Worker;
@@ -38,6 +44,8 @@ export class TerrainClient {
   private latestViewshedRequestId = 0;
   private latestPathRequestId = 0;
   private latestSimRequestId = 0;
+  private latestRoseRequestId = 0;
+  private latestOptimizerRequestId = 0;
 
   constructor(callbacks: TerrainClientCallbacks) {
     this.callbacks = callbacks;
@@ -62,6 +70,22 @@ export class TerrainClient {
 
   private handleResponse(message: WorkerResponse): void {
     if (message.type === 'CANCELLED') {
+      return;
+    }
+
+    if (message.type === 'OPTIMIZER_RESULT') {
+      if (message.requestId !== this.latestOptimizerRequestId) {
+        return;
+      }
+      this.callbacks.onOptimizerResult?.(message);
+      return;
+    }
+
+    if (message.type === 'ROSE_RESULT') {
+      if (message.requestId !== this.latestRoseRequestId) {
+        return;
+      }
+      this.callbacks.onRoseResult?.(message);
       return;
     }
 
@@ -96,6 +120,12 @@ export class TerrainClient {
       return;
     }
     if (message.channel === 'simulation' && message.requestId !== this.latestSimRequestId) {
+      return;
+    }
+    if (message.channel === 'rose' && message.requestId !== this.latestRoseRequestId) {
+      return;
+    }
+    if (message.channel === 'optimizer' && message.requestId !== this.latestOptimizerRequestId) {
       return;
     }
 
@@ -143,6 +173,7 @@ export class TerrainClient {
     target: TargetProfile,
     threat: ThreatProfile,
     waypoints: readonly GeoPoint[],
+    networkedIaccs = false,
   ): number {
     if (this.latestPathRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -164,6 +195,7 @@ export class TerrainClient {
       target,
       threat,
       waypoints,
+      networkedIaccs,
     };
     this.worker.postMessage(request);
     return requestId;
@@ -199,6 +231,78 @@ export class TerrainClient {
       waypoints,
       defendedTarget,
       config,
+    };
+    this.worker.postMessage(request);
+    return requestId;
+  }
+
+  computeVulnerabilityRose(
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    threat: ThreatProfile,
+    defendedTarget: DefendedTarget,
+    corridorLengthKm: number,
+    enforceKeepOut: boolean,
+    networkedIaccs: boolean,
+  ): number {
+    if (this.latestRoseRequestId > 0) {
+      const cancelMsg: WorkerRequest = {
+        type: 'CANCEL',
+        requestId: this.latestRoseRequestId,
+        channel: 'rose',
+      };
+      this.worker.postMessage(cancelMsg);
+    }
+
+    const requestId = this.nextRequestId;
+    this.nextRequestId += 1;
+    this.latestRoseRequestId = requestId;
+
+    const request: WorkerRequest = {
+      type: 'COMPUTE_VULNERABILITY_ROSE',
+      requestId,
+      radars,
+      target,
+      threat,
+      defendedTarget,
+      corridorLengthKm,
+      enforceKeepOut,
+      networkedIaccs,
+    };
+    this.worker.postMessage(request);
+    return requestId;
+  }
+
+  optimizeGapFiller(
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    threat: ThreatProfile,
+    defendedTarget: DefendedTarget,
+    config: SiteOptimizerConfig,
+    baselineRose?: VulnerabilityRoseResult | null,
+  ): number {
+    if (this.latestOptimizerRequestId > 0) {
+      const cancelMsg: WorkerRequest = {
+        type: 'CANCEL',
+        requestId: this.latestOptimizerRequestId,
+        channel: 'optimizer',
+      };
+      this.worker.postMessage(cancelMsg);
+    }
+
+    const requestId = this.nextRequestId;
+    this.nextRequestId += 1;
+    this.latestOptimizerRequestId = requestId;
+
+    const request: WorkerRequest = {
+      type: 'OPTIMIZE_GAP_FILLER',
+      requestId,
+      radars,
+      target,
+      threat,
+      defendedTarget,
+      config,
+      baselineRose,
     };
     this.worker.postMessage(request);
     return requestId;

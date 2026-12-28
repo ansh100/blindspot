@@ -8,11 +8,14 @@ import { evaluateUndergroundMslHint } from '../physics';
 import type { PlaybackSpeed, RadarPatch, ScenarioState } from '../state/store';
 import type {
   AltitudeReference,
+  BearingVulnerability,
   DefendedTarget,
+  DefenseTemplateId,
   HotspotId,
   HotspotPreset,
   MobileSheetSnap,
   MonteCarloConfig,
+  OptimizedSiteCandidate,
   RadarPresetId,
   TargetProfile,
   ThreatPresetId,
@@ -21,7 +24,7 @@ import type {
 } from '../types';
 import { AttackPanel } from './attackPanel';
 import { RadarPanel } from './radarPanel';
-import { SimPanel } from './simPanel';
+import { type OriginPlotChoice, SimPanel } from './simPanel';
 import { TopBar } from './topBar';
 
 const TAB_ITEMS: readonly {
@@ -89,8 +92,16 @@ export interface TacticalShellCallbacks {
   readonly onClearRoute: () => void;
   readonly onToggleProfile: () => void;
   readonly onSelectDefendedTarget: (targetId: string | null) => void;
-  readonly onAutoPlotRoute: (target: DefendedTarget) => void;
-  readonly onQuickDeployDefense: (target: DefendedTarget) => void;
+  readonly onPlotOriginChoice: (target: DefendedTarget, choice: OriginPlotChoice) => void;
+  readonly onQuickDeployDefense: (target: DefendedTarget, templateId: DefenseTemplateId) => void;
+  readonly onSelectDefenseTemplate: (templateId: DefenseTemplateId) => void;
+  readonly onToggleNetworkedIaccs: () => void;
+  readonly onSetRoseCorridorKm: (km: number) => void;
+  readonly onRunVulnerabilityRose: () => void;
+  readonly onSelectRoseBearing: (bearing: BearingVulnerability) => void;
+  readonly onSetOptimizerPreset: (presetId: RadarPresetId) => void;
+  readonly onRunSiteOptimizer: () => void;
+  readonly onDeployOptimizedCandidate: (candidate: OptimizedSiteCandidate) => void;
   readonly onUpdateSimConfig: (patch: Partial<MonteCarloConfig>) => void;
   readonly onRandomizeSeed: () => void;
   readonly onRunSimulation: () => void;
@@ -109,6 +120,7 @@ interface TargetControlRefs {
   readonly rcsMultEl: HTMLElement;
   readonly rcsBtns: Map<string, HTMLButtonElement>;
   readonly brochureToggleBtn: HTMLButtonElement;
+  readonly iaccsToggleBtn: HTMLButtonElement;
   readonly mythHeadlineEl: HTMLElement;
   readonly mslHintWrapEl: HTMLElement;
   readonly mslHintTextEl: HTMLElement;
@@ -183,8 +195,16 @@ export class TacticalShell {
 
     const simCallbacks = {
       onSelectDefendedTarget: callbacks.onSelectDefendedTarget,
-      onAutoPlotRoute: callbacks.onAutoPlotRoute,
+      onPlotOriginChoice: callbacks.onPlotOriginChoice,
       onQuickDeployDefense: callbacks.onQuickDeployDefense,
+      onSelectDefenseTemplate: callbacks.onSelectDefenseTemplate,
+      onToggleNetworkedIaccs: callbacks.onToggleNetworkedIaccs,
+      onSetRoseCorridorKm: callbacks.onSetRoseCorridorKm,
+      onRunVulnerabilityRose: callbacks.onRunVulnerabilityRose,
+      onSelectRoseBearing: callbacks.onSelectRoseBearing,
+      onSetOptimizerPreset: callbacks.onSetOptimizerPreset,
+      onRunSiteOptimizer: callbacks.onRunSiteOptimizer,
+      onDeployOptimizedCandidate: callbacks.onDeployOptimizedCandidate,
       onUpdateSimConfig: callbacks.onUpdateSimConfig,
       onRandomizeSeed: callbacks.onRandomizeSeed,
       onRunSimulation: callbacks.onRunSimulation,
@@ -785,6 +805,13 @@ export class TacticalShell {
       this.callbacks.onToggleBrochure();
     });
 
+    const iaccsToggleBtn = document.createElement('button');
+    iaccsToggleBtn.id = `${scope}-target-iaccs-toggle`;
+    iaccsToggleBtn.type = 'button';
+    iaccsToggleBtn.addEventListener('click', () => {
+      this.callbacks.onToggleNetworkedIaccs();
+    });
+
     const statsGrid = document.createElement('div');
     statsGrid.className = 'grid grid-cols-2 gap-2';
     const covBox = this.createStatBox('COVERAGE AREA', '—', 'TERRAIN MASKED');
@@ -800,6 +827,7 @@ export class TacticalShell {
       refBlock,
       rcsBlock,
       brochureToggleBtn,
+      iaccsToggleBtn,
       statsGrid,
     );
     frag.append(section);
@@ -815,6 +843,7 @@ export class TacticalShell {
         rcsMultEl,
         rcsBtns,
         brochureToggleBtn,
+        iaccsToggleBtn,
         mythHeadlineEl,
         mslHintWrapEl,
         mslHintTextEl,
@@ -825,7 +854,7 @@ export class TacticalShell {
   }
 
   private patchTargetRefs(refs: TargetControlRefs): void {
-    const { radars, target, showBrochure, stats } = this.state;
+    const { radars, target, showBrochure, networkedIaccs, stats } = this.state;
 
     refs.mythHeadlineEl.textContent = stats
       ? `${stats.coverageAreaKm2.toLocaleString()} km² · ${stats.coverageVsBrochurePct.toFixed(1)}%`
@@ -881,6 +910,14 @@ export class TacticalShell {
       : 'Brochure Range Rings: OFF';
     refs.brochureToggleBtn.className = showBrochure
       ? 'w-full min-h-[44px] rounded-xl text-xs font-semibold tracking-wide bg-red-500/14 text-red-300 border border-red-500/45 cursor-pointer transition-colors'
+      : 'w-full min-h-[44px] rounded-xl text-xs font-medium tracking-wide bg-slate-900/65 text-slate-300 border border-slate-700/40 hover:border-slate-500/60 cursor-pointer transition-colors';
+
+    refs.iaccsToggleBtn.setAttribute('aria-pressed', networkedIaccs ? 'true' : 'false');
+    refs.iaccsToggleBtn.textContent = networkedIaccs
+      ? 'Networked IACCS (Engage-on-Remote): ON'
+      : 'Networked IACCS (Engage-on-Remote): OFF';
+    refs.iaccsToggleBtn.className = networkedIaccs
+      ? 'w-full min-h-[44px] rounded-xl text-xs font-semibold tracking-wide bg-cyan-500/18 text-cyan-200 border border-cyan-400/50 cursor-pointer transition-colors'
       : 'w-full min-h-[44px] rounded-xl text-xs font-medium tracking-wide bg-slate-900/65 text-slate-300 border border-slate-700/40 hover:border-slate-500/60 cursor-pointer transition-colors';
 
     refs.coverageStatEl.textContent = stats

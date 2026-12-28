@@ -79,6 +79,8 @@ export {
   analyzeAttackPath,
   computeRouteLengthMeters,
   evaluateRadarPointLos,
+  IACCS_HANDOFF_LATENCY_SEC,
+  IACCS_PK_MODIFIER,
   sampleRouteWaypoints,
 } from './intercept';
 export type { PathAnalysisOptions, RouteSamplePoint } from './intercept';
@@ -91,3 +93,21 @@ export {
   runMonteCarloSimulation,
 } from './monteCarlo';
 export type { MonteCarloRunOptions } from './monteCarlo';
+
+export {
+  computeVulnerabilityRose,
+  DEFAULT_ROSE_CORRIDOR_KM,
+  DEFAULT_ROSE_MAX_RAY_STEPS,
+  DEFAULT_ROSE_RAY_STEP_M,
+  DEFAULT_ROSE_SAMPLES,
+  evaluateBearingCorridor,
+  ROSE_BEARING_COUNT,
+  ROSE_BEARING_STEP_DEG,
+} from './vulnerabilityRose';
+export type { VulnerabilityRoseOptions } from './vulnerabilityRose';
+
+export {
+  MIN_LAND_ELEVATION_M,
+  optimizeGapFillerSites,
+} from './siteOptimizer';
+export type { SiteOptimizerOptions } from './siteOptimizer';

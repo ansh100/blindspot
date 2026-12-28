@@ -13,8 +13,13 @@ export type AltitudeReference = 'agl' | 'msl';
 
 export type RadarPresetId =
   | 's400'
+  | 'kusha_m1'
+  | 'kusha_m2'
+  | 'kusha_m3'
   | 'patriot_pac3'
+  | 'barak_8'
   | 'akash_ng'
+  | 'qrsam'
   | 'hq9b'
   | 'pantsir_shorad'
   | 'awacs'
@@ -27,7 +32,8 @@ export interface RadarPreset {
   readonly name: string;
   readonly shortName: string;
   readonly category: RadarCategory;
-  readonly refRangeKm: number; // Detection range at 1.0 m² RCS
+  readonly refRangeKm: number; // Search detection range at 1.0 m² RCS
+  readonly engagementRangeKm: number; // Kinematic SAM engagement envelope (0 for airborne sensors)
   readonly maxInstrumentalRangeKm: number;
   readonly minRangeKm: number;
   readonly maxCeilingMeters: number;
@@ -51,6 +57,7 @@ export interface RadarSite {
   readonly position: GeoPoint;
   readonly enabled: boolean;
   readonly refRangeKm: number;
+  readonly engagementRangeKm: number;
   readonly maxInstrumentalRangeKm: number;
   readonly mountHeightMeters: number;
   readonly mountReference: AltitudeReference;

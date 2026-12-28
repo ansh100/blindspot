@@ -1,6 +1,6 @@
 import { Marker, type GeoJSONSource, type Map as MapLibreMap } from 'maplibre-gl';
 import { destinationPoint } from '../physics';
-import type { DefendedTarget } from '../types';
+import type { DefendedTarget, OptimizedSiteCandidate } from '../types';
 
 const KEEPOUT_SOURCE_ID = 'blindspot-keepout-source';
 const KEEPOUT_FILL_LAYER_ID = 'blindspot-keepout-fill';
@@ -51,19 +51,26 @@ function buildKeepOutGeoJson(
 }
 
 /**
- * Renders the active Defended Target diamond marker and dashed amber Keep-Out Radius ring
- * on MapLibre GL JS.
+ * Renders the active Defended Target diamond marker, dashed amber Keep-Out Radius ring,
+ * and numbered (#1, #2, #3) Terrain Gap-Filler Optimizer candidate pins on MapLibre.
  */
 export class DefendedTargetLayer {
   private readonly map: MapLibreMap;
+  private readonly onDeployCandidate?: (candidate: OptimizedSiteCandidate) => void;
   private styleReady = false;
   private destroyed = false;
   private currentTarget: DefendedTarget | null = null;
   private enforceKeepOut = true;
+  private candidates: readonly OptimizedSiteCandidate[] = [];
   private marker: Marker | null = null;
+  private candidateMarkers: Marker[] = [];
 
-  constructor(map: MapLibreMap) {
+  constructor(
+    map: MapLibreMap,
+    onDeployCandidate?: (candidate: OptimizedSiteCandidate) => void,
+  ) {
     this.map = map;
+    this.onDeployCandidate = onDeployCandidate;
     if (this.map.isStyleLoaded()) {
       this.onStyleReady();
     } else {
@@ -80,6 +87,7 @@ export class DefendedTargetLayer {
     this.styleReady = true;
     this.ensureLayers();
     this.applyState();
+    this.applyCandidates();
   }
 
   private firstSymbolLayerId(): string | undefined {
@@ -142,6 +150,60 @@ export class DefendedTargetLayer {
     }
   }
 
+  syncCandidates(candidates: readonly OptimizedSiteCandidate[]): void {
+    this.candidates = candidates;
+    if (this.styleReady && !this.destroyed) {
+      this.applyCandidates();
+    }
+  }
+
+  private clearCandidateMarkers(): void {
+    for (const m of this.candidateMarkers) {
+      m.remove();
+    }
+    this.candidateMarkers = [];
+  }
+
+  private applyCandidates(): void {
+    this.clearCandidateMarkers();
+    if (this.candidates.length === 0) {
+      return;
+    }
+
+    for (const cand of this.candidates) {
+      const root = document.createElement('button');
+      root.type = 'button';
+      root.className = 'opt-candidate-pin';
+      root.dataset['rank'] = String(cand.rank);
+      root.title = `Deploy #${cand.rank} (${cand.elevationM}m DEM · closes ${cand.blindBearingsClosed} blind corridors)`;
+      root.addEventListener('click', (event) => {
+        event.stopPropagation();
+        this.onDeployCandidate?.(cand);
+      });
+
+      const pill = document.createElement('div');
+      pill.className = 'opt-candidate-pill font-mono-tabular';
+      const line1 = document.createElement('span');
+      line1.className = 'opt-candidate-title';
+      line1.textContent = `#${cand.rank} · ${cand.elevationM.toLocaleString()}m`;
+      const line2 = document.createElement('span');
+      line2.className = 'opt-candidate-sub';
+      line2.textContent = `+${cand.blindBearingsClosed} corr · Deploy`;
+      pill.append(line1, line2);
+
+      const badge = document.createElement('div');
+      badge.className = 'opt-candidate-badge font-mono-tabular';
+      badge.textContent = `#${cand.rank}`;
+
+      root.append(pill, badge);
+
+      const m = new Marker({ element: root, anchor: 'center' })
+        .setLngLat([cand.position.lng, cand.position.lat])
+        .addTo(this.map);
+      this.candidateMarkers.push(m);
+    }
+  }
+
   private applyState(): void {
     const src = this.map.getSource(KEEPOUT_SOURCE_ID) as GeoJSONSource | undefined;
     if (src) {
@@ -191,6 +253,7 @@ export class DefendedTargetLayer {
 
   destroy(): void {
     this.destroyed = true;
+    this.clearCandidateMarkers();
     this.marker?.remove();
     this.marker = null;
   }
