@@ -5,6 +5,7 @@ import type {
   KeepOutMode,
   MonteCarloConfig,
   RadarSite,
+  SensitivitySweepConfig,
   SiteOptimizerConfig,
   StandoffJammer,
   TargetProfile,
@@ -24,6 +25,10 @@ export type SimulationResultMessage = Extract<
 >;
 export type RoseResultMessage = Extract<WorkerResponse, { readonly type: 'ROSE_RESULT' }>;
 export type OptimizerResultMessage = Extract<WorkerResponse, { readonly type: 'OPTIMIZER_RESULT' }>;
+export type SweepResultMessage = Extract<
+  WorkerResponse,
+  { readonly type: 'SENSITIVITY_SWEEP_RESULT' }
+>;
 export type ProgressMessage = Extract<WorkerResponse, { readonly type: 'PROGRESS' }>;
 export type ErrorMessage = Extract<WorkerResponse, { readonly type: 'ERROR' }>;
 
@@ -34,6 +39,7 @@ export interface TerrainClientCallbacks {
   readonly onSimulationResult?: (result: SimulationResultMessage) => void;
   readonly onRoseResult?: (result: RoseResultMessage) => void;
   readonly onOptimizerResult?: (result: OptimizerResultMessage) => void;
+  readonly onSweepResult?: (result: SweepResultMessage) => void;
   readonly onError?: (error: ErrorMessage) => void;
 }
 
@@ -50,6 +56,7 @@ export class TerrainClient {
   private latestSimRequestId = 0;
   private latestRoseRequestId = 0;
   private latestOptimizerRequestId = 0;
+  private latestSweepRequestId = 0;
 
   constructor(callbacks: TerrainClientCallbacks) {
     this.callbacks = callbacks;
@@ -82,6 +89,14 @@ export class TerrainClient {
         return;
       }
       this.callbacks.onOptimizerResult?.(message);
+      return;
+    }
+
+    if (message.type === 'SENSITIVITY_SWEEP_RESULT') {
+      if (message.requestId !== this.latestSweepRequestId) {
+        return;
+      }
+      this.callbacks.onSweepResult?.(message);
       return;
     }
 
@@ -130,6 +145,9 @@ export class TerrainClient {
       return;
     }
     if (message.channel === 'optimizer' && message.requestId !== this.latestOptimizerRequestId) {
+      return;
+    }
+    if (message.channel === 'sweep' && message.requestId !== this.latestSweepRequestId) {
       return;
     }
 
@@ -350,6 +368,49 @@ export class TerrainClient {
     return requestId;
   }
 
+  runSensitivitySweep(
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    threat: ThreatProfile,
+    waypoints: readonly GeoPoint[],
+    defendedTarget: DefendedTarget | null,
+    baseSimConfig: MonteCarloConfig,
+    sweepConfig: SensitivitySweepConfig,
+    atmosphere: AtmospherePreset = 'standard',
+    standoffJammer: StandoffJammer | null = null,
+    selfProtectionJamming = false,
+  ): number {
+    if (this.latestSweepRequestId > 0) {
+      const cancelMsg: WorkerRequest = {
+        type: 'CANCEL',
+        requestId: this.latestSweepRequestId,
+        channel: 'sweep',
+      };
+      this.worker.postMessage(cancelMsg);
+    }
+
+    const requestId = this.nextRequestId;
+    this.nextRequestId += 1;
+    this.latestSweepRequestId = requestId;
+
+    const request: WorkerRequest = {
+      type: 'RUN_SENSITIVITY_SWEEP',
+      requestId,
+      radars,
+      target,
+      threat,
+      waypoints,
+      defendedTarget,
+      baseSimConfig,
+      sweepConfig,
+      atmosphere,
+      standoffJammer,
+      selfProtectionJamming,
+    };
+    this.worker.postMessage(request);
+    return requestId;
+  }
+
   cancelChannel(channel: WorkerChannel): void {
     const requestId =
       channel === 'viewshed'
@@ -360,7 +421,9 @@ export class TerrainClient {
             ? this.latestSimRequestId
             : channel === 'rose'
               ? this.latestRoseRequestId
-              : this.latestOptimizerRequestId;
+              : channel === 'optimizer'
+                ? this.latestOptimizerRequestId
+                : this.latestSweepRequestId;
 
     if (requestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -378,7 +441,8 @@ export class TerrainClient {
     else if (channel === 'path') this.latestPathRequestId = tombstone;
     else if (channel === 'simulation') this.latestSimRequestId = tombstone;
     else if (channel === 'rose') this.latestRoseRequestId = tombstone;
-    else this.latestOptimizerRequestId = tombstone;
+    else if (channel === 'optimizer') this.latestOptimizerRequestId = tombstone;
+    else this.latestSweepRequestId = tombstone;
   }
 
   clearCache(): void {

@@ -1,4 +1,11 @@
 import type { Map as MapLibreMap } from 'maplibre-gl';
+import { DEFENDED_TARGET_MAP, THREAT_PRESETS } from '../data';
+import {
+  destinationPoint,
+  normalizeDegrees,
+  resolveEffectiveKeepOutKm,
+  resolveKeepOutMode,
+} from '../physics';
 import type { ScenarioState } from '../state/store';
 import type { GeoPoint } from '../types';
 
@@ -6,18 +13,22 @@ export const DEFAULT_CARD_WIDTH = 1600;
 export const DEFAULT_CARD_HEIGHT = 900;
 const TOP_BAR_H = 84;
 const BOTTOM_BAR_H = 114;
+const SOJ_CARD_STROBE_RANGE_M = 240_000;
 
 export interface TacticalCardSummary {
   readonly title: string;
   readonly regionTag: string;
   readonly targetLine: string;
   readonly sitesLine: string;
+  readonly ewTags: readonly string[];
   readonly mythHeadline: string;
   readonly mythSubline: string;
   readonly hasVerdict: boolean;
   readonly verdictLabel: string;
   readonly verdictTone: 'emerald' | 'amber' | 'red' | 'slate';
   readonly verdictSubline: string;
+  readonly simHeadline: string | null;
+  readonly simSubline: string | null;
 }
 
 export interface ExportTacticalCardResult {
@@ -69,6 +80,24 @@ export function buildTacticalCardSummary(state: ScenarioState): TacticalCardSumm
     ? `vs. ${state.stats.brochureAreaKm2.toLocaleString()} km² flat-Earth brochure · ${atmNote}`
     : `${atmNote} · Terrarium DEM`;
 
+  const ewTags: string[] = [];
+  if (state.atmosphere === 'maritime_ducting') ewTags.push('DUCT k=2.0');
+  else if (state.atmosphere === 'monsoon_rain') ewTags.push('MONSOON');
+  if (state.networkedIaccs) ewTags.push('IACCS');
+  if (state.standoffJammer.enabled) ewTags.push(`SOJ ${state.standoffJammer.jamPowerKw}kW`);
+  if (state.selfProtectionJamming) ewTags.push('SPJ');
+  if ((state.simConfig.seadArmCount ?? 0) > 0) {
+    ewTags.push(`${state.simConfig.seadArmCount} SEAD`);
+  }
+
+  const sim = state.simResult;
+  const simHeadline = sim
+    ? `PEN ${sim.penetrationRatePct.toFixed(0)}% · MK ${sim.missionKillRatePct.toFixed(0)}%`
+    : null;
+  const simSubline = sim
+    ? `${sim.trials}t (${sim.raidSize}w${sim.decoyCount > 0 ? `+${sim.decoyCount}d` : ''}) · CER ${sim.costExchangeRatio !== null ? `${sim.costExchangeRatio.toFixed(2)}:1` : '—'}${(sim.radarsSuppressedMean ?? 0) > 0 ? ` · ${(sim.radarsSuppressedMean ?? 0).toFixed(1)} sup` : ''}`
+    : null;
+
   const analysis = state.pathAnalysis;
   if (!analysis || analysis.samples.length < 2) {
     return {
@@ -76,12 +105,15 @@ export function buildTacticalCardSummary(state: ScenarioState): TacticalCardSumm
       regionTag: state.hotspot.regionTag,
       targetLine,
       sitesLine,
+      ewTags,
       mythHeadline,
       mythSubline,
       hasVerdict: false,
       verdictLabel: 'NO ATTACK VECTOR',
       verdictTone: 'slate',
       verdictSubline: 'Plot waypoints in Attack tab to evaluate SAM intercept',
+      simHeadline,
+      simSubline,
     };
   }
 
@@ -106,12 +138,15 @@ export function buildTacticalCardSummary(state: ScenarioState): TacticalCardSumm
     regionTag: state.hotspot.regionTag,
     targetLine,
     sitesLine,
+    ewTags,
     mythHeadline,
     mythSubline,
     hasVerdict: true,
     verdictLabel: v.label,
     verdictTone,
     verdictSubline,
+    simHeadline,
+    simSubline,
   };
 }
 
@@ -179,6 +214,144 @@ function drawOverlayMarkers(
   const safeTop = TOP_BAR_H + 14;
   const safeBottom = dstH - BOTTOM_BAR_H - 14;
   const elevMap = state.stats?.siteGroundElevationsM ?? {};
+
+  // Draw active Standoff Jammer (SOJ) 35° strobe wedge & aircraft marker
+  if (state.standoffJammer.enabled) {
+    const jam = state.standoffJammer;
+    const jOrigin = projectToCard(map, jam.position, cropOffsetX, cropOffsetY, scaleX, scaleY);
+    const half = Math.max(5, jam.beamWidthDeg / 2);
+    const startAz = normalizeDegrees(jam.azimuthDeg - half);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(jOrigin.x, jOrigin.y);
+    for (let i = 0; i <= 24; i++) {
+      const az = normalizeDegrees(startAz + (i / 24) * jam.beamWidthDeg);
+      const tip = destinationPoint(jam.position, az, SOJ_CARD_STROBE_RANGE_M);
+      const tp = projectToCard(map, tip, cropOffsetX, cropOffsetY, scaleX, scaleY);
+      ctx.lineTo(tp.x, tp.y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(217, 70, 239, 0.16)';
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([7, 5]);
+    ctx.strokeStyle = 'rgba(232, 121, 249, 0.72)';
+    ctx.stroke();
+
+    if (jOrigin.x >= 16 && jOrigin.x <= dstW - 16 && jOrigin.y >= safeTop && jOrigin.y <= safeBottom) {
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(jOrigin.x, jOrigin.y, 10, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(11, 15, 20, 0.85)';
+      ctx.fill();
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = '#e879f9';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(jOrigin.x, jOrigin.y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#f0abfc';
+      ctx.fill();
+
+      const lbl = `SOJ ${jam.jamPowerKw}kW`;
+      ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+      const pw = ctx.measureText(lbl).width + 16;
+      const px = Math.max(12, Math.min(dstW - pw - 12, jOrigin.x - pw / 2));
+      const py = jOrigin.y - 34;
+      if (py >= TOP_BAR_H + 4) {
+        roundRectPath(ctx, px, py, pw, 22, 6);
+        ctx.fillStyle = 'rgba(11, 15, 20, 0.9)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(232, 121, 249, 0.65)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#f5d0fe';
+        ctx.fillText(lbl, px + pw / 2, py + 11);
+      }
+    }
+    ctx.restore();
+  }
+
+  // Draw active Defended Target diamond & Keep-Out ring
+  const defTarget = state.defendedTargetId
+    ? (DEFENDED_TARGET_MAP[state.defendedTargetId] ?? null)
+    : null;
+  if (defTarget) {
+    const threat = THREAT_PRESETS[state.threatId];
+    const mode = resolveKeepOutMode(state.simConfig.keepOutMode, state.simConfig.enforceKeepOut);
+    const keepOutKm = resolveEffectiveKeepOutKm(defTarget, threat, mode);
+    const tPt = projectToCard(map, defTarget.position, cropOffsetX, cropOffsetY, scaleX, scaleY);
+
+    ctx.save();
+    if (keepOutKm > 0) {
+      ctx.beginPath();
+      for (let i = 0; i <= 48; i++) {
+        const az = (i / 48) * 360;
+        const ringGeo = destinationPoint(defTarget.position, az, keepOutKm * 1000);
+        const rp = projectToCard(map, ringGeo, cropOffsetX, cropOffsetY, scaleX, scaleY);
+        if (i === 0) ctx.moveTo(rp.x, rp.y);
+        else ctx.lineTo(rp.x, rp.y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.08)';
+      ctx.fill();
+      ctx.setLineDash([8, 5]);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.78)';
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    if (tPt.x >= 16 && tPt.x <= dstW - 16 && tPt.y >= safeTop && tPt.y <= safeBottom) {
+      const r = 10;
+      ctx.beginPath();
+      ctx.moveTo(tPt.x, tPt.y - r);
+      ctx.lineTo(tPt.x + r, tPt.y);
+      ctx.lineTo(tPt.x, tPt.y + r);
+      ctx.lineTo(tPt.x - r, tPt.y);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.92)';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#0b0f14';
+      ctx.stroke();
+
+      const sub =
+        mode === 'off'
+          ? 'KEEP-OUT OFF'
+          : mode === 'threat_aware' && threat.isExpendable
+            ? `${keepOutKm} km TERMINAL`
+            : `${keepOutKm} km STANDOFF`;
+      ctx.font = '700 12px Inter, ui-sans-serif, system-ui, sans-serif';
+      const w1 = ctx.measureText(defTarget.name).width;
+      ctx.font = '600 10px "JetBrains Mono", ui-monospace, monospace';
+      const w2 = ctx.measureText(sub).width;
+      const pw = Math.max(w1, w2) + 18;
+      const ph = 34;
+      const px = Math.max(12, Math.min(dstW - pw - 12, tPt.x - pw / 2));
+      const py = tPt.y + 14;
+      if (py + ph <= dstH - BOTTOM_BAR_H - 4) {
+        roundRectPath(ctx, px, py, pw, ph, 6);
+        ctx.fillStyle = 'rgba(11, 15, 20, 0.92)';
+        ctx.fill();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)';
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = '#fef3c7';
+        ctx.font = '700 12px Inter, ui-sans-serif, system-ui, sans-serif';
+        ctx.fillText(defTarget.name, px + pw / 2, py + 4);
+        ctx.fillStyle = '#fbbf24';
+        ctx.font = '600 10px "JetBrains Mono", ui-monospace, monospace';
+        ctx.fillText(sub, px + pw / 2, py + 19);
+      }
+    }
+    ctx.restore();
+  }
 
   // Draw radar site markers since DOM markers are not captured in WebGL buffer.
   for (const radar of state.radars) {
@@ -479,7 +652,15 @@ export async function composeTacticalCardCanvas(
 
   let cursorX = dstW - 28;
   cursorX = drawRightPill(cursorX, summary.sitesLine, 'rgba(16, 185, 129, 0.45)', '#6ee7b7');
-  drawRightPill(cursorX, summary.targetLine, 'rgba(148, 163, 184, 0.32)', '#e2e8f0');
+  cursorX = drawRightPill(cursorX, summary.targetLine, 'rgba(148, 163, 184, 0.32)', '#e2e8f0');
+  if (summary.ewTags.length > 0) {
+    drawRightPill(
+      cursorX,
+      summary.ewTags.join(' · '),
+      'rgba(217, 70, 239, 0.48)',
+      '#f0abfc',
+    );
+  }
 
   // Bottom dark tactical bar
   const botY = dstH - BOTTOM_BAR_H;
@@ -544,52 +725,76 @@ export async function composeTacticalCardCanvas(
   ctx.font = '500 13px "JetBrains Mono", ui-monospace, monospace';
   ctx.fillText(summary.verdictSubline, 648, botY + 82);
 
-  // Right: Color legend + watermark
+  // Right: Monte Carlo KPIs (if present) or Color Legend + watermark
   const rightEdge = dstW - 32;
-  const legendItems: readonly { readonly label: string; readonly color: string; readonly dashed?: boolean }[] = [
-    { label: '1×', color: '#10b981' },
-    { label: '2×', color: '#22d3ee' },
-    { label: '3+', color: '#f59e0b' },
-    { label: 'Brochure', color: '#ef4444', dashed: true },
-  ];
+  if (summary.simHeadline && summary.simSubline) {
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.2)';
+    ctx.fillRect(1130, botY + 20, 1, BOTTOM_BAR_H - 40);
 
-  let lx = rightEdge;
-  ctx.textBaseline = 'middle';
-  ctx.font = '600 13px "JetBrains Mono", ui-monospace, monospace';
-  for (let i = legendItems.length - 1; i >= 0; i--) {
-    const item = legendItems[i];
-    if (!item) continue;
-    const textW = ctx.measureText(item.label).width;
-    lx -= textW;
     ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 12px "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillText('MONTE CARLO OPS RESEARCH', 1152, botY + 18);
+
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = '700 22px "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillText(summary.simHeadline, 1152, botY + 41);
+
     ctx.fillStyle = '#cbd5e1';
-    ctx.fillText(item.label, lx, botY + 38);
+    ctx.font = '500 12px "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillText(summary.simSubline, 1152, botY + 72);
 
-    const swatchW = item.dashed ? 22 : 13;
-    const sxPos = lx - swatchW - 7;
-    if (item.dashed) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.setLineDash([5, 4]);
-      ctx.moveTo(sxPos, botY + 38);
-      ctx.lineTo(sxPos + swatchW, botY + 38);
-      ctx.strokeStyle = item.color;
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-      ctx.restore();
-    } else {
-      roundRectPath(ctx, sxPos, botY + 32, swatchW, 13, 3);
-      ctx.fillStyle = item.color;
-      ctx.fill();
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#64748b';
+    ctx.font = '600 11px "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillText('ansh100.github.io/blindspot', rightEdge, botY + 92);
+  } else {
+    const legendItems: readonly { readonly label: string; readonly color: string; readonly dashed?: boolean }[] = [
+      { label: '1×', color: '#10b981' },
+      { label: '2×', color: '#22d3ee' },
+      { label: '3+', color: '#f59e0b' },
+      { label: 'Brochure', color: '#ef4444', dashed: true },
+    ];
+
+    let lx = rightEdge;
+    ctx.textBaseline = 'middle';
+    ctx.font = '600 13px "JetBrains Mono", ui-monospace, monospace';
+    for (let i = legendItems.length - 1; i >= 0; i--) {
+      const item = legendItems[i];
+      if (!item) continue;
+      const textW = ctx.measureText(item.label).width;
+      lx -= textW;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillText(item.label, lx, botY + 38);
+
+      const swatchW = item.dashed ? 22 : 13;
+      const sxPos = lx - swatchW - 7;
+      if (item.dashed) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.setLineDash([5, 4]);
+        ctx.moveTo(sxPos, botY + 38);
+        ctx.lineTo(sxPos + swatchW, botY + 38);
+        ctx.strokeStyle = item.color;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        roundRectPath(ctx, sxPos, botY + 32, swatchW, 13, 3);
+        ctx.fillStyle = item.color;
+        ctx.fill();
+      }
+      lx = sxPos - 18;
     }
-    lx = sxPos - 18;
-  }
 
-  ctx.textAlign = 'right';
-  ctx.textBaseline = 'top';
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '600 14px "JetBrains Mono", ui-monospace, monospace';
-  ctx.fillText('ansh100.github.io/blindspot', rightEdge, botY + 72);
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 14px "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillText('ansh100.github.io/blindspot', rightEdge, botY + 72);
+  }
 
   // Outer hairline border
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';

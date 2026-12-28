@@ -8,6 +8,7 @@ import {
   THREAT_PRESETS,
 } from '../data';
 import {
+  computeAbComparisonDelta,
   resolveEffectiveKeepOutKm,
   resolveKeepOutMode,
 } from '../physics';
@@ -30,8 +31,10 @@ import type {
   OptimizedSiteCandidate,
   RadarPresetId,
   RaidArrivalMode,
+  SensitivitySweepAxis,
   TargetCategory,
 } from '../types';
+import { buildSensitivitySweepChart } from './sweepChart';
 import { buildVulnerabilityRoseSvg } from './vulnerabilityRose';
 
 export type OriginPlotChoice =
@@ -55,6 +58,17 @@ export interface SimPanelCallbacks {
   readonly onUpdateSimConfig: (patch: Partial<MonteCarloConfig>) => void;
   readonly onRandomizeSeed: () => void;
   readonly onRunSimulation: () => void;
+  readonly onPinBaseline: () => void;
+  readonly onClearBaseline: () => void;
+  readonly onCompareBaselineSameSeed: () => void;
+  readonly onUpdateSweepConfig: (patch: {
+    readonly axis?: SensitivitySweepAxis;
+    readonly trialsPerPoint?: number;
+  }) => void;
+  readonly onRunSensitivitySweep: () => void;
+  readonly onExportCsv: () => void;
+  readonly onExportJson: () => void;
+  readonly onExportGeoJson: () => void;
 }
 
 const TRIAL_OPTIONS: readonly MonteCarloTrialCount[] = [100, 250, 500, 1000];
@@ -157,6 +171,8 @@ export class SimPanel {
       this.buildOptimizerCard(state),
       this.buildParametersCard(state),
       this.buildResultsCard(state),
+      this.buildSensitivitySweepCard(state),
+      this.buildExportDataCard(state),
     );
 
     frag.append(wrap);
@@ -940,6 +956,43 @@ export class SimPanel {
       empty.textContent =
         'Tap Run Trials to execute seeded Monte Carlo engagements across terrain-masked lock windows, SAM channels, and magazines.';
       wrap.append(empty);
+
+      if (state.abBaseline) {
+        const pinnedRow = document.createElement('div');
+        pinnedRow.className = 'space-y-1.5 pt-2 border-t panel-divider';
+        const tag = document.createElement('div');
+        tag.className = 'font-mono-tabular text-[10px] text-cyan-300 truncate';
+        tag.textContent = `Pinned A: ${state.abBaseline.configTag}`;
+
+        const btnRow = document.createElement('div');
+        btnRow.className = 'flex items-center gap-1.5';
+
+        const cmpBtn = document.createElement('button');
+        cmpBtn.id = `${this.scope}-sim-compare-b-btn`;
+        cmpBtn.type = 'button';
+        cmpBtn.disabled = state.simRunning || state.waypoints.length < 2;
+        cmpBtn.textContent = `Compare B (Same Seed #${state.abBaseline.seed})`;
+        cmpBtn.className =
+          'flex-1 min-h-[38px] px-2 rounded-lg text-[11px] font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-500/45 hover:bg-emerald-500/30 disabled:opacity-50 cursor-pointer';
+        cmpBtn.addEventListener('click', () => {
+          this.callbacks.onCompareBaselineSameSeed();
+        });
+
+        const clrBtn = document.createElement('button');
+        clrBtn.id = `${this.scope}-sim-clear-baseline-btn`;
+        clrBtn.type = 'button';
+        clrBtn.textContent = 'Clear A';
+        clrBtn.className =
+          'min-h-[38px] px-2 rounded-lg text-[11px] font-medium text-slate-400 bg-slate-800/80 border border-slate-700/50 hover:text-slate-200 cursor-pointer';
+        clrBtn.addEventListener('click', () => {
+          this.callbacks.onClearBaseline();
+        });
+
+        btnRow.append(cmpBtn, clrBtn);
+        pinnedRow.append(tag, btnRow);
+        wrap.append(pinnedRow);
+      }
+
       return wrap;
     }
 
@@ -1153,6 +1206,324 @@ export class SimPanel {
     }
 
     wrap.append(failSec);
+
+    // ── Same-Seed A/B Defense Layout Diff ──────────────────────────────────────
+    const abSection = document.createElement('div');
+    abSection.className = 'space-y-2 pt-2 border-t panel-divider';
+
+    const abBtnRow = document.createElement('div');
+    abBtnRow.className = 'flex items-center gap-1.5';
+
+    const pinBtn = document.createElement('button');
+    pinBtn.id = `${this.scope}-sim-pin-baseline-btn`;
+    pinBtn.type = 'button';
+    pinBtn.textContent = state.abBaseline ? 'Re-Pin Baseline (A)' : 'Pin Baseline (A)';
+    pinBtn.className =
+      'flex-1 min-h-[38px] px-2 rounded-lg text-[11px] font-semibold bg-cyan-500/16 text-cyan-200 border border-cyan-500/40 hover:bg-cyan-500/26 cursor-pointer transition-colors';
+    pinBtn.addEventListener('click', () => {
+      this.callbacks.onPinBaseline();
+    });
+    abBtnRow.append(pinBtn);
+
+    if (state.abBaseline) {
+      const cmpBtn = document.createElement('button');
+      cmpBtn.id = `${this.scope}-sim-compare-b-btn`;
+      cmpBtn.type = 'button';
+      cmpBtn.disabled = state.simRunning || state.waypoints.length < 2;
+      cmpBtn.textContent = `Compare B (#${state.abBaseline.seed})`;
+      cmpBtn.className =
+        'flex-1 min-h-[38px] px-2 rounded-lg text-[11px] font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-500/45 hover:bg-emerald-500/30 disabled:opacity-50 cursor-pointer transition-colors';
+      cmpBtn.addEventListener('click', () => {
+        this.callbacks.onCompareBaselineSameSeed();
+      });
+
+      const clrBtn = document.createElement('button');
+      clrBtn.id = `${this.scope}-sim-clear-baseline-btn`;
+      clrBtn.type = 'button';
+      clrBtn.textContent = 'Clear A';
+      clrBtn.className =
+        'min-h-[38px] px-2 rounded-lg text-[11px] font-medium text-slate-400 bg-slate-800/80 border border-slate-700/50 hover:text-slate-200 cursor-pointer';
+      clrBtn.addEventListener('click', () => {
+        this.callbacks.onClearBaseline();
+      });
+
+      abBtnRow.append(cmpBtn, clrBtn);
+    }
+    abSection.append(abBtnRow);
+
+    if (state.abBaseline) {
+      const base = state.abBaseline;
+      const delta = computeAbComparisonDelta(base, res);
+
+      const abBox = document.createElement('div');
+      abBox.id = `${this.scope}-sim-ab-table`;
+      abBox.className = 'rounded-lg bg-black/35 border border-cyan-500/30 p-2 space-y-1.5';
+
+      const abHead = document.createElement('div');
+      abHead.className = 'flex items-center justify-between gap-1 text-[10px] font-mono-tabular';
+      const baseTag = document.createElement('span');
+      baseTag.className = 'text-cyan-300 font-semibold truncate';
+      baseTag.textContent = `A: ${base.configTag}`;
+      const seedBadge = document.createElement('span');
+      seedBadge.className = delta.sameSeed
+        ? 'shrink-0 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[9px]'
+        : 'shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[9px]';
+      seedBadge.textContent = delta.sameSeed ? `SAME SEED #${base.seed}` : 'DIFF SEED';
+      abHead.append(baseTag, seedBadge);
+      abBox.append(abHead);
+
+      const mkDeltaRow = (
+        metric: string,
+        aText: string,
+        bText: string,
+        dVal: number | null,
+        unit: string,
+        decimals: number,
+      ): HTMLElement => {
+        const row = document.createElement('div');
+        row.className =
+          'flex items-center justify-between gap-2 text-[10px] font-mono-tabular border-t border-slate-800/70 pt-1';
+        const mEl = document.createElement('span');
+        mEl.className = 'text-slate-300 truncate';
+        mEl.textContent = metric;
+
+        const rEl = document.createElement('div');
+        rEl.className = 'flex items-center gap-1.5 shrink-0';
+        const vals = document.createElement('span');
+        vals.className = 'text-slate-400';
+        vals.textContent = `${aText} → ${bText}`;
+
+        const badge = document.createElement('span');
+        if (dVal === null) {
+          badge.className = 'px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 font-semibold';
+          badge.textContent = 'Δ —';
+        } else if (Math.abs(dVal) < 0.005) {
+          badge.className = 'px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-semibold';
+          badge.textContent = `0${unit}`;
+        } else {
+          // Negative B - A = defense improvement across all 5 metrics (incl. Def/Off CER)
+          const improved = dVal < 0;
+          badge.className = improved
+            ? 'px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold'
+            : 'px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold';
+          const sign = dVal > 0 ? '+' : '';
+          badge.textContent = `${sign}${dVal.toFixed(decimals)}${unit}`;
+        }
+        rEl.append(vals, badge);
+        row.append(mEl, rEl);
+        return row;
+      };
+
+      const aCer =
+        base.result.costExchangeRatio !== null ? `${base.result.costExchangeRatio.toFixed(2)}:1` : '—';
+      const bCer = res.costExchangeRatio !== null ? `${res.costExchangeRatio.toFixed(2)}:1` : '—';
+
+      abBox.append(
+        mkDeltaRow(
+          'Penetration Rate',
+          `${base.result.penetrationRatePct.toFixed(1)}%`,
+          `${res.penetrationRatePct.toFixed(1)}%`,
+          delta.penetrationDeltaPct,
+          '%',
+          1,
+        ),
+        mkDeltaRow(
+          'Mission-Kill Risk',
+          `${base.result.missionKillRatePct.toFixed(1)}%`,
+          `${res.missionKillRatePct.toFixed(1)}%`,
+          delta.missionKillDeltaPct,
+          '%',
+          1,
+        ),
+        mkDeltaRow(
+          'Mean Interceptors',
+          `${base.result.meanInterceptorsFired.toFixed(1)}`,
+          `${res.meanInterceptorsFired.toFixed(1)}`,
+          delta.interceptorsDelta,
+          '',
+          1,
+        ),
+        mkDeltaRow(
+          'Radars Suppressed',
+          `${(base.result.radarsSuppressedMean ?? 0).toFixed(2)}`,
+          `${(res.radarsSuppressedMean ?? 0).toFixed(2)}`,
+          delta.suppressedRadarsDelta,
+          '',
+          2,
+        ),
+        mkDeltaRow(
+          'Cost-Exchange (D:O)',
+          aCer,
+          bCer,
+          delta.costExchangeDelta,
+          '',
+          2,
+        ),
+      );
+      abSection.append(abBox);
+    }
+
+    wrap.append(abSection);
     return wrap;
+  }
+
+  private buildSensitivitySweepCard(state: ScenarioState): HTMLElement {
+    const card = document.createElement('div');
+    card.id = `${this.scope}-sweep-card`;
+    card.className = 'rounded-xl bg-slate-900/75 border border-slate-700/50 p-3 space-y-2.5';
+
+    const header = document.createElement('div');
+    header.className = 'flex items-center justify-between gap-2';
+    const title = document.createElement('span');
+    title.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-cyan-300';
+    title.textContent = 'Parametric Sensitivity Sweep';
+    header.append(title);
+
+    if (state.sweepResult && state.sweepStale) {
+      const stale = document.createElement('span');
+      stale.id = `${this.scope}-sweep-stale-badge`;
+      stale.className =
+        'px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/45 text-[9px] font-semibold text-amber-200';
+      stale.textContent = 'Outdated';
+      header.append(stale);
+    } else if (state.sweepResult) {
+      const meta = document.createElement('span');
+      meta.className = 'font-mono-tabular text-[10px] text-slate-400';
+      meta.textContent = `${state.sweepResult.trialsPerPoint}t/pt · ${state.sweepResult.computeTimeMs}ms`;
+      header.append(meta);
+    }
+
+    // 3-button Axis selector
+    const axisGrid = document.createElement('div');
+    axisGrid.className = 'grid grid-cols-3 gap-1';
+    const axes: readonly { readonly id: SensitivitySweepAxis; readonly label: string }[] = [
+      { id: 'altitude', label: 'Altitude (AGL)' },
+      { id: 'salvo', label: 'Salvo Size' },
+      { id: 'rcs', label: 'Target RCS' },
+    ];
+    for (const ax of axes) {
+      const btn = document.createElement('button');
+      btn.id = `${this.scope}-sweep-axis-${ax.id}`;
+      btn.type = 'button';
+      const active = state.sweepAxis === ax.id;
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.textContent = ax.label;
+      btn.className = active
+        ? 'min-h-[38px] px-1.5 rounded-lg text-[11px] font-semibold bg-cyan-500/20 text-cyan-200 border border-cyan-500/45 cursor-pointer'
+        : 'min-h-[38px] px-1.5 rounded-lg text-[11px] font-medium text-slate-300 bg-slate-800/75 border border-slate-700/50 hover:text-white cursor-pointer';
+      btn.addEventListener('click', () => {
+        this.callbacks.onUpdateSweepConfig({ axis: ax.id });
+      });
+      axisGrid.append(btn);
+    }
+
+    // Trials-per-point + Run Sweep row
+    const actionRow = document.createElement('div');
+    actionRow.className = 'flex items-center gap-1.5';
+
+    const trialsWrap = document.createElement('div');
+    trialsWrap.className = 'grid grid-cols-3 gap-1 shrink-0';
+    for (const count of [30, 50, 100]) {
+      const tBtn = document.createElement('button');
+      tBtn.id = `${this.scope}-sweep-trials-${count}`;
+      tBtn.type = 'button';
+      const active = state.sweepTrialsPerPoint === count;
+      tBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      tBtn.textContent = `${count}t`;
+      tBtn.className = active
+        ? 'min-h-[40px] px-2 rounded-lg font-mono-tabular text-[11px] font-semibold bg-emerald-500/20 text-emerald-200 border border-emerald-500/45 cursor-pointer'
+        : 'min-h-[40px] px-2 rounded-lg font-mono-tabular text-[11px] text-slate-400 bg-slate-800/75 border border-slate-700/50 hover:text-slate-200 cursor-pointer';
+      tBtn.addEventListener('click', () => {
+        this.callbacks.onUpdateSweepConfig({ trialsPerPoint: count });
+      });
+      trialsWrap.append(tBtn);
+    }
+
+    const hasRoute = state.waypoints.length >= 2;
+    const runSweepBtn = document.createElement('button');
+    runSweepBtn.id = `${this.scope}-sweep-run-btn`;
+    runSweepBtn.type = 'button';
+    runSweepBtn.disabled = state.sweepRunning || !hasRoute;
+    runSweepBtn.textContent = state.sweepRunning
+      ? (state.sweepProgressText ?? 'Sweeping…')
+      : !hasRoute
+        ? 'Plot Route First'
+        : 'Run Sweep';
+    runSweepBtn.className =
+      'flex-1 min-h-[40px] px-2.5 rounded-lg text-xs font-semibold bg-cyan-500/20 text-cyan-100 border border-cyan-400/50 hover:bg-cyan-500/30 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors';
+    runSweepBtn.addEventListener('click', () => {
+      this.callbacks.onRunSensitivitySweep();
+    });
+
+    actionRow.append(trialsWrap, runSweepBtn);
+    card.append(header, axisGrid, actionRow);
+
+    if (state.sweepResult) {
+      card.append(buildSensitivitySweepChart(state.sweepResult, this.scope));
+    }
+
+    return card;
+  }
+
+  private buildExportDataCard(state: ScenarioState): HTMLElement {
+    const card = document.createElement('div');
+    card.id = `${this.scope}-export-data-card`;
+    card.className = 'rounded-xl bg-slate-900/75 border border-slate-700/50 p-3 space-y-2';
+
+    const header = document.createElement('div');
+    header.className = 'flex items-center justify-between gap-2';
+    const title = document.createElement('span');
+    title.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-300';
+    title.textContent = 'Export Research Data';
+    const sub = document.createElement('span');
+    sub.className = 'font-mono-tabular text-[10px] text-slate-500';
+    sub.textContent = 'R · Python · QGIS';
+    header.append(title, sub);
+
+    const grid = document.createElement('div');
+    grid.className = 'grid grid-cols-3 gap-1.5';
+
+    const mkExportBtn = (
+      id: string,
+      label: string,
+      titleAttr: string,
+      onClick: () => void,
+    ): HTMLButtonElement => {
+      const btn = document.createElement('button');
+      btn.id = id;
+      btn.type = 'button';
+      btn.title = titleAttr;
+      btn.textContent = label;
+      btn.className =
+        'min-h-[44px] px-2 rounded-lg font-mono-tabular text-[11px] font-semibold bg-slate-800/90 text-slate-100 border border-slate-600/55 hover:border-emerald-400/60 hover:text-emerald-200 cursor-pointer transition-colors';
+      btn.addEventListener('click', onClick);
+      return btn;
+    };
+
+    const csvLabel = state.sweepResult ? 'Sweep CSV' : 'Trials CSV';
+    const csvTip = state.sweepResult
+      ? 'Download tidy sensitivity sweep table (blindspot-sweep.csv)'
+      : 'Download tidy per-trial Monte Carlo table (blindspot-trials.csv)';
+
+    grid.append(
+      mkExportBtn(`${this.scope}-export-csv-btn`, csvLabel, csvTip, () =>
+        this.callbacks.onExportCsv(),
+      ),
+      mkExportBtn(
+        `${this.scope}-export-json-btn`,
+        'JSON',
+        'Download reproducible study bundle (blindspot-report.json)',
+        () => this.callbacks.onExportJson(),
+      ),
+      mkExportBtn(
+        `${this.scope}-export-geojson-btn`,
+        'GeoJSON',
+        'Download RFC 7946 GIS layers for QGIS (blindspot-layers.geojson)',
+        () => this.callbacks.onExportGeoJson(),
+      ),
+    );
+
+    card.append(header, grid);
+    return card;
   }
 }

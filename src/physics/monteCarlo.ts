@@ -8,6 +8,7 @@ import type {
   GeoPoint,
   MonteCarloConfig,
   MonteCarloResult,
+  MonteCarloTrialRecord,
   PathAnalysisResult,
   PathSample,
   RadarBand,
@@ -60,6 +61,7 @@ export interface MonteCarloRunOptions {
   readonly atmosphere?: AtmospherePreset;
   readonly standoffJammer?: StandoffJammer | null;
   readonly selfProtectionJamming?: boolean;
+  readonly includeTrialRecords?: boolean;
   readonly shouldCancel?: () => boolean;
   readonly onProgress?: (completedTrials: number, totalTrials: number) => void;
 }
@@ -631,6 +633,8 @@ export function runMonteCarloSimulation(
   let totalDefenseCostUsdK = 0;
   let totalOffenseCostUsdK = 0;
   let totalRadarsSuppressed = 0;
+  const recordTrials = options?.includeTrialRecords !== false;
+  const trialRecords: MonteCarloTrialRecord[] | undefined = recordTrials ? [] : undefined;
 
   const failureCounts: Record<FailureReasonKey, number> = {
     terrain_remask: 0,
@@ -686,6 +690,7 @@ export function runMonteCarloSimulation(
 
     let trialRealLeakers = 0;
     let trialRealKilled = 0;
+    let trialInterceptorsFired = 0;
     let trialDefenseCost = 0;
 
     // ── Phase 1: TOT-Synchronized SEAD ARM Escort Wave (arriving 10–35 s ahead of main raid) ──
@@ -739,6 +744,7 @@ export function runMonteCarloSimulation(
           const rounds = config.doctrine === 'shoot_shoot_look' && ammoLeft >= 2 ? 2 : 1;
           remainingAmmo[bIdx] = ammoLeft - rounds;
           batteryInterceptorsFired[bIdx] = (batteryInterceptorsFired[bIdx] ?? 0) + rounds;
+          trialInterceptorsFired += rounds;
           totalInterceptorsFired += rounds;
           trialDefenseCost += rounds * b.radar.interceptorCostUsdK;
 
@@ -946,6 +952,7 @@ export function runMonteCarloSimulation(
 
         batteryInterceptorsFired[win.batteryIndex] =
           (batteryInterceptorsFired[win.batteryIndex] ?? 0) + roundsFired;
+        trialInterceptorsFired += roundsFired;
         totalInterceptorsFired += roundsFired;
         trialDefenseCost += roundsFired * battery.radar.interceptorCostUsdK;
 
@@ -991,8 +998,21 @@ export function runMonteCarloSimulation(
       missionKillTrials += 1;
     }
 
+    let trialSuppressedCount = 0;
     for (let i = 0; i < trialSuppressedMask.length; i++) {
-      totalRadarsSuppressed += trialSuppressedMask[i] ?? 0;
+      const s = trialSuppressedMask[i] ?? 0;
+      trialSuppressedCount += s;
+      totalRadarsSuppressed += s;
+    }
+
+    if (trialRecords) {
+      trialRecords.push({
+        trial: trialIdx + 1,
+        leakers: trialRealLeakers,
+        missionKilled: trialRealLeakers >= missionKillThreshold,
+        interceptorsFired: trialInterceptorsFired,
+        radarsSuppressed: trialSuppressedCount,
+      });
     }
 
     totalDefenseCostUsdK += trialDefenseCost;
@@ -1086,6 +1106,7 @@ export function runMonteCarloSimulation(
     effectiveKeepOutKm,
     radarsSuppressedMean: Number((totalRadarsSuppressed / trials).toFixed(2)),
     ewBurnThroughDegradationPct,
+    ...(trialRecords ? { trialRecords } : {}),
     computeTimeMs,
   };
 }

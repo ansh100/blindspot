@@ -20,6 +20,7 @@ import type {
   MonteCarloConfig,
   OptimizedSiteCandidate,
   RadarPresetId,
+  SensitivitySweepAxis,
   StandoffJammer,
   TargetProfile,
   ThreatPresetId,
@@ -137,6 +138,17 @@ export interface TacticalShellCallbacks {
   readonly onUpdateSimConfig: (patch: Partial<MonteCarloConfig>) => void;
   readonly onRandomizeSeed: () => void;
   readonly onRunSimulation: () => void;
+  readonly onPinBaseline: () => void;
+  readonly onClearBaseline: () => void;
+  readonly onCompareBaselineSameSeed: () => void;
+  readonly onUpdateSweepConfig: (patch: {
+    readonly axis?: SensitivitySweepAxis;
+    readonly trialsPerPoint?: number;
+  }) => void;
+  readonly onRunSensitivitySweep: () => void;
+  readonly onExportCsv: () => void;
+  readonly onExportJson: () => void;
+  readonly onExportGeoJson: () => void;
   readonly onShare: () => void;
   readonly onExportCard: () => void;
   readonly onOpenInfo: () => void;
@@ -250,6 +262,14 @@ export class TacticalShell {
       onUpdateSimConfig: callbacks.onUpdateSimConfig,
       onRandomizeSeed: callbacks.onRandomizeSeed,
       onRunSimulation: callbacks.onRunSimulation,
+      onPinBaseline: callbacks.onPinBaseline,
+      onClearBaseline: callbacks.onClearBaseline,
+      onCompareBaselineSameSeed: callbacks.onCompareBaselineSameSeed,
+      onUpdateSweepConfig: callbacks.onUpdateSweepConfig,
+      onRunSensitivitySweep: callbacks.onRunSensitivitySweep,
+      onExportCsv: callbacks.onExportCsv,
+      onExportJson: callbacks.onExportJson,
+      onExportGeoJson: callbacks.onExportGeoJson,
     };
 
     this.desktopRadarPanel = new RadarPanel('desktop', radarCallbacks);

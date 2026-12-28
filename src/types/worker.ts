@@ -13,13 +13,21 @@ import type {
   KeepOutMode,
   MonteCarloConfig,
   MonteCarloResult,
+  SensitivitySweepConfig,
+  SensitivitySweepResult,
   SiteOptimizerConfig,
   SiteOptimizerResult,
   VulnerabilityRoseResult,
 } from './simulation';
 
 export type ViewshedQuality = 'preview' | 'full';
-export type WorkerChannel = 'viewshed' | 'path' | 'simulation' | 'rose' | 'optimizer';
+export type WorkerChannel =
+  | 'viewshed'
+  | 'path'
+  | 'simulation'
+  | 'rose'
+  | 'optimizer'
+  | 'sweep';
 
 export type WorkerRequest =
   | {
@@ -89,6 +97,20 @@ export type WorkerRequest =
       readonly selfProtectionJamming?: boolean;
     }
   | {
+      readonly type: 'RUN_SENSITIVITY_SWEEP';
+      readonly requestId: number;
+      readonly radars: readonly RadarSite[];
+      readonly target: TargetProfile;
+      readonly threat: ThreatProfile;
+      readonly waypoints: readonly GeoPoint[];
+      readonly defendedTarget: DefendedTarget | null;
+      readonly baseSimConfig: MonteCarloConfig;
+      readonly sweepConfig: SensitivitySweepConfig;
+      readonly atmosphere?: AtmospherePreset;
+      readonly standoffJammer?: StandoffJammer | null;
+      readonly selfProtectionJamming?: boolean;
+    }
+  | {
       readonly type: 'CANCEL';
       readonly requestId: number;
       readonly channel: WorkerChannel | 'all';
@@ -108,7 +130,8 @@ export type WorkerResponse =
         | 'compositing'
         | 'simulating'
         | 'scanning_rose'
-        | 'optimizing';
+        | 'optimizing'
+        | 'sweeping';
       readonly completed: number;
       readonly total: number;
     }
@@ -141,6 +164,11 @@ export type WorkerResponse =
       readonly type: 'OPTIMIZER_RESULT';
       readonly requestId: number;
       readonly result: SiteOptimizerResult;
+    }
+  | {
+      readonly type: 'SENSITIVITY_SWEEP_RESULT';
+      readonly requestId: number;
+      readonly result: SensitivitySweepResult;
     }
   | {
       readonly type: 'CANCELLED';

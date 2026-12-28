@@ -23,7 +23,13 @@ import {
   haversineDistanceMeters,
   initialBearingDeg,
 } from '../physics/radarMath';
+import {
+  DEFAULT_SWEEP_TRIALS_PER_POINT,
+  MAX_SWEEP_TRIALS_PER_POINT,
+  MIN_SWEEP_TRIALS_PER_POINT,
+} from '../physics/sensitivitySweep';
 import type {
+  AbComparisonBaseline,
   AltitudeReference,
   AtmospherePreset,
   DecodedScenario,
@@ -39,6 +45,8 @@ import type {
   PathAnalysisResult,
   RadarPresetId,
   RadarSite,
+  SensitivitySweepAxis,
+  SensitivitySweepResult,
   SiteOptimizerResult,
   StandoffJammer,
   TargetProfile,
@@ -140,6 +148,13 @@ export interface ScenarioState {
   readonly optimizerResult: SiteOptimizerResult | null;
   readonly optimizerRunning: boolean;
   readonly optimizerProgressText: string | null;
+  readonly sweepAxis: SensitivitySweepAxis;
+  readonly sweepTrialsPerPoint: number;
+  readonly sweepResult: SensitivitySweepResult | null;
+  readonly sweepStale: boolean;
+  readonly sweepRunning: boolean;
+  readonly sweepProgressText: string | null;
+  readonly abBaseline: AbComparisonBaseline | null;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -227,6 +242,13 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     optimizerResult: null,
     optimizerRunning: false,
     optimizerProgressText: null,
+    sweepAxis: 'salvo',
+    sweepTrialsPerPoint: DEFAULT_SWEEP_TRIALS_PER_POINT,
+    sweepResult: null,
+    sweepStale: false,
+    sweepRunning: false,
+    sweepProgressText: null,
+    abBaseline: null,
   };
 }
 
@@ -278,6 +300,13 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
     optimizerResult: null,
     optimizerRunning: false,
     optimizerProgressText: null,
+    sweepAxis: 'salvo',
+    sweepTrialsPerPoint: DEFAULT_SWEEP_TRIALS_PER_POINT,
+    sweepResult: null,
+    sweepStale: false,
+    sweepRunning: false,
+    sweepProgressText: null,
+    abBaseline: null,
   };
 }
 
@@ -409,13 +438,22 @@ function nextUniqueLabel(radars: readonly RadarSite[], presetId: RadarPresetId):
  * results as outdated and clears optimizer candidate pins whenever scenario geometry changes.
  */
 export function invalidateRoseAndOptimizer(state: ScenarioState): ScenarioState {
-  if (!state.roseResult && !state.optimizerResult && !state.roseStale && !state.simResult && !state.simStale) {
+  if (
+    !state.roseResult &&
+    !state.optimizerResult &&
+    !state.roseStale &&
+    !state.simResult &&
+    !state.simStale &&
+    !state.sweepResult &&
+    !state.sweepStale
+  ) {
     return state;
   }
   return {
     ...state,
     roseStale: state.roseResult !== null,
     simStale: state.simResult !== null,
+    sweepStale: state.sweepResult !== null,
     optimizerResult: null,
   };
 }
@@ -549,6 +587,7 @@ export function addWaypointToState(state: ScenarioState, position: GeoPoint): Sc
     playbackProgress: 0,
     isPlaying: false,
     simStale: state.simResult !== null,
+    sweepStale: state.sweepResult !== null,
   };
 }
 
@@ -564,6 +603,8 @@ export function undoWaypointInState(state: ScenarioState): ScenarioState {
     playbackProgress: 0,
     isPlaying: false,
     simStale: state.simResult !== null,
+    sweepResult: nextWaypoints.length < 2 ? null : state.sweepResult,
+    sweepStale: nextWaypoints.length >= 2 && state.sweepResult !== null,
   };
 }
 
@@ -576,6 +617,8 @@ export function clearWaypointsInState(state: ScenarioState): ScenarioState {
     playbackProgress: 0,
     isPlaying: false,
     simStale: state.simResult !== null,
+    sweepResult: null,
+    sweepStale: false,
   };
 }
 
@@ -587,6 +630,8 @@ export function resetWaypointsToHotspotDefault(state: ScenarioState): ScenarioSt
     isPlaying: false,
     simResult: null,
     simStale: false,
+    sweepResult: null,
+    sweepStale: false,
   };
 }
 
@@ -600,6 +645,8 @@ export function selectDefendedTargetInState(
     defendedTargetId: safeId,
     simResult: null,
     simStale: false,
+    sweepResult: null,
+    sweepStale: false,
     roseResult: safeId === state.defendedTargetId ? state.roseResult : null,
     roseStale: false,
     optimizerResult: null,
@@ -809,9 +856,93 @@ export function updateSimConfigInState(
       networkedIaccs,
       seadArmCount,
     },
+    sweepStale: state.sweepResult !== null,
   };
 
   return keepOutChanged || iaccsChanged ? invalidateRoseAndOptimizer(updated) : updated;
+}
+
+/**
+ * Updates active sensitivity sweep axis or trials-per-point setting.
+ */
+export function updateSweepConfigInState(
+  state: ScenarioState,
+  patch: { readonly axis?: SensitivitySweepAxis; readonly trialsPerPoint?: number },
+): ScenarioState {
+  const nextAxis = patch.axis ?? state.sweepAxis;
+  const nextTrials =
+    patch.trialsPerPoint !== undefined
+      ? Math.round(clamp(patch.trialsPerPoint, MIN_SWEEP_TRIALS_PER_POINT, MAX_SWEEP_TRIALS_PER_POINT))
+      : state.sweepTrialsPerPoint;
+  const changed = nextAxis !== state.sweepAxis || nextTrials !== state.sweepTrialsPerPoint;
+  return {
+    ...state,
+    sweepAxis: nextAxis,
+    sweepTrialsPerPoint: nextTrials,
+    sweepStale: changed ? state.sweepResult !== null : state.sweepStale,
+  };
+}
+
+/**
+ * Generates a concise tactical tag summarizing the pinned A-baseline configuration.
+ */
+export function buildBaselineConfigTag(state: ScenarioState): string {
+  const enabledRadars = state.radars.filter((r) => r.enabled);
+  const groundSams = enabledRadars.filter((r) => {
+    const cat = RADAR_PRESETS[r.presetId].category;
+    return cat !== 'ewr' && cat !== 'airborne';
+  });
+  const anyAmbush = groundSams.some((r) => r.emconMode === 'ambush');
+  const allAmbush = groundSams.length > 0 && groundSams.every((r) => r.emconMode === 'ambush');
+  const emconTag = allAmbush ? 'Ambush' : anyAmbush ? 'Mixed EMCON' : 'Always-On';
+
+  const parts: string[] = [
+    `${enabledRadars.length} site${enabledRadars.length === 1 ? '' : 's'}`,
+    state.networkedIaccs ? 'IACCS ON' : 'IACCS OFF',
+    emconTag,
+  ];
+  if (state.standoffJammer.enabled) parts.push('SOJ');
+  if (state.selfProtectionJamming) parts.push('SPJ');
+  if ((state.simConfig.seadArmCount ?? 0) > 0) parts.push(`${state.simConfig.seadArmCount} SEAD`);
+  if (state.atmosphere === 'maritime_ducting') parts.push('Ducting');
+  if (state.atmosphere === 'monsoon_rain') parts.push('Rain');
+  return parts.join(' · ');
+}
+
+/**
+ * Pins the current Monte Carlo result as Baseline (A) for same-seed A/B layout comparison.
+ */
+export function pinAbBaselineInState(state: ScenarioState): ScenarioState {
+  if (!state.simResult) {
+    return state;
+  }
+  const activeRadarCount = state.radars.filter((r) => r.enabled).length;
+  const baseline: AbComparisonBaseline = {
+    pinnedAtIso: new Date().toISOString(),
+    seed: state.simResult.seed >>> 0,
+    configTag: buildBaselineConfigTag(state),
+    result: state.simResult,
+    activeRadarCount,
+    networkedIaccs: state.networkedIaccs,
+    atmosphere: state.atmosphere,
+    sojEnabled: state.standoffJammer.enabled,
+    spjEnabled: state.selfProtectionJamming,
+    seadArmCount: state.simConfig.seadArmCount ?? 0,
+  };
+  return {
+    ...state,
+    abBaseline: baseline,
+  };
+}
+
+export function clearAbBaselineInState(state: ScenarioState): ScenarioState {
+  if (!state.abBaseline) {
+    return state;
+  }
+  return {
+    ...state,
+    abBaseline: null,
+  };
 }
 
 /**

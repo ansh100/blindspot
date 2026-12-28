@@ -150,6 +150,7 @@ async function main() {
     desktopContext = await browser.newContext({
       viewport: { width: 1280, height: 800 },
       permissions: ['clipboard-read', 'clipboard-write'],
+      acceptDownloads: true,
     });
     desktopPage = await desktopContext.newPage();
     attachErrorCollectors(desktopPage, errors, 'desktop');
@@ -512,13 +513,26 @@ async function main() {
           `Mobile Target tab horizontal overflow: ${targetOverflow.scrollWidth} > ${targetOverflow.innerWidth}`,
         );
 
-        // Sim tab: Keep-Out button, Raid Size, Decoys & SEAD ARMs sliders, zero overflow, slider DOM identity
+        // Sim tab: Keep-Out button, Raid Size, Decoys, SEAD ARMs sliders, Sweep & Export cards, zero overflow
         await mobilePage.click('#mobile-tab-simulate');
         await mobilePage.selectOption('#mobile-sim-target-select', 'chabua_afs');
         await mobilePage.waitForSelector('#mobile-sim-keepout-toggle', { state: 'visible', timeout: 10_000 });
         await mobilePage.waitForSelector('#mobile-sim-raid-slider', { state: 'visible', timeout: 10_000 });
         await mobilePage.waitForSelector('#mobile-sim-decoy-slider', { state: 'visible', timeout: 10_000 });
         await mobilePage.waitForSelector('#mobile-sim-sead-slider', { state: 'visible', timeout: 10_000 });
+        await mobilePage.waitForSelector('#mobile-sweep-card', { state: 'visible', timeout: 10_000 });
+        await mobilePage.waitForSelector('#mobile-export-data-card', { state: 'visible', timeout: 10_000 });
+
+        const exportHeights = await mobilePage.evaluate(() =>
+          ['mobile-export-csv-btn', 'mobile-export-json-btn', 'mobile-export-geojson-btn'].map((id) => {
+            const el = document.getElementById(id);
+            return el ? Math.round(el.getBoundingClientRect().height) : 0;
+          }),
+        );
+        assert(
+          exportHeights.every((h) => h >= 44),
+          `Expected mobile export buttons >= 44px touch targets, got ${JSON.stringify(exportHeights)}`,
+        );
 
         const simOverflow = await mobilePage.evaluate(() => ({
           scrollWidth: document.documentElement.scrollWidth,
@@ -561,10 +575,113 @@ async function main() {
         });
         assert(sliderDrag.ok, `Mobile slider DOM stability failed: ${JSON.stringify(sliderDrag)}`);
 
-        return `390x844 overflow=0 (Target ${targetOverflow.scrollWidth}px, Sim ${simOverflow.scrollWidth}px); Raid & SEAD sliders isConnected=true`;
+        return `390x844 overflow=0 (Target ${targetOverflow.scrollWidth}px, Sim ${simOverflow.scrollWidth}px); Raid & SEAD sliders isConnected=true; export btns >=44px`;
       } finally {
         await mobileContext.close();
       }
+    });
+
+    // ── Check 8: M11 Sensitivity Sweep, Same-Seed A/B Diff & Research Exports ─
+    await runCheck(8, 'M11 Sensitivity Sweep, A/B Diff & Research Exports', async () => {
+      const page = desktopPage;
+      await page.click('#desktop-tab-simulate');
+      await page.waitForSelector('#desktop-sim-pin-baseline-btn', { state: 'visible', timeout: 10_000 });
+
+      // 1. Pin Baseline (A), modify EMCON (Ambush -> Always-On), and Compare B on same seed
+      await page.click('#desktop-sim-pin-baseline-btn');
+      await page.waitForSelector('#desktop-sim-compare-b-btn', { state: 'visible', timeout: 10_000 });
+      await page.click('#desktop-sim-emcon-all-toggle');
+      await page.click('#desktop-sim-compare-b-btn');
+      await waitForSimResults(page);
+
+      const abText = (await page.locator('#desktop-sim-ab-table').textContent()) || '';
+      assert(abText.includes('SAME SEED #'), `Expected SAME SEED badge in A/B table, got "${abText}"`);
+      for (const metric of [
+        'Penetration Rate',
+        'Mission-Kill Risk',
+        'Mean Interceptors',
+        'Radars Suppressed',
+        'Cost-Exchange (D:O)',
+      ]) {
+        assert(abText.includes(metric), `Missing "${metric}" row in A/B delta table`);
+      }
+
+      // 2. Run 8-point Salvo Size Sensitivity Sweep & verify SVG chart
+      await page.click('#desktop-sweep-axis-salvo');
+      await page.click('#desktop-sweep-run-btn');
+      await page.waitForSelector('#desktop-sweep-svg', { state: 'visible', timeout: 35_000 });
+
+      const sweepChartCheck = await page.evaluate(() => {
+        const dots = document.querySelectorAll('#desktop-sweep-svg circle[data-sweep-index]');
+        const ciBand = document.getElementById('desktop-sweep-ci-band');
+        const readout = document.getElementById('desktop-sweep-readout')?.textContent?.trim() || '';
+        const csvLabel = document.getElementById('desktop-export-csv-btn')?.textContent?.trim() || '';
+        return {
+          dotCount: dots.length,
+          hasCiBand: Boolean(ciBand && ciBand.getAttribute('points')?.length),
+          readout,
+          csvLabel,
+        };
+      });
+      assert(
+        sweepChartCheck.dotCount === 8,
+        `Expected 8 Salvo sweep SVG points, got ${sweepChartCheck.dotCount}`,
+      );
+      assert(sweepChartCheck.hasCiBand, 'Missing shaded 95% Wilson CI polygon band in sweep SVG');
+      assert(sweepChartCheck.readout.length > 10, 'Sweep point readout is empty');
+      assert(
+        sweepChartCheck.csvLabel === 'Sweep CSV',
+        `Expected CSV button label "Sweep CSV" after sweep, got "${sweepChartCheck.csvLabel}"`,
+      );
+
+      // 3. Validate CSV, JSON & RFC 7946 GeoJSON downloads
+      const captureDownloadText = async (selector) => {
+        const [download] = await Promise.all([
+          page.waitForEvent('download', { timeout: 15_000 }),
+          page.click(selector),
+        ]);
+        const filePath = await download.path();
+        assert(Boolean(filePath), `Download path missing for ${selector}`);
+        const text = fs.readFileSync(filePath, 'utf8');
+        return { filename: download.suggestedFilename(), text };
+      };
+
+      const csvDl = await captureDownloadText('#desktop-export-csv-btn');
+      const csvLines = csvDl.text.trim().split(/\r?\n/);
+      assert(
+        csvDl.filename === 'blindspot-sweep.csv' && csvLines.length === 9,
+        `Unexpected sweep CSV: filename=${csvDl.filename}, lines=${csvLines.length}`,
+      );
+
+      const jsonDl = await captureDownloadText('#desktop-export-json-btn');
+      const report = JSON.parse(jsonDl.text);
+      assert(
+        report.schemaVersion === 'blindspot-study-v2' &&
+          report.sensitivitySweep?.points?.length === 8 &&
+          report.abComparison?.delta?.sameSeed === true,
+        `Invalid JSON report bundle: schema=${report.schemaVersion}`,
+      );
+
+      const geoDl = await captureDownloadText('#desktop-export-geojson-btn');
+      const fc = JSON.parse(geoDl.text);
+      assert(fc.type === 'FeatureCollection' && Array.isArray(fc.features), 'Invalid GeoJSON FeatureCollection');
+      const layers = new Set(fc.features.map((f) => f.properties?.layer));
+      for (const reqLayer of ['radar_site', 'radar_envelope', 'defended_target', 'keepout_ring', 'attack_route', 'soj_strobe']) {
+        assert(layers.has(reqLayer), `GeoJSON missing required layer "${reqLayer}"`);
+      }
+      for (const f of fc.features) {
+        if (f.geometry?.type === 'Polygon') {
+          const ring = f.geometry.coordinates?.[0] || [];
+          assert(
+            ring.length >= 4 &&
+              ring[0][0] === ring[ring.length - 1][0] &&
+              ring[0][1] === ring[ring.length - 1][1],
+            `Unclosed RFC 7946 Polygon ring in layer "${f.properties?.layer}"`,
+          );
+        }
+      }
+
+      return `A/B diff (5 metrics, same seed) | Salvo SVG (8 pts + CI) | CSV (9 lines), JSON v2, GeoJSON (${fc.features.length} features)`;
     });
   } finally {
     if (desktopContext) {

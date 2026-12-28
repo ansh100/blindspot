@@ -76,6 +76,14 @@ export interface BatteryKillSummary {
   readonly meanInterceptorsFired: number;
 }
 
+export interface MonteCarloTrialRecord {
+  readonly trial: number;
+  readonly leakers: number;
+  readonly missionKilled: boolean;
+  readonly interceptorsFired: number;
+  readonly radarsSuppressed: number;
+}
+
 export interface MonteCarloResult {
   readonly trials: number;
   readonly seed: number;
@@ -104,7 +112,64 @@ export interface MonteCarloResult {
   readonly effectiveKeepOutKm?: number;
   readonly radarsSuppressedMean?: number;
   readonly ewBurnThroughDegradationPct?: number;
+  readonly trialRecords?: readonly MonteCarloTrialRecord[];
   readonly computeTimeMs: number;
+}
+
+export type SensitivitySweepAxis = 'altitude' | 'salvo' | 'rcs';
+
+export interface SensitivitySweepConfig {
+  readonly axis: SensitivitySweepAxis;
+  readonly trialsPerPoint: number; // 30..100 (default 50)
+  readonly values?: readonly number[];
+}
+
+export interface SensitivitySweepPoint {
+  readonly axisValue: number;
+  readonly label: string;
+  readonly penetrationRatePct: number;
+  readonly penetrationCi95: WilsonInterval;
+  readonly missionKillRatePct: number;
+  readonly missionKillCi95: WilsonInterval;
+  readonly meanInterceptorsFired: number;
+  readonly meanLeakersPerTrial: number;
+  readonly radarsSuppressedMean: number;
+  readonly costExchangeRatio: number | null;
+}
+
+export interface SensitivitySweepResult {
+  readonly axis: SensitivitySweepAxis;
+  readonly axisLabel: string;
+  readonly trialsPerPoint: number;
+  readonly seed: number;
+  readonly points: readonly SensitivitySweepPoint[];
+  readonly thresholdKneeIndex: number | null;
+  readonly thresholdKneeLabel: string | null;
+  readonly computeTimeMs: number;
+}
+
+export interface AbComparisonBaseline {
+  readonly pinnedAtIso: string;
+  readonly seed: number;
+  readonly configTag: string;
+  readonly result: MonteCarloResult;
+  readonly activeRadarCount: number;
+  readonly networkedIaccs: boolean;
+  readonly atmosphere: import('./domain').AtmospherePreset;
+  readonly sojEnabled: boolean;
+  readonly spjEnabled: boolean;
+  readonly seadArmCount: number;
+}
+
+export interface AbComparisonDelta {
+  /** Signed B - A differences; negative values represent defense improvements for all 5 metrics. */
+  readonly penetrationDeltaPct: number;
+  readonly missionKillDeltaPct: number;
+  readonly interceptorsDelta: number;
+  readonly suppressedRadarsDelta: number;
+  /** Defense/Offense ratio delta (B - A). Negative = cheaper defense per offense dollar (improvement). */
+  readonly costExchangeDelta: number | null;
+  readonly sameSeed: boolean;
 }
 
 export type BearingStatus = 'defended' | 'marginal' | 'blind';

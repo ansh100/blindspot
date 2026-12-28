@@ -22,12 +22,14 @@ import {
 import {
   addRadarToState,
   addWaypointToState,
+  clearAbBaselineInState,
   clearWaypointsInState,
   createInitialScenarioState,
   createScenarioStateFromDecoded,
   deleteRadarFromState,
   deployOptimizedCandidateInState,
   invalidateRoseAndOptimizer,
+  pinAbBaselineInState,
   type PlaybackSpeed,
   quickDeployDefenseForTarget,
   type RadarPatch,
@@ -44,6 +46,7 @@ import {
   updateRadarInState,
   updateSimConfigInState,
   updateStandoffJammerInState,
+  updateSweepConfigInState,
 } from './state/store';
 import type {
   AtmospherePreset,
@@ -55,6 +58,7 @@ import type {
   MonteCarloConfig,
   OptimizedSiteCandidate,
   RadarPresetId,
+  SensitivitySweepAxis,
   StandoffJammer,
   TargetProfile,
   ThreatPresetId,
@@ -68,6 +72,13 @@ import { ProfileChart } from './ui/profileChart';
 import { TacticalShell } from './ui/shell';
 import type { OriginPlotChoice } from './ui/simPanel';
 import { ToastBanner } from './ui/toast';
+import {
+  buildScenarioGeoJson,
+  buildStudyReportJson,
+  buildSweepCsv,
+  buildTrialsCsv,
+  downloadTextBlob,
+} from './utils/dataExporter';
 import { decodeScenarioFromHash, encodeScenarioToHash } from './utils/urlState';
 import { TerrainClient } from './workers/terrainClient';
 
@@ -326,6 +337,34 @@ function bootstrap(): void {
       s.waypoints,
       resolveDefendedTarget(s.defendedTargetId),
       s.simConfig,
+      s.atmosphere,
+      s.standoffJammer,
+      s.selfProtectionJamming,
+    );
+  };
+
+  const dispatchSensitivitySweep = (): void => {
+    const s = store.getState();
+    if (s.waypoints.length < 2) {
+      toast.show('Plot or Auto-Plot an attack route before running a Sensitivity Sweep', {
+        tone: 'warning',
+        durationMs: 3600,
+      });
+      return;
+    }
+    store.patchState({
+      sweepRunning: true,
+      sweepProgressText: 'Sweeping 0/8…',
+    });
+    const defendedTarget = resolveDefendedTarget(s.defendedTargetId);
+    terrainClient.runSensitivitySweep(
+      s.radars,
+      s.target,
+      THREAT_PRESETS[s.threatId],
+      s.waypoints,
+      defendedTarget,
+      { ...s.simConfig, networkedIaccs: s.networkedIaccs },
+      { axis: s.sweepAxis, trialsPerPoint: s.sweepTrialsPerPoint },
       s.atmosphere,
       s.standoffJammer,
       s.selfProtectionJamming,
@@ -644,6 +683,12 @@ function bootstrap(): void {
         store.patchState({ optimizerProgressText: optText });
         return;
       }
+      if (progress.channel === 'sweep') {
+        store.patchState({
+          sweepProgressText: `Sweeping ${progress.completed}/${progress.total}…`,
+        });
+        return;
+      }
       const text =
         progress.stage === 'fetching_tiles'
           ? `DEM ${progress.completed}/${progress.total}`
@@ -706,10 +751,21 @@ function bootstrap(): void {
         toast.show(msg.result.message, { tone: 'info', durationMs: 4200 });
       }
     },
+    onSweepResult: (msg) => {
+      store.patchState({
+        sweepResult: msg.result,
+        sweepStale: false,
+        sweepRunning: false,
+        sweepProgressText: null,
+      });
+    },
     onError: (error) => {
       if (error.channel === 'simulation') {
         store.patchState({ simRunning: false, simProgressText: null });
         toast.show('Monte Carlo simulation failed — try again', { tone: 'warning' });
+      } else if (error.channel === 'sweep') {
+        store.patchState({ sweepRunning: false, sweepProgressText: null });
+        toast.show('Sensitivity sweep failed — try again', { tone: 'warning' });
       } else if (error.channel === 'rose') {
         store.patchState({ roseRunning: false, roseProgressText: null });
         toast.show('360° Vulnerability Rose scan failed — try again', { tone: 'warning' });
@@ -754,6 +810,7 @@ function bootstrap(): void {
         terrainClient.cancelChannel('simulation');
         terrainClient.cancelChannel('rose');
         terrainClient.cancelChannel('optimizer');
+        terrainClient.cancelChannel('sweep');
         clearLocationHash();
         lastWrittenHash = '';
         const hotspot = HOTSPOT_MAP[hotspotId];
@@ -909,10 +966,13 @@ function bootstrap(): void {
         terrainClient.cancelChannel('simulation');
         terrainClient.cancelChannel('rose');
         terrainClient.cancelChannel('optimizer');
+        terrainClient.cancelChannel('sweep');
         store.setState({
           ...selectDefendedTargetInState(store.getState(), targetId),
           simRunning: false,
           simProgressText: null,
+          sweepRunning: false,
+          sweepProgressText: null,
           roseRunning: false,
           roseProgressText: null,
           optimizerRunning: false,
@@ -1083,6 +1143,77 @@ function bootstrap(): void {
       },
       onRunSimulation: () => {
         dispatchMonteCarlo();
+      },
+      onPinBaseline: () => {
+        const next = pinAbBaselineInState(store.getState());
+        store.setState(next);
+        if (next.abBaseline) {
+          toast.show(
+            `Pinned Baseline A (Seed #${next.abBaseline.seed}: ${next.abBaseline.configTag})`,
+            { tone: 'info', durationMs: 3600 },
+          );
+        }
+      },
+      onClearBaseline: () => {
+        store.setState(clearAbBaselineInState(store.getState()));
+      },
+      onCompareBaselineSameSeed: () => {
+        const s = store.getState();
+        if (!s.abBaseline) {
+          dispatchMonteCarlo();
+          return;
+        }
+        if ((s.simConfig.seed >>> 0) !== (s.abBaseline.seed >>> 0)) {
+          store.setState(updateSimConfigInState(s, { seed: s.abBaseline.seed }));
+        }
+        dispatchMonteCarlo();
+      },
+      onUpdateSweepConfig: (patch: {
+        readonly axis?: SensitivitySweepAxis;
+        readonly trialsPerPoint?: number;
+      }) => {
+        store.setState(updateSweepConfigInState(store.getState(), patch));
+      },
+      onRunSensitivitySweep: () => {
+        dispatchSensitivitySweep();
+      },
+      onExportCsv: () => {
+        const s = store.getState();
+        if (s.sweepResult) {
+          downloadTextBlob(buildSweepCsv(s), 'blindspot-sweep.csv', 'text/csv;charset=utf-8');
+          toast.show(`Exported blindspot-sweep.csv (${s.sweepResult.points.length} pts)`, {
+            tone: 'success',
+            durationMs: 3000,
+          });
+        } else {
+          downloadTextBlob(buildTrialsCsv(s), 'blindspot-trials.csv', 'text/csv;charset=utf-8');
+          toast.show(
+            `Exported blindspot-trials.csv (${s.simResult?.trialRecords?.length ?? 0} trials)`,
+            { tone: 'success', durationMs: 3000 },
+          );
+        }
+      },
+      onExportJson: () => {
+        const s = store.getState();
+        downloadTextBlob(
+          buildStudyReportJson(s),
+          'blindspot-report.json',
+          'application/json;charset=utf-8',
+        );
+        toast.show('Exported blindspot-report.json', { tone: 'success', durationMs: 3000 });
+      },
+      onExportGeoJson: () => {
+        const s = store.getState();
+        const fc = buildScenarioGeoJson(s);
+        downloadTextBlob(
+          `${JSON.stringify(fc, null, 2)}\n`,
+          'blindspot-layers.geojson',
+          'application/geo+json;charset=utf-8',
+        );
+        toast.show(`Exported blindspot-layers.geojson (${fc.features.length} features)`, {
+          tone: 'success',
+          durationMs: 3000,
+        });
       },
       onShare: () => {
         void handleShareScenario();

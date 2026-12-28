@@ -9,12 +9,14 @@ import {
   destinationPoint,
   effectiveStaticRadarRangeKm,
   geoToTileFractional,
+  getSweepAxisValues,
   getTilesForBounds,
   haversineDistanceMeters,
   initialBearingDeg,
   optimizeGapFillerSites,
   type RadarPolarViewshed,
   runMonteCarloSimulation,
+  runSensitivitySweep,
   selectDemZoom,
   selectRouteStripZoom,
   type TileCoord,
@@ -28,6 +30,7 @@ import type {
   MonteCarloConfig,
   OverlayCorners,
   RadarSite,
+  SensitivitySweepConfig,
   SiteOptimizerConfig,
   StandoffJammer,
   TargetProfile,
@@ -339,11 +342,13 @@ export class ViewshedWorkerEngine {
   private readonly cancelledSimIds = new Set<number>();
   private readonly cancelledRoseIds = new Set<number>();
   private readonly cancelledOptimizerIds = new Set<number>();
+  private readonly cancelledSweepIds = new Set<number>();
   private latestViewshedRequestId = 0;
   private latestPathRequestId = 0;
   private latestSimRequestId = 0;
   private latestRoseRequestId = 0;
   private latestOptimizerRequestId = 0;
+  private latestSweepRequestId = 0;
 
   constructor(tileCache: TerrariumTileCache, postMessage: WorkerPostMessage) {
     this.tileCache = tileCache;
@@ -395,6 +400,13 @@ export class ViewshedWorkerEngine {
     );
   }
 
+  private isSweepStale(requestId: number): boolean {
+    return (
+      requestId !== this.latestSweepRequestId ||
+      this.cancelledSweepIds.has(requestId)
+    );
+  }
+
   private getPolarCached(key: string): RadarPolarViewshed | undefined {
     const existing = this.polarCache.get(key);
     if (!existing) {
@@ -440,6 +452,9 @@ export class ViewshedWorkerEngine {
       if (request.channel === 'optimizer' || request.channel === 'all') {
         this.trackCancelled(this.cancelledOptimizerIds, request.requestId);
       }
+      if (request.channel === 'sweep' || request.channel === 'all') {
+        this.trackCancelled(this.cancelledSweepIds, request.requestId);
+      }
       return;
     }
 
@@ -469,6 +484,23 @@ export class ViewshedWorkerEngine {
         request.waypoints,
         request.defendedTarget,
         request.config,
+        request.atmosphere ?? 'standard',
+        request.standoffJammer ?? null,
+        request.selfProtectionJamming ?? false,
+      );
+      return;
+    }
+
+    if (request.type === 'RUN_SENSITIVITY_SWEEP') {
+      await this.runSweep(
+        request.requestId,
+        request.radars,
+        request.target,
+        request.threat,
+        request.waypoints,
+        request.defendedTarget,
+        request.baseSimConfig,
+        request.sweepConfig,
         request.atmosphere ?? 'standard',
         request.standoffJammer ?? null,
         request.selfProtectionJamming ?? false,
@@ -718,6 +750,131 @@ export class ViewshedWorkerEngine {
         type: 'ERROR',
         requestId,
         channel: 'optimizer',
+        message,
+        recoverable: true,
+      });
+    }
+  }
+
+  private async runSweep(
+    requestId: number,
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    threat: ThreatProfile,
+    waypoints: readonly GeoPoint[],
+    defendedTarget: DefendedTarget | null,
+    baseSimConfig: MonteCarloConfig,
+    sweepConfig: SensitivitySweepConfig,
+    atmosphere: AtmospherePreset,
+    standoffJammer: StandoffJammer | null,
+    selfProtectionJamming: boolean,
+  ): Promise<void> {
+    if (requestId < this.latestSweepRequestId || this.cancelledSweepIds.has(requestId)) {
+      this.postMessage({ type: 'CANCELLED', requestId, channel: 'sweep' });
+      return;
+    }
+
+    this.latestSweepRequestId = requestId;
+
+    try {
+      const axisValues = getSweepAxisValues(sweepConfig.axis, sweepConfig.values);
+      // For RCS sweeps, size tile prefetch using max(rcsValues) so high-RCS points never hit unloaded tiles.
+      const prefetchRcsM2 =
+        sweepConfig.axis === 'rcs'
+          ? Math.max(target.rcsM2, ...axisValues)
+          : target.rcsM2;
+
+      const enabledRadars = radars.filter(
+        (r) => r.enabled && computePeakEffectiveRangeKm(r, prefetchRcsM2, threat, atmosphere) > 0,
+      );
+      const maxRangeKm =
+        enabledRadars.length > 0
+          ? Math.max(
+              ...enabledRadars.map((r) =>
+                computePeakEffectiveRangeKm(r, prefetchRcsM2, threat, atmosphere),
+              ),
+            )
+          : 100;
+      const baseDemZoom = selectDemZoom(maxRangeKm);
+      const baseTiles = collectPathRequiredTiles(
+        waypoints,
+        enabledRadars,
+        prefetchRcsM2,
+        threat,
+        atmosphere,
+        baseDemZoom,
+        standoffJammer,
+      );
+      const stripSpec = selectRouteStripZoom(waypoints, baseDemZoom);
+      const allTiles = stripSpec.tiles.length > 0 ? [...baseTiles, ...stripSpec.tiles] : baseTiles;
+
+      const batch = await this.tileCache.ensureTiles(allTiles, {
+        shouldCancel: () => this.isSweepStale(requestId),
+      });
+
+      if (this.isSweepStale(requestId) || batch.cancelled) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'sweep' });
+        return;
+      }
+
+      const baseSource = this.tileCache.asDemTileSource(baseDemZoom);
+      const sampler =
+        stripSpec.tiles.length > 0 && stripSpec.zoom > baseDemZoom
+          ? createHybridDemElevationSampler(
+              this.tileCache.asDemTileSource(stripSpec.zoom),
+              baseSource,
+            )
+          : createDemElevationSampler(baseSource);
+
+      const result = runSensitivitySweep(
+        waypoints,
+        radars,
+        target,
+        threat,
+        defendedTarget,
+        baseSimConfig,
+        sweepConfig,
+        sampler,
+        {
+          atmosphere,
+          standoffJammer,
+          selfProtectionJamming,
+          shouldCancel: () => this.isSweepStale(requestId),
+          onProgress: (completed, total) => {
+            if (!this.isSweepStale(requestId)) {
+              this.postMessage({
+                type: 'PROGRESS',
+                requestId,
+                channel: 'sweep',
+                stage: 'sweeping',
+                completed,
+                total,
+              });
+            }
+          },
+        },
+      );
+
+      if (!result || this.isSweepStale(requestId)) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'sweep' });
+        return;
+      }
+
+      this.postMessage({
+        type: 'SENSITIVITY_SWEEP_RESULT',
+        requestId,
+        result,
+      });
+    } catch (error) {
+      if (this.isSweepStale(requestId)) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'sweep' });
+        return;
+      }
+      const message = error instanceof Error ? error.message : 'Sensitivity sweep failed';
+      this.postMessage({
+        type: 'ERROR',
+        requestId,
+        channel: 'sweep',
         message,
         recoverable: true,
       });

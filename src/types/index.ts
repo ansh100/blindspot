@@ -58,6 +58,8 @@ export type {
 } from './urlState';
 
 export type {
+  AbComparisonBaseline,
+  AbComparisonDelta,
   BatteryKillSummary,
   BearingStatus,
   BearingVulnerability,
@@ -69,8 +71,13 @@ export type {
   MonteCarloConfig,
   MonteCarloResult,
   MonteCarloTrialCount,
+  MonteCarloTrialRecord,
   OptimizedSiteCandidate,
   RaidArrivalMode,
+  SensitivitySweepAxis,
+  SensitivitySweepConfig,
+  SensitivitySweepPoint,
+  SensitivitySweepResult,
   SiteOptimizerConfig,
   SiteOptimizerResult,
   TargetCategory,

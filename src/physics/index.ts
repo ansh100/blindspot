@@ -145,6 +145,21 @@ export {
 export type { MonteCarloRunOptions } from './monteCarlo';
 
 export {
+  computeAbComparisonDelta,
+  DEFAULT_SWEEP_ALTITUDES_M,
+  DEFAULT_SWEEP_RCS_M2,
+  DEFAULT_SWEEP_SALVO_SIZES,
+  DEFAULT_SWEEP_TRIALS_PER_POINT,
+  formatSweepAxisValue,
+  getSweepAxisLabel,
+  getSweepAxisValues,
+  MAX_SWEEP_TRIALS_PER_POINT,
+  MIN_SWEEP_TRIALS_PER_POINT,
+  runSensitivitySweep,
+} from './sensitivitySweep';
+export type { SensitivitySweepOptions } from './sensitivitySweep';
+
+export {
   computeVulnerabilityRose,
   DEFAULT_ROSE_CORRIDOR_KM,
   DEFAULT_ROSE_MAX_RAY_STEPS,
