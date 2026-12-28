@@ -1,0 +1,529 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { chromium } from 'playwright';
+
+const DEFAULT_URL = 'https://ansh100.github.io/blindspot/';
+const TARGET_URL = process.argv[2] || DEFAULT_URL;
+
+function findFallbackChromiumExecutable() {
+  const candidates = [];
+  const localAppData = process.env.LOCALAPPDATA;
+  if (localAppData) {
+    candidates.push(path.join(localAppData, 'ms-playwright'));
+  }
+  candidates.push(path.join(os.homedir(), 'AppData', 'Local', 'ms-playwright'));
+  candidates.push(path.join(os.homedir(), '.cache', 'ms-playwright'));
+  candidates.push(path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'));
+
+  for (const root of candidates) {
+    if (!fs.existsSync(root)) continue;
+    const dirs = fs
+      .readdirSync(root)
+      .filter((name) => name.startsWith('chromium-'))
+      .sort()
+      .reverse();
+    for (const dir of dirs) {
+      const possiblePaths = [
+        path.join(root, dir, 'chrome-win64', 'chrome.exe'),
+        path.join(root, dir, 'chrome-win', 'chrome.exe'),
+        path.join(root, dir, 'chrome-linux', 'chrome'),
+        path.join(root, dir, 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+      ];
+      for (const exe of possiblePaths) {
+        if (fs.existsSync(exe)) {
+          return exe;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+async function launchBrowser() {
+  const launchArgs = [
+    '--use-gl=angle',
+    '--use-angle=swiftshader',
+    '--enable-webgl',
+    '--ignore-gpu-blocklist',
+  ];
+  try {
+    return await chromium.launch({ headless: true, args: launchArgs });
+  } catch (err) {
+    const fallbackExe = findFallbackChromiumExecutable();
+    if (!fallbackExe) {
+      throw err;
+    }
+    return await chromium.launch({
+      headless: true,
+      executablePath: fallbackExe,
+      args: launchArgs,
+    });
+  }
+}
+
+function attachErrorCollectors(page, bucket, label) {
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      bucket.push(`[${label} console.error] ${msg.text()}`);
+    }
+  });
+  page.on('pageerror', (err) => {
+    bucket.push(`[${label} pageerror] ${err instanceof Error ? err.message : String(err)}`);
+  });
+}
+
+async function waitForAppReady(page) {
+  await page.waitForSelector('#map-container canvas', { timeout: 30_000 });
+  await page.waitForFunction(
+    () => {
+      const el = document.getElementById('viewshed-status');
+      if (!el) return false;
+      const txt = el.textContent || '';
+      return txt.includes('DEM z') || txt.includes('DEM READY') || txt.includes('PARTIAL DEM');
+    },
+    { timeout: 35_000 },
+  );
+}
+
+async function waitForPathVerdict(page, expectedThreatShortName) {
+  await page.waitForTimeout(350);
+  await page.waitForFunction(
+    (threatTag) => {
+      const badge = document.getElementById('desktop-verdict-badge');
+      const status = document.getElementById('viewshed-status');
+      const panelText = document.getElementById('desktop-panel-content')?.textContent || '';
+      if (!badge) return false;
+      const txt = (badge.textContent || '').trim();
+      if (txt.length === 0 || txt.includes('COMPUTING') || txt === 'NO ROUTE') return false;
+      if (status && (status.textContent || '').includes('RAYCAST')) return false;
+      if (threatTag && !panelText.includes(`(${threatTag})`)) return false;
+      return true;
+    },
+    expectedThreatShortName || null,
+    { timeout: 35_000 },
+  );
+  // Allow worker PATH_RESULT to settle after debounced dispatch
+  await page.waitForTimeout(500);
+}
+
+async function waitForSimResults(page) {
+  await page.waitForSelector('#desktop-sim-penetration-banner', { timeout: 35_000 });
+  await page.waitForFunction(
+    () => {
+      const btn = document.getElementById('desktop-sim-run-btn');
+      return btn instanceof HTMLButtonElement && !btn.disabled;
+    },
+    { timeout: 35_000 },
+  );
+}
+
+function assert(condition, message) {
+  if (!condition) {
+    throw new Error(message);
+  }
+}
+
+async function main() {
+  console.log(`\nBlindSpot Live QA Verification -> ${TARGET_URL}\n`);
+
+  const browser = await launchBrowser();
+  const errors = [];
+  const results = [];
+
+  const runCheck = async (id, name, fn) => {
+    const t0 = Date.now();
+    try {
+      const detail = await fn();
+      results.push({ id, name, status: 'PASS', ms: Date.now() - t0, detail });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      results.push({ id, name, status: 'FAIL', ms: Date.now() - t0, detail: msg });
+    }
+  };
+
+  let desktopContext = null;
+  let desktopPage = null;
+
+  try {
+    desktopContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      permissions: ['clipboard-read', 'clipboard-write'],
+    });
+    desktopPage = await desktopContext.newPage();
+    attachErrorCollectors(desktopPage, errors, 'desktop');
+
+    await desktopPage.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+    await waitForAppReady(desktopPage);
+
+    // ── Check 1: Patch 9.5 Keep-Out & Attack/Sim Parity (Chabua AFS) ──────────
+    await runCheck(1, 'Patch 9.5 Keep-Out & Attack/Sim Parity (Chabua AFS)', async () => {
+      const page = desktopPage;
+      await page.click('#desktop-tab-simulate');
+      await page.selectOption('#desktop-sim-target-select', 'chabua_afs');
+      await page.click('#desktop-sim-tmpl-indigenous_3_tier');
+      await page.click('#desktop-sim-quickdeploy-btn');
+
+      // Select PLAAF Nyingchi Mainling & Auto-Plot
+      await page.selectOption('#desktop-sim-origin-select', 'base:plaaf_nyingchi_mainling');
+      await page.click('#desktop-sim-autoplot-btn');
+
+      // Verify distant Ladakh radars auto-disabled in Radars tab
+      await page.click('#desktop-tab-radars');
+      const ladakhDisabled = await page.evaluate(() => {
+        const eyes = Array.from(document.querySelectorAll('[id^="desktop-radar-eye-ladakh-site-"]'));
+        if (eyes.length === 0) return false;
+        return eyes.every((btn) => btn.getAttribute('aria-pressed') === 'false');
+      });
+      assert(ladakhDisabled, 'Expected distant Ladakh radars to auto-disable on Chabua quick-deploy');
+
+      // Attack tab -> Supersonic Cruise (isExpendable: true -> 2.5 km TERMINAL)
+      await page.click('#desktop-tab-attack');
+      await page.click('#desktop-threat-supersonic_cruise');
+      await waitForPathVerdict(page, 'Supersonic');
+
+      const supersonicPill = (await page.locator('.target-diamond-marker .target-diamond-sub').textContent())?.trim();
+      assert(
+        supersonicPill === '2.5 km TERMINAL',
+        `Expected Supersonic Cruise pill "2.5 km TERMINAL", got "${supersonicPill}"`,
+      );
+
+      const attackBadge = (await page.locator('#desktop-verdict-badge').textContent())?.trim() || '';
+      const attackSummary = (await page.locator('#desktop-verdict-summary').textContent())?.trim() || '';
+
+      // Sim tab -> Run Trials & verify no false 20 km standoff Keep-Out rejection
+      await page.click('#desktop-tab-simulate');
+      const keepOutTextInitial = (await page.locator('#desktop-sim-keepout-toggle').textContent())?.trim() || '';
+      assert(
+        keepOutTextInitial.includes('THREAT-AWARE') && keepOutTextInitial.includes('2.5 km Terminal'),
+        `Unexpected Keep-Out button text for Supersonic Cruise: "${keepOutTextInitial}"`,
+      );
+
+      await page.click('#desktop-sim-run-btn');
+      await waitForSimResults(page);
+
+      const simInfo = await page.evaluate(() => {
+        const banner = document.getElementById('desktop-sim-penetration-banner')?.textContent?.trim() || '';
+        const resultsText = document.getElementById('desktop-sim-results')?.textContent || '';
+        const match = resultsText.match(/Inside Keep-Out Ring\s*([0-9.]+)%/);
+        return {
+          banner,
+          insideKeepOutPct: match ? Number(match[1]) : 0,
+        };
+      });
+      assert(
+        simInfo.insideKeepOutPct === 0,
+        `Expected 0% Inside Keep-Out Ring for Supersonic Cruise at Chabua, got ${simInfo.insideKeepOutPct}% (Attack: ${attackBadge})`,
+      );
+      if (attackBadge.includes('INTERCEPTED') && !attackBadge.includes('LATE HIT')) {
+        assert(
+          !simInfo.banner.startsWith('100 / 100 trials NOT intercepted'),
+          `Attack/Sim contradiction: Attack="${attackBadge}" but Sim="${simInfo.banner}"`,
+        );
+      }
+
+      // Switch to Stealth Jet -> pill expands to 20 km STANDOFF
+      await page.click('#desktop-tab-attack');
+      await page.click('#desktop-threat-stealth_jet');
+      await waitForPathVerdict(page, 'Stealth');
+
+      const stealthPill = (await page.locator('.target-diamond-marker .target-diamond-sub').textContent())?.trim();
+      assert(
+        stealthPill === '20 km STANDOFF',
+        `Expected Stealth Jet pill "20 km STANDOFF", got "${stealthPill}"`,
+      );
+
+      // Cycle Keep-Out mode button: Threat-Aware -> Strict Standoff -> OFF -> Threat-Aware
+      await page.click('#desktop-tab-simulate');
+      const mode0 = await page.locator('#desktop-sim-keepout-toggle').getAttribute('data-keepout-mode');
+      assert(mode0 === 'threat_aware', `Expected initial mode threat_aware, got ${mode0}`);
+
+      await page.click('#desktop-sim-keepout-toggle');
+      const mode1 = await page.locator('#desktop-sim-keepout-toggle').getAttribute('data-keepout-mode');
+      const pill1 = (await page.locator('.target-diamond-marker .target-diamond-sub').textContent())?.trim();
+      assert(mode1 === 'strict_standoff' && pill1 === '20 km STANDOFF', `Strict cycle mismatch: mode=${mode1}, pill=${pill1}`);
+
+      await page.click('#desktop-sim-keepout-toggle');
+      const mode2 = await page.locator('#desktop-sim-keepout-toggle').getAttribute('data-keepout-mode');
+      const pill2 = (await page.locator('.target-diamond-marker .target-diamond-sub').textContent())?.trim();
+      assert(mode2 === 'off' && pill2 === 'KEEP-OUT OFF', `OFF cycle mismatch: mode=${mode2}, pill=${pill2}`);
+
+      await page.click('#desktop-sim-keepout-toggle');
+      const mode3 = await page.locator('#desktop-sim-keepout-toggle').getAttribute('data-keepout-mode');
+      const pill3 = (await page.locator('.target-diamond-marker .target-diamond-sub').textContent())?.trim();
+      assert(mode3 === 'threat_aware' && pill3 === '20 km STANDOFF', `Restore cycle mismatch: mode=${mode3}, pill=${pill3}`);
+
+      return `Supersonic: ${supersonicPill} (${attackBadge}; KO 0%) | Stealth: ${stealthPill} | Mode cycle OK (${attackSummary.slice(0, 60)}…)`;
+    });
+
+    // ── Check 2: M10A.1 VHF EWR & IACCS Synergy ───────────────────────────────
+    await runCheck(2, 'M10A.1 VHF EWR & IACCS Synergy', async () => {
+      const page = desktopPage;
+      await page.click('#desktop-tab-radars');
+
+      const bandsText = await page.locator('#desktop-panel-content').textContent();
+      assert(
+        bandsText?.includes('S-Band') && bandsText?.includes('C-Band') && bandsText?.includes('X-Band'),
+        'Expected S-Band, C-Band, and X-Band badges on deployed radar cards',
+      );
+
+      // Add VHF EWR at map center
+      await page.click('#desktop-add-radar-btn');
+      await page.click('#desktop-add-preset-ewr_vhf');
+      await page.waitForSelector('#placement-drop-center-btn', { state: 'visible', timeout: 10_000 });
+      await page.click('#placement-drop-center-btn');
+
+      await page.waitForSelector('.radar-marker-dot[data-category="ewr"]', { timeout: 15_000 });
+      const radarPanelAfter = await page.locator('#desktop-panel-content').textContent();
+      assert(
+        radarPanelAfter?.includes('VHF') && radarPanelAfter?.includes('EWR'),
+        'Expected VHF EWR card & VHF badge in Radars tab',
+      );
+
+      // Verify distinct violet styling on the EWR marker dot
+      const ewrBg = await page.locator('.radar-marker-dot[data-category="ewr"]').first().evaluate(
+        (el) => getComputedStyle(el).backgroundColor,
+      );
+      assert(
+        ewrBg === 'rgb(167, 139, 250)',
+        `Expected violet EWR marker dot rgb(167, 139, 250), got ${ewrBg}`,
+      );
+
+      // Toggle Networked IACCS ON in Sim tab and confirm clean state update
+      await page.click('#desktop-tab-simulate');
+      await page.click('#desktop-sim-iaccs-toggle');
+      const iaccsPressed = await page.locator('#desktop-sim-iaccs-toggle').getAttribute('aria-pressed');
+      assert(iaccsPressed === 'true', `Expected IACCS toggle aria-pressed="true", got ${iaccsPressed}`);
+
+      await page.click('#desktop-sim-run-btn');
+      await waitForSimResults(page);
+
+      return `Bands S/C/X + VHF EWR (${ewrBg}) + IACCS ON verified`;
+    });
+
+    // ── Check 3: M10A.1 Atmospheric Regimes & Stale Badges ────────────────────
+    await runCheck(3, 'M10A.1 Atmospheric Regimes & Stale Badges', async () => {
+      const page = desktopPage;
+      await page.click('#desktop-tab-target');
+
+      await page.click('#desktop-atm-maritime_ducting');
+      await page.waitForSelector('#atmosphere-status-pill', { state: 'visible', timeout: 10_000 });
+      const ductText = (await page.locator('#atmosphere-status-pill').textContent())?.trim();
+      assert(ductText === 'DUCTING k=2.0', `Expected "DUCTING k=2.0", got "${ductText}"`);
+
+      await page.click('#desktop-atm-monsoon_rain');
+      const rainText = (await page.locator('#atmosphere-status-pill').textContent())?.trim();
+      assert(rainText === 'MONSOON RAIN', `Expected "MONSOON RAIN", got "${rainText}"`);
+
+      // Check stale badge on prior Sim results
+      await page.click('#desktop-tab-simulate');
+      const staleText = (await page.locator('#desktop-sim-stale-badge').textContent())?.trim();
+      assert(
+        staleText === 'Outdated — Re-run',
+        `Expected stale badge "Outdated — Re-run", got "${staleText}"`,
+      );
+
+      return `Top bar switched ${ductText} -> ${rainText}; Sim badge="${staleText}"`;
+    });
+
+    // ── Check 4: M10A.1 Hybrid DEM z11 Profile ────────────────────────────────
+    await runCheck(4, 'M10A.1 Hybrid DEM z11 Profile', async () => {
+      const page = desktopPage;
+      await page.click('#desktop-tab-attack');
+      await waitForPathVerdict(page);
+
+      const isDrawerHidden = await page.locator('#profile-drawer').isHidden();
+      if (isDrawerHidden) {
+        await page.click('#desktop-attack-profile-btn');
+      }
+      await page.waitForSelector('#profile-drawer:not([hidden])', { timeout: 10_000 });
+
+      const headerText = (await page.locator('#profile-drawer').textContent())?.trim() || '';
+      const zoomMatch = headerText.match(/DEM z(11|10|9|8)/);
+      assert(Boolean(zoomMatch), `Expected "DEM z11" (or valid route DEM zoom) in 2D Profile header, got "${headerText}"`);
+
+      // Verify canvas rendered non-empty content (more than 1 unique color pixel)
+      const canvasCheck = await page.evaluate(() => {
+        const canvas = document.getElementById('profile-chart-canvas');
+        if (!(canvas instanceof HTMLCanvasElement)) return { ok: false, reason: 'missing canvas' };
+        const rect = canvas.getBoundingClientRect();
+        if (canvas.width <= 0 || canvas.height <= 0 || rect.width <= 0 || rect.height <= 0) {
+          return { ok: false, reason: `zero dimensions ${canvas.width}x${canvas.height}` };
+        }
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return { ok: false, reason: 'no 2d context' };
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        const firstR = data[0];
+        const firstG = data[1];
+        const firstB = data[2];
+        let distinctPixels = 0;
+        for (let i = 0; i < data.length; i += 16) {
+          if (data[i] !== firstR || data[i + 1] !== firstG || data[i + 2] !== firstB) {
+            distinctPixels += 1;
+            if (distinctPixels > 50) break;
+          }
+        }
+        return {
+          ok: distinctPixels > 50,
+          dims: `${canvas.width}x${canvas.height}`,
+          distinctPixels,
+        };
+      });
+      assert(canvasCheck.ok, `2D Profile canvas appears blank: ${JSON.stringify(canvasCheck)}`);
+
+      return `Header shows ${zoomMatch[0]}; canvas ${canvasCheck.dims} rendered`;
+    });
+
+    // ── Check 5: V2 Share Link Round-Trip (#s=...) ────────────────────────────
+    await runCheck(5, 'V2 Share Link Round-Trip (#s=...)', async () => {
+      const page = desktopPage;
+      await page.click('#share-scenario-btn');
+      await page.waitForFunction(
+        () => window.location.hash.startsWith('#s=') && window.location.hash.length > 20,
+        { timeout: 10_000 },
+      );
+      const shareUrl = await page.evaluate(() => window.location.href);
+
+      const freshContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      try {
+        const freshPage = await freshContext.newPage();
+        attachErrorCollectors(freshPage, errors, 'share-restore');
+
+        await freshPage.goto(shareUrl, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+        await waitForAppReady(freshPage);
+
+        await freshPage.waitForSelector('#atmosphere-status-pill', { state: 'visible', timeout: 15_000 });
+        const restoredAtm = (await freshPage.locator('#atmosphere-status-pill').textContent())?.trim();
+        assert(restoredAtm === 'MONSOON RAIN', `Expected restored MONSOON RAIN, got "${restoredAtm}"`);
+
+        await freshPage.waitForSelector('.radar-marker-dot[data-category="ewr"]', { timeout: 15_000 });
+        const ewrCount = await freshPage.locator('.radar-marker-dot[data-category="ewr"]').count();
+        assert(ewrCount >= 1, `Expected restored VHF EWR marker, got ${ewrCount}`);
+
+        return `Restored #s= (${shareUrl.length} chars): ${restoredAtm} + ${ewrCount} VHF EWR`;
+      } finally {
+        await freshContext.close();
+      }
+    });
+
+    // ── Check 6: Mobile 390x844 Layout & Slider Integrity ─────────────────────
+    await runCheck(6, 'Mobile 390x844 Layout & Slider Integrity', async () => {
+      const mobileContext = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+      });
+      try {
+        const mobilePage = await mobileContext.newPage();
+        attachErrorCollectors(mobilePage, errors, 'mobile');
+
+        await mobilePage.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+        await waitForAppReady(mobilePage);
+
+        // Tap mobile sheet handle to expand to 'expanded' (collapsed -> half -> expanded)
+        await mobilePage.click('#sheet-handle');
+        await mobilePage.click('#sheet-handle');
+        const snap = await mobilePage.locator('#mobile-sheet').getAttribute('data-snap');
+        assert(snap === 'expanded', `Expected mobile sheet expanded, got "${snap}"`);
+
+        // Target tab: atmosphere buttons & zero horizontal overflow
+        await mobilePage.click('#mobile-tab-target');
+        await mobilePage.waitForSelector('#mobile-atm-monsoon_rain', { state: 'visible', timeout: 10_000 });
+        const targetOverflow = await mobilePage.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }));
+        assert(
+          targetOverflow.scrollWidth <= targetOverflow.innerWidth,
+          `Mobile Target tab horizontal overflow: ${targetOverflow.scrollWidth} > ${targetOverflow.innerWidth}`,
+        );
+
+        // Sim tab: Keep-Out button, Raid Size & Decoys sliders, zero overflow, slider DOM identity
+        await mobilePage.click('#mobile-tab-simulate');
+        await mobilePage.selectOption('#mobile-sim-target-select', 'chabua_afs');
+        await mobilePage.waitForSelector('#mobile-sim-keepout-toggle', { state: 'visible', timeout: 10_000 });
+        await mobilePage.waitForSelector('#mobile-sim-raid-slider', { state: 'visible', timeout: 10_000 });
+        await mobilePage.waitForSelector('#mobile-sim-decoy-slider', { state: 'visible', timeout: 10_000 });
+
+        const simOverflow = await mobilePage.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }));
+        assert(
+          simOverflow.scrollWidth <= simOverflow.innerWidth,
+          `Mobile Sim tab horizontal overflow: ${simOverflow.scrollWidth} > ${simOverflow.innerWidth}`,
+        );
+
+        const sliderDrag = await mobilePage.evaluate(() => {
+          const slider = document.getElementById('mobile-sim-raid-slider');
+          if (!(slider instanceof HTMLInputElement)) {
+            return { ok: false, reason: 'missing #mobile-sim-raid-slider' };
+          }
+          const checks = [];
+          for (const nextVal of ['4', '8', '12', '16']) {
+            slider.value = nextVal;
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+            const sameNode = document.getElementById('mobile-sim-raid-slider') === slider;
+            checks.push({
+              val: nextVal,
+              isConnected: slider.isConnected,
+              sameNode,
+              labelText: document.getElementById('mobile-sim-raid-slider-val')?.textContent?.trim() || '',
+            });
+          }
+          const runBtnText = document.getElementById('mobile-sim-run-btn')?.textContent?.trim() || '';
+          return {
+            ok: checks.every((c) => c.isConnected && c.sameNode) && checks[checks.length - 1]?.labelText === '16',
+            checks,
+            runBtnText,
+          };
+        });
+        assert(sliderDrag.ok, `Mobile Raid Size slider DOM stability failed: ${JSON.stringify(sliderDrag)}`);
+
+        return `390x844 overflow=0 (Target ${targetOverflow.scrollWidth}px, Sim ${simOverflow.scrollWidth}px); slider isConnected=true across 4 drags`;
+      } finally {
+        await mobileContext.close();
+      }
+    });
+  } finally {
+    if (desktopContext) {
+      await desktopContext.close();
+    }
+    await browser.close();
+  }
+
+  // Console & Page Error Gate
+  results.push({
+    id: 0,
+    name: 'Zero console.error / pageerror across all contexts',
+    status: errors.length === 0 ? 'PASS' : 'FAIL',
+    ms: 0,
+    detail: errors.length === 0 ? '0 console errors, 0 page errors' : errors.join(' | '),
+  });
+
+  console.log('┌────┬──────────────────────────────────────────────────────┬────────┬─────────┐');
+  console.log('│ #  │ Verification Check                                   │ Status │ Time    │');
+  console.log('├────┼──────────────────────────────────────────────────────┼────────┼─────────┤');
+  for (const r of results) {
+    const num = String(r.id === 0 ? 'E' : r.id).padEnd(2);
+    const label = r.name.slice(0, 52).padEnd(52);
+    const st = r.status.padEnd(6);
+    const time = `${r.ms}ms`.padStart(7);
+    console.log(`│ ${num} │ ${label} │ ${st} │ ${time} │`);
+  }
+  console.log('└────┴──────────────────────────────────────────────────────┴────────┴─────────┘');
+  console.log('');
+  for (const r of results) {
+    console.log(`[${r.status}] ${r.id === 0 ? 'Errors' : `Check ${r.id}`}: ${r.detail}`);
+  }
+  console.log('');
+
+  const anyFailed = results.some((r) => r.status === 'FAIL');
+  process.exit(anyFailed ? 1 : 0);
+}
+
+main().catch((err) => {
+  console.error('Fatal error in verifyLive.mjs:', err);
+  process.exit(1);
+});

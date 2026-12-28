@@ -304,6 +304,14 @@ body,
   background: #22d3ee;
 }
 
+.radar-marker[data-selected='true'] .radar-marker-dot[data-category='airborne'] {
+  background: #f59e0b;
+}
+
+.radar-marker[data-selected='true'] .radar-marker-dot[data-category='ewr'] {
+  background: #a78bfa;
+}
+
 .radar-marker[data-enabled='false'] {
   opacity: 0.45;
 }
