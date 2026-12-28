@@ -2,6 +2,7 @@ import type {
   AbComparisonBaseline,
   AbComparisonDelta,
   AtmospherePreset,
+  AttackAxis,
   DefendedTarget,
   GeoPoint,
   MonteCarloConfig,
@@ -35,6 +36,7 @@ export const DEFAULT_SWEEP_RCS_M2: readonly number[] = [
 ];
 
 export interface SensitivitySweepOptions {
+  readonly secondaryAxes?: readonly AttackAxis[];
   readonly atmosphere?: AtmospherePreset;
   readonly standoffJammer?: StandoffJammer | null;
   readonly selfProtectionJamming?: boolean;
@@ -235,6 +237,7 @@ export function runSensitivitySweep(
       sampleElevation,
       {
         precomputedPath,
+        secondaryAxes: options?.secondaryAxes,
         atmosphere,
         standoffJammer,
         selfProtectionJamming,

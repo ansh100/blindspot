@@ -14,6 +14,7 @@ import type {
   ThreatProfile,
 } from '../types/domain';
 import type { DefendedTarget, KeepOutMode } from '../types/simulation';
+import { canSamReceiveRemoteCue, evaluateIaccsConnectivity } from './c2Network';
 import {
   DOPPLER_NOTCH_SCAN_DROP_THRESHOLD,
   EFFECTIVE_EARTH_RADIUS_M,
@@ -468,8 +469,10 @@ export function analyzeAttackPath(
   const totalDistanceKm = routePoints[routePoints.length - 1]?.distanceKm ?? 0;
   const totalDurationSec = (totalDistanceKm * 1000) / speedMps;
 
+  const c2Connectivity = evaluateIaccsConnectivity(radars);
+
   const preparedRadars: PreparedRadar[] = radars
-    .filter((r) => r.enabled)
+    .filter((r) => r.enabled && RADAR_PRESETS[r.presetId].category !== 'c2')
     .map((radar) => {
       const preset = RADAR_PRESETS[radar.presetId];
       const groundElevM = sampleElevation(radar.position);
@@ -666,10 +669,13 @@ export function analyzeAttackPath(
     }
 
     // Pass 2 (IACCS Engage-on-Remote): If networked mode is ON and ANY friendly sensor holds clear
-    // radar LOS, allow valley-masked SAMs to engage if the threat is inside their kinematic envelope.
+    // radar LOS, allow valley-masked SAMs to engage if linked via surviving IACCS C2 connectivity.
     if (networkedIaccs && detectingRadarIds.length > 0 && tgtMsl > terrainElevationM) {
       for (const pr of preparedRadars) {
         if (!pr.isSamBattery || !pr.operational || organicLockSet.has(pr.radar.id)) {
+          continue;
+        }
+        if (!canSamReceiveRemoteCue(c2Connectivity, pr.radar.id, detectingRadarIds)) {
           continue;
         }
         if (tgtMsl > pr.maxCeilingM) {

@@ -2,6 +2,8 @@ import { RADAR_PRESETS } from '../data/radarPresets';
 import { DECOY_UNIT_COST_USD_K, THREAT_PRESETS } from '../data/threatPresets';
 import type {
   AtmospherePreset,
+  AttackAxis,
+  AxisSimulationSummary,
   BatteryKillSummary,
   DefendedTarget,
   FailureReasonKey,
@@ -18,6 +20,13 @@ import type {
   ThreatProfile,
   WilsonInterval,
 } from '../types';
+import {
+  C2_SEAD_MAX_PROXIMITY_KM,
+  canSamReceiveRemoteCue,
+  evaluateIaccsConnectivity,
+  type IaccsConnectivityResult,
+  isC2Node,
+} from './c2Network';
 import {
   BDA_DELAY_SEC,
   BDA_ERROR_RATE,
@@ -58,6 +67,7 @@ import type { ElevationSampler } from './terrarium';
 
 export interface MonteCarloRunOptions {
   readonly precomputedPath?: PathAnalysisResult;
+  readonly secondaryAxes?: readonly AttackAxis[];
   readonly atmosphere?: AtmospherePreset;
   readonly standoffJammer?: StandoffJammer | null;
   readonly selfProtectionJamming?: boolean;
@@ -73,6 +83,7 @@ interface WindowSampleMetric {
   readonly aglMeters: number;
   readonly insideKeepOut: boolean;
   readonly isRemoteCued: boolean;
+  readonly cueingSensorIds: readonly string[];
   readonly notchFactor: number;
   readonly ambushPopup: boolean;
 }
@@ -93,8 +104,21 @@ interface ActiveSamBattery {
 }
 
 interface RaidEntity {
+  readonly axisIndex: number;
   readonly isDecoy: boolean;
   readonly offsetSec: number;
+  readonly sortArrivalSec: number;
+}
+
+interface PreparedAxisPlan {
+  readonly axisId: string;
+  readonly label: string;
+  readonly waypoints: readonly GeoPoint[];
+  readonly weaponShareWeight: number;
+  readonly path: PathAnalysisResult;
+  readonly kin: ReturnType<typeof precomputeRouteKinematics>;
+  readonly lockWindows: readonly BatteryLockWindow[];
+  readonly totLaunchDelaySec: number;
 }
 
 const WILSON_Z_95 = 1.96;
@@ -233,6 +257,7 @@ function extractBatteryLockWindows(
   defendedTarget: DefendedTarget | null,
   effectiveKeepOutKm: number,
   networkedIaccs = false,
+  c2Connectivity?: IaccsConnectivityResult,
 ): readonly BatteryLockWindow[] {
   const keepOutM = effectiveKeepOutKm > 0 && defendedTarget ? effectiveKeepOutKm * 1000 : 0;
   const radarById = new Map<string, RadarSite>();
@@ -253,14 +278,17 @@ function extractBatteryLockWindows(
 
       const isLockedByBattery = sample.lockingRadarIds.includes(battery.radar.id);
       const horizM = haversineDistanceMeters(battery.radar.position, sample.position);
+      const externalSensorIds = networkedIaccs
+        ? sample.detectingRadarIds.filter((rid) => {
+            const rObj = radarById.get(rid);
+            if (!rObj) return false;
+            const cat = RADAR_PRESETS[rObj.presetId].category;
+            return cat === 'ewr' || cat === 'airborne';
+          })
+        : [];
       const hasExternalSensor =
-        networkedIaccs &&
-        sample.detectingRadarIds.some((rid) => {
-          const rObj = radarById.get(rid);
-          if (!rObj) return false;
-          const cat = RADAR_PRESETS[rObj.presetId].category;
-          return cat === 'ewr' || cat === 'airborne';
-        });
+        externalSensorIds.length > 0 &&
+        (!c2Connectivity || canSamReceiveRemoteCue(c2Connectivity, battery.radar.id, externalSensorIds));
       const ambushPopup = battery.radar.emconMode === 'ambush' && hasExternalSensor;
       const silencedByAmbush =
         ambushPopup && horizM > EMCON_AMBUSH_RANGE_FRAC * battery.engagementRangeM;
@@ -275,6 +303,7 @@ function extractBatteryLockWindows(
             ? haversineDistanceMeters(sample.position, defendedTarget.position) <= keepOutM
             : false;
         const isRemoteCued = sample.remoteLockingRadarIds.includes(battery.radar.id);
+        const cueingSensorIds = isRemoteCued ? [...sample.detectingRadarIds] : [];
 
         let notchFactor: number;
         if (!isRemoteCued) {
@@ -322,6 +351,7 @@ function extractBatteryLockWindows(
           aglMeters,
           insideKeepOut,
           isRemoteCued,
+          cueingSensorIds,
           notchFactor,
           ambushPopup,
         });
@@ -379,12 +409,55 @@ function reserveChannel(
   return chosen;
 }
 
+function allocateAxisCounts(total: number, weights: readonly number[]): number[] {
+  const n = weights.length;
+  if (n === 0 || total <= 0) {
+    return new Array<number>(n).fill(0);
+  }
+  if (n === 1) {
+    return [total];
+  }
+  const sumW = weights.reduce((acc, w) => acc + Math.max(0.01, w), 0);
+  const raw = weights.map((w) => (total * Math.max(0.01, w)) / sumW);
+  const counts = raw.map((v) => Math.floor(v));
+  let assigned = counts.reduce((a, b) => a + b, 0);
+
+  if (total >= n) {
+    for (let i = 0; i < n; i++) {
+      if ((counts[i] ?? 0) === 0) {
+        counts[i] = 1;
+        assigned += 1;
+      }
+    }
+    while (assigned > total) {
+      let maxIdx = 0;
+      for (let i = 1; i < n; i++) {
+        if ((counts[i] ?? 0) > (counts[maxIdx] ?? 0)) maxIdx = i;
+      }
+      counts[maxIdx] = Math.max(1, (counts[maxIdx] ?? 1) - 1);
+      assigned -= 1;
+    }
+  }
+
+  const remainders = raw
+    .map((v, i) => ({ i, rem: v - Math.floor(v) }))
+    .sort((a, b) => b.rem - a.rem || a.i - b.i);
+  let rIdx = 0;
+  while (assigned < total && rIdx < remainders.length) {
+    const targetIdx = remainders[rIdx]!.i;
+    counts[targetIdx] = (counts[targetIdx] ?? 0) + 1;
+    assigned += 1;
+    rIdx += 1;
+  }
+  return counts;
+}
+
 /**
  * Pure seeded Monte Carlo engagement simulator.
- * Reuses terrain-evaluated route LOS segments (`analyzeAttackPath`) as baseline geometry,
- * then simulates N stochastic trials with Pd/Pk degradation, reaction jitter, firing
- * doctrines (1-Shot / SLS / SSL), raid saturation, decoys, magazine depletion, keep-out,
- * and optional IACCS Engage-on-Remote cooperative firing (+2s handoff, 0.94x Pk).
+ * Reuses terrain-evaluated route LOS segments (`analyzeAttackPath`) across 1–4 synchronized
+ * attack axes against a shared SAM battery pool, then simulates N stochastic trials with Pd/Pk
+ * degradation, reaction jitter, firing doctrines (1-Shot / SLS / SSL), raid saturation, decoys,
+ * magazine depletion, keep-out, SEAD ARMs, EMCON Ambush, and IACCS C2 datalink survivability.
  *
  * Returns `null` if cancelled via `options.shouldCancel`.
  */
@@ -411,12 +484,15 @@ export function runMonteCarloSimulation(
   const raidSize = Math.max(1, Math.min(24, Math.floor(config.raidSize)));
   const decoyCount = Math.max(0, Math.min(12, Math.floor(config.decoyCount)));
   const seadArmCount = Math.max(0, Math.min(6, Math.floor(config.seadArmCount ?? 0)));
+  const totWindowSec = Math.max(0, Math.min(60, config.totWindowSec ?? 10));
   const staggerSec = Math.max(1, config.staggerIntervalSec);
   const missionKillThreshold = Math.max(1, defendedTarget?.leakersToNeutralize ?? 1);
 
   const keepOutMode = resolveKeepOutMode(config.keepOutMode, config.enforceKeepOut);
   const effectiveKeepOutKm = resolveEffectiveKeepOutKm(defendedTarget, threat, keepOutMode);
   const keepOutM = effectiveKeepOutKm * 1000;
+
+  const baseC2Connectivity = evaluateIaccsConnectivity(radars);
 
   const pathAnalysis =
     options?.precomputedPath ??
@@ -435,8 +511,6 @@ export function runMonteCarloSimulation(
     return null;
   }
 
-  const kin = precomputeRouteKinematics(pathAnalysis.samples);
-
   const batteries: ActiveSamBattery[] = [];
   for (const radar of radars) {
     if (!radar.enabled) continue;
@@ -444,6 +518,7 @@ export function runMonteCarloSimulation(
     if (
       preset.category === 'airborne' ||
       preset.category === 'ewr' ||
+      preset.category === 'c2' ||
       radar.missileSpeedMps <= 0 ||
       radar.basePk <= 0 ||
       radar.magazineSize <= 0 ||
@@ -470,17 +545,105 @@ export function runMonteCarloSimulation(
     });
   }
 
-  const lockWindows = extractBatteryLockWindows(
-    pathAnalysis.samples,
-    batteries,
-    radars,
-    threatSpeedMps,
-    defendedTarget,
-    effectiveKeepOutKm,
-    networkedIaccs,
+  // Prepare 1..4 synchronized attack axes sharing the same SAM battery pool
+  const rawAxisDefs: {
+    readonly axisId: string;
+    readonly label: string;
+    readonly waypoints: readonly GeoPoint[];
+    readonly weight: number;
+    readonly precomputed?: PathAnalysisResult;
+  }[] = [
+    {
+      axisId: 'axis-1',
+      label: 'Axis 1',
+      waypoints,
+      weight: 1,
+      precomputed: pathAnalysis,
+    },
+  ];
+  const validSecondary = (options?.secondaryAxes ?? []).filter((a) => a.waypoints.length >= 2);
+  for (let i = 0; i < Math.min(3, validSecondary.length); i++) {
+    const ax = validSecondary[i]!;
+    rawAxisDefs.push({
+      axisId: ax.id,
+      label: ax.label,
+      waypoints: ax.waypoints,
+      weight: ax.weaponSharePct && ax.weaponSharePct > 0 ? ax.weaponSharePct : 1,
+    });
+  }
+
+  const intermediatePlans: {
+    readonly axisId: string;
+    readonly label: string;
+    readonly waypoints: readonly GeoPoint[];
+    readonly weight: number;
+    readonly path: PathAnalysisResult;
+    readonly kin: ReturnType<typeof precomputeRouteKinematics>;
+    readonly lockWindows: readonly BatteryLockWindow[];
+  }[] = [];
+
+  for (const def of rawAxisDefs) {
+    const axPath =
+      def.precomputed ??
+      analyzeAttackPath(def.waypoints, radars, target, threat, sampleElevation, {
+        sampleCount: 220,
+        networkedIaccs,
+        engagementMode: 'fast_screening',
+        defendedTarget,
+        effectiveKeepOutKm,
+        atmosphere,
+        standoffJammer,
+        selfProtectionJamming,
+        shouldCancel,
+      });
+    if (!axPath) {
+      return null;
+    }
+    const axKin = precomputeRouteKinematics(axPath.samples);
+    const axWindows = extractBatteryLockWindows(
+      axPath.samples,
+      batteries,
+      radars,
+      threatSpeedMps,
+      defendedTarget,
+      effectiveKeepOutKm,
+      networkedIaccs,
+      baseC2Connectivity,
+    );
+    intermediatePlans.push({
+      axisId: def.axisId,
+      label: def.label,
+      waypoints: def.waypoints,
+      weight: def.weight,
+      path: axPath,
+      kin: axKin,
+      lockWindows: axWindows,
+    });
+  }
+
+  const maxAxisDurationSec = Math.max(...intermediatePlans.map((p) => p.path.totalDurationSec));
+  const axisPlans: readonly PreparedAxisPlan[] = intermediatePlans.map((p) => ({
+    axisId: p.axisId,
+    label: p.label,
+    waypoints: p.waypoints,
+    weaponShareWeight: p.weight,
+    path: p.path,
+    kin: p.kin,
+    lockWindows: p.lockWindows,
+    totLaunchDelaySec: Math.max(0, maxAxisDurationSec - p.path.totalDurationSec),
+  }));
+
+  const isMultiAxis = axisPlans.length > 1;
+  const axisRealCounts = allocateAxisCounts(
+    raidSize,
+    axisPlans.map((p) => p.weaponShareWeight),
+  );
+  const axisDecoyCounts = allocateAxisCounts(
+    decoyCount,
+    axisPlans.map((p) => p.weaponShareWeight),
   );
 
-  // Measure mean EW range degradation (%) across active SAM batteries along the corridor
+  // Measure mean EW range degradation (%) across active SAM batteries along Axis 1
   const midSample =
     pathAnalysis.samples[Math.floor(pathAnalysis.samples.length / 2)] ?? pathAnalysis.samples[0];
   let ewDegradationAccum = 0;
@@ -501,24 +664,51 @@ export function runMonteCarloSimulation(
   const ewBurnThroughDegradationPct =
     batteries.length > 0 ? Number((ewDegradationAccum / batteries.length).toFixed(1)) : 0;
 
-  // Determine whether friendly EWR/AWACS sensors allow 'ambush' batteries to hold RF-silent
-  const hasFriendlyEwrOrAwacs =
-    networkedIaccs &&
-    radars.some((r) => {
+  const externalSensorIdsAll = radars
+    .filter((r) => {
       if (!r.enabled) return false;
       const cat = RADAR_PRESETS[r.presetId].category;
       return cat === 'ewr' || cat === 'airborne';
-    });
+    })
+    .map((r) => r.id);
+
+  // Admit enabled `iaccs_c2` nodes to SEAD pool ONLY when networkedIaccs ON & <= 260 km of target/corridor
+  const c2SeadMaxM = C2_SEAD_MAX_PROXIMITY_KM * 1000;
+  const seadEligibleC2Nodes: readonly RadarSite[] =
+    networkedIaccs && baseC2Connectivity.explicitC2Mode
+      ? radars.filter((r) => {
+          if (!r.enabled || !isC2Node(r)) return false;
+          if (defendedTarget && haversineDistanceMeters(r.position, defendedTarget.position) <= c2SeadMaxM) {
+            return true;
+          }
+          for (const plan of axisPlans) {
+            const step = Math.max(1, Math.floor(plan.path.samples.length / 20));
+            for (let s = 0; s < plan.path.samples.length; s += step) {
+              const smp = plan.path.samples[s];
+              if (smp && haversineDistanceMeters(r.position, smp.position) <= c2SeadMaxM) {
+                return true;
+              }
+            }
+          }
+          return false;
+        })
+      : [];
 
   // Precompute lightweight SEAD ARM corridor & TOT synchronization when seadArmCount > 0
   const armThreat = THREAT_PRESETS.sead_arm;
   const armSpeedMps = Math.max(1, (armThreat.speedKmh * 1000) / 3600);
   let armLockWindows: readonly BatteryLockWindow[] = [];
   let armFlightToSamSec = 30;
-  const mainFirstEngageTimeSec =
-    lockWindows.length > 0
-      ? (lockWindows[0]?.startTimeSec ?? pathAnalysis.totalDurationSec * 0.5)
-      : pathAnalysis.totalDurationSec * 0.55;
+  let mainFirstEngageTimeSec = Number.POSITIVE_INFINITY;
+  for (const plan of axisPlans) {
+    if (plan.lockWindows.length > 0) {
+      const firstT = (plan.lockWindows[0]?.startTimeSec ?? 0) + plan.totLaunchDelaySec;
+      if (firstT < mainFirstEngageTimeSec) mainFirstEngageTimeSec = firstT;
+    }
+  }
+  if (!Number.isFinite(mainFirstEngageTimeSec)) {
+    mainFirstEngageTimeSec = maxAxisDurationSec * 0.55;
+  }
 
   // Priority order of ground SAM batteries along the corridor (longest range first)
   const samCorridorPriority: number[] = batteries
@@ -526,16 +716,27 @@ export function runMonteCarloSimulation(
     .sort((a, b) => b.eng - a.eng)
     .map((x) => x.idx);
 
-  // Earliest pop-up time per battery under EMCON Ambush (outside 65% under IACCS+EWR, battery is RF-silent)
+  // Earliest pop-up time per battery under EMCON Ambush (outside 65% under linked IACCS+EWR, battery is RF-silent)
   const batteryGoLiveTimeSec: number[] = batteries.map((b, idx) => {
-    if (b.radar.emconMode === 'ambush' && hasFriendlyEwrOrAwacs) {
-      const firstWin = lockWindows.find((w) => w.batteryIndex === idx);
-      return firstWin ? firstWin.startTimeSec : Number.POSITIVE_INFINITY;
+    const canBeExternallyCued =
+      networkedIaccs &&
+      externalSensorIdsAll.length > 0 &&
+      canSamReceiveRemoteCue(baseC2Connectivity, b.radar.id, externalSensorIdsAll);
+    if (b.radar.emconMode === 'ambush' && canBeExternallyCued) {
+      let earliest = Number.POSITIVE_INFINITY;
+      for (const plan of axisPlans) {
+        const firstWin = plan.lockWindows.find((w) => w.batteryIndex === idx);
+        if (firstWin) {
+          const absT = firstWin.startTimeSec + plan.totLaunchDelaySec;
+          if (absT < earliest) earliest = absT;
+        }
+      }
+      return earliest;
     }
     return Number.NEGATIVE_INFINITY;
   });
 
-  if (seadArmCount > 0 && batteries.length > 0 && waypoints.length >= 2) {
+  if (seadArmCount > 0 && (batteries.length > 0 || seadEligibleC2Nodes.length > 0) && waypoints.length >= 2) {
     const armTarget: TargetProfile = {
       altitudeMeters: armThreat.defaultAltitudeMeters,
       altitudeReference: armThreat.defaultAltitudeReference,
@@ -562,13 +763,13 @@ export function runMonteCarloSimulation(
       0,
       false,
     );
-    // Estimate time for an ARM to traverse the route to the defending SAM centroid
     let bestArmDist = Number.POSITIVE_INFINITY;
     let bestArmTime = armPath.totalDurationSec * 0.85;
     const primarySam = batteries[samCorridorPriority[0] ?? 0];
-    if (primarySam) {
+    const primaryAnchorPos = primarySam?.radar.position ?? seadEligibleC2Nodes[0]?.position;
+    if (primaryAnchorPos) {
       for (const s of armPath.samples) {
-        const d = haversineDistanceMeters(s.position, primarySam.radar.position);
+        const d = haversineDistanceMeters(s.position, primaryAnchorPos);
         if (d < bestArmDist) {
           bestArmDist = d;
           bestArmTime = s.timeSec;
@@ -578,21 +779,22 @@ export function runMonteCarloSimulation(
     armFlightToSamSec = Math.max(5, bestArmTime);
   }
 
-  // Cache exact 3D ENU flyout/Pitbull geometry per (battery, 1s launch bucket, remote flag)
-  // so 100–500 stochastic trials share deterministic kinematics and finish in < 200 ms on mobile.
+  // Cache exact 3D ENU flyout/Pitbull geometry per (axis, battery, 1s launch bucket, remote flag)
   const flyoutCache = new Map<string, FlyoutSimulationResult>();
   const getCachedFlyout = (
+    axisIdx: number,
     batteryIdx: number,
     launchRelSec: number,
     isRemote: boolean,
   ): FlyoutSimulationResult => {
     const bucket = Math.max(0, Math.round(launchRelSec));
-    const key = `${batteryIdx}:${bucket}:${isRemote ? 1 : 0}`;
+    const key = `${axisIdx}:${batteryIdx}:${bucket}:${isRemote ? 1 : 0}`;
     const existing = flyoutCache.get(key);
     if (existing) {
       return existing;
     }
     const battery = batteries[batteryIdx]!;
+    const plan = axisPlans[axisIdx]!;
     const result = simulateInterceptorFlyout({
       interceptorId: key,
       battery: battery.radar,
@@ -602,7 +804,7 @@ export function runMonteCarloSimulation(
       cueingSensorLabel: isRemote ? 'IACCS' : null,
       networkedIaccs,
       threat,
-      kin,
+      kin: plan.kin,
       sampleElevation,
       atmosphere,
       dtSec: 1.0,
@@ -623,6 +825,8 @@ export function runMonteCarloSimulation(
 
   const batteryRealKills = new Int32Array(batteries.length);
   const batteryInterceptorsFired = new Int32Array(batteries.length);
+  const axisTrialLeakerCounts = new Int32Array(axisPlans.length);
+  const axisTotalLeakers = new Int32Array(axisPlans.length);
 
   let trialsWithLeaker = 0;
   let missionKillTrials = 0;
@@ -633,6 +837,7 @@ export function runMonteCarloSimulation(
   let totalDefenseCostUsdK = 0;
   let totalOffenseCostUsdK = 0;
   let totalRadarsSuppressed = 0;
+  let c2DegradedTrials = 0;
   const recordTrials = options?.includeTrialRecords !== false;
   const trialRecords: MonteCarloTrialRecord[] | undefined = recordTrials ? [] : undefined;
 
@@ -654,32 +859,39 @@ export function runMonteCarloSimulation(
       options.onProgress(trialIdx, trials);
     }
 
-    // Build and Fisher-Yates shuffle combined real weapons + decoys so decoys realistically
-    // contend for channels and absorb rounds during simultaneous salvos.
-    const totalEntities = raidSize + decoyCount;
-    const isDecoyFlags: boolean[] = [];
-    for (let i = 0; i < raidSize; i++) isDecoyFlags.push(false);
-    for (let i = 0; i < decoyCount; i++) isDecoyFlags.push(true);
-
-    for (let i = isDecoyFlags.length - 1; i > 0; i--) {
-      const j = Math.floor(rng() * (i + 1));
-      const tmp = isDecoyFlags[i]!;
-      isDecoyFlags[i] = isDecoyFlags[j]!;
-      isDecoyFlags[j] = tmp;
-    }
-
     const entities: RaidEntity[] = [];
-    for (let k = 0; k < totalEntities; k++) {
-      const offsetSec =
-        config.arrivalMode === 'simultaneous_salvo'
-          ? rng() * 1.0
-          : k * staggerSec + (rng() - 0.5) * 0.4;
-      entities.push({
-        isDecoy: isDecoyFlags[k] ?? false,
-        offsetSec: Math.max(0, offsetSec),
-      });
+    for (let axIdx = 0; axIdx < axisPlans.length; axIdx++) {
+      const plan = axisPlans[axIdx]!;
+      const nReal = axisRealCounts[axIdx] ?? 0;
+      const nDecoy = axisDecoyCounts[axIdx] ?? 0;
+      const flags: boolean[] = [];
+      for (let i = 0; i < nReal; i++) flags.push(false);
+      for (let i = 0; i < nDecoy; i++) flags.push(true);
+
+      for (let i = flags.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        const tmp = flags[i]!;
+        flags[i] = flags[j]!;
+        flags[j] = tmp;
+      }
+
+      for (let k = 0; k < flags.length; k++) {
+        const jitter =
+          config.arrivalMode === 'simultaneous_salvo'
+            ? rng() * (isMultiAxis ? Math.max(1.0, totWindowSec) : 1.0)
+            : k * staggerSec + (rng() - 0.5) * 0.4;
+        const offsetSec = Math.max(0, plan.totLaunchDelaySec + jitter);
+        entities.push({
+          axisIndex: axIdx,
+          isDecoy: flags[k] ?? false,
+          offsetSec,
+          sortArrivalSec: offsetSec + plan.path.totalDurationSec,
+        });
+      }
     }
-    entities.sort((a, b) => a.offsetSec - b.offsetSec);
+    entities.sort((a, b) =>
+      isMultiAxis ? a.sortArrivalSec - b.sortArrivalSec : a.offsetSec - b.offsetSec,
+    );
 
     const remainingAmmo = batteries.map((b) => b.radar.magazineSize);
     const channelBusyUntil: number[][] = batteries.map((b) =>
@@ -687,6 +899,10 @@ export function runMonteCarloSimulation(
     );
     const suppressedUntilSec: number[] = batteries.map(() => Number.NEGATIVE_INFINITY);
     const trialSuppressedMask = new Uint8Array(batteries.length);
+    const suppressedC2Ids = new Set<string>();
+    let trialC2Connectivity = baseC2Connectivity;
+    let trialC2Degraded = false;
+    const trialAxisLeaked = new Uint8Array(axisPlans.length);
 
     let trialRealLeakers = 0;
     let trialRealKilled = 0;
@@ -694,28 +910,36 @@ export function runMonteCarloSimulation(
     let trialDefenseCost = 0;
 
     // ── Phase 1: TOT-Synchronized SEAD ARM Escort Wave (arriving 10–35 s ahead of main raid) ──
-    if (seadArmCount > 0 && batteries.length > 0) {
+    if (seadArmCount > 0 && (batteries.length > 0 || seadEligibleC2Nodes.length > 0)) {
       for (let armIdx = 0; armIdx < seadArmCount; armIdx++) {
         const leadSec =
           seadArmCount === 1 ? 20 : 35 - (armIdx * 25) / (seadArmCount - 1);
         const armImpactAbsTime = mainFirstEngageTimeSec - leadSec;
         const armLaunchOffset = armImpactAbsTime - armFlightToSamSec;
 
-        // Target highest-priority currently emitting ground SAM (silent EMCON Ambush SAMs cannot be locked!)
-        let targetBatIdx = -1;
-        for (const candIdx of samCorridorPriority) {
-          if ((suppressedUntilSec[candIdx] ?? 0) >= armImpactAbsTime) continue;
-          if ((batteryGoLiveTimeSec[candIdx] ?? Number.NEGATIVE_INFINITY) > armImpactAbsTime) {
-            continue;
+        let targetC2Id: string | null = null;
+        for (const c2Node of seadEligibleC2Nodes) {
+          if (!suppressedC2Ids.has(c2Node.id)) {
+            targetC2Id = c2Node.id;
+            break;
           }
-          targetBatIdx = candIdx;
-          break;
         }
-        if (targetBatIdx < 0) {
+
+        let targetBatIdx = -1;
+        if (targetC2Id === null) {
+          for (const candIdx of samCorridorPriority) {
+            if ((suppressedUntilSec[candIdx] ?? 0) >= armImpactAbsTime) continue;
+            if ((batteryGoLiveTimeSec[candIdx] ?? Number.NEGATIVE_INFINITY) > armImpactAbsTime) {
+              continue;
+            }
+            targetBatIdx = candIdx;
+            break;
+          }
+        }
+        if (targetC2Id === null && targetBatIdx < 0) {
           continue;
         }
 
-        // Layered / point-defense SAMs attempt to intercept the incoming ARM in flight
         let armIntercepted = false;
         for (const aWin of armLockWindows) {
           const bIdx = aWin.batteryIndex;
@@ -772,30 +996,47 @@ export function runMonteCarloSimulation(
         }
 
         if (!armIntercepted) {
-          const victim = batteries[targetBatIdx]!;
-          if (victim.radar.emconMode === 'ambush') {
-            // EMCON Blink: shut down radar for 45 s (dropping TVM/SARH guidance) & cut ARM Pk to 0.35x
-            suppressedUntilSec[targetBatIdx] = Math.max(
-              suppressedUntilSec[targetBatIdx] ?? Number.NEGATIVE_INFINITY,
-              armImpactAbsTime + EMCON_BLINK_DURATION_SEC,
-            );
-            const blinkChs = channelBusyUntil[targetBatIdx];
-            if (
-              blinkChs &&
-              (victim.radar.guidanceType === 'tvm' || victim.radar.guidanceType === 'sarh')
-            ) {
-              for (let c = 0; c < blinkChs.length; c++) {
-                blinkChs[c] = Math.max(blinkChs[c] ?? 0, armImpactAbsTime + EMCON_BLINK_DURATION_SEC);
+          if (targetC2Id !== null) {
+            if (rng() < BASE_SEAD_ARM_PK) {
+              suppressedC2Ids.add(targetC2Id);
+              trialC2Connectivity = evaluateIaccsConnectivity(radars, suppressedC2Ids);
+              for (const b of batteries) {
+                const hadComp = (baseC2Connectivity.radarToComponents.get(b.radar.id)?.size ?? 0) > 0;
+                const stillHasComp =
+                  (trialC2Connectivity.radarToComponents.get(b.radar.id)?.size ?? 0) > 0;
+                if (hadComp && !stillHasComp) {
+                  trialC2Degraded = true;
+                }
               }
             }
-            if (rng() < BASE_SEAD_ARM_PK * EMCON_BLINK_ARM_PK_MOD) {
-              suppressedUntilSec[targetBatIdx] = Number.POSITIVE_INFINITY;
-              trialSuppressedMask[targetBatIdx] = 1;
-            }
-          } else {
-            if (rng() < BASE_SEAD_ARM_PK) {
-              suppressedUntilSec[targetBatIdx] = Number.POSITIVE_INFINITY;
-              trialSuppressedMask[targetBatIdx] = 1;
+          } else if (targetBatIdx >= 0) {
+            const victim = batteries[targetBatIdx]!;
+            if (victim.radar.emconMode === 'ambush') {
+              suppressedUntilSec[targetBatIdx] = Math.max(
+                suppressedUntilSec[targetBatIdx] ?? Number.NEGATIVE_INFINITY,
+                armImpactAbsTime + EMCON_BLINK_DURATION_SEC,
+              );
+              const blinkChs = channelBusyUntil[targetBatIdx];
+              if (
+                blinkChs &&
+                (victim.radar.guidanceType === 'tvm' || victim.radar.guidanceType === 'sarh')
+              ) {
+                for (let c = 0; c < blinkChs.length; c++) {
+                  blinkChs[c] = Math.max(
+                    blinkChs[c] ?? 0,
+                    armImpactAbsTime + EMCON_BLINK_DURATION_SEC,
+                  );
+                }
+              }
+              if (rng() < BASE_SEAD_ARM_PK * EMCON_BLINK_ARM_PK_MOD) {
+                suppressedUntilSec[targetBatIdx] = Number.POSITIVE_INFINITY;
+                trialSuppressedMask[targetBatIdx] = 1;
+              }
+            } else {
+              if (rng() < BASE_SEAD_ARM_PK) {
+                suppressedUntilSec[targetBatIdx] = Number.POSITIVE_INFINITY;
+                trialSuppressedMask[targetBatIdx] = 1;
+              }
             }
           }
         }
@@ -803,19 +1044,32 @@ export function runMonteCarloSimulation(
     }
 
     for (const entity of entities) {
+      const plan = axisPlans[entity.axisIndex]!;
       let killed = false;
       let sawInsideKeepOut = false;
       let sawMagazineExhausted = false;
       let sawChannelSaturation = false;
       let sawLowPkMiss = false;
 
-      for (const win of lockWindows) {
+      for (const win of plan.lockWindows) {
         const battery = batteries[win.batteryIndex];
         const channels = channelBusyUntil[win.batteryIndex];
         if (!battery || !channels) continue;
 
         const firstMetric = win.samples[0];
         if (!firstMetric) continue;
+
+        if (
+          firstMetric.isRemoteCued &&
+          trialC2Connectivity.explicitC2Mode &&
+          !canSamReceiveRemoteCue(
+            trialC2Connectivity,
+            battery.radar.id,
+            firstMetric.cueingSensorIds,
+          )
+        ) {
+          continue;
+        }
 
         // Scan-by-scan Pd (4.0 s revisit) with 2-of-3 firm track initiation across the lock window.
         let firmTrackRelTime: number | null = null;
@@ -866,7 +1120,12 @@ export function runMonteCarloSimulation(
         }
 
         const isRemoteShot = launchSample.isRemoteCued;
-        const flyout1 = getCachedFlyout(win.batteryIndex, launchSample.timeSec, isRemoteShot);
+        const flyout1 = getCachedFlyout(
+          entity.axisIndex,
+          win.batteryIndex,
+          launchSample.timeSec,
+          isRemoteShot,
+        );
         if (flyout1.flight.outcome !== 'hit') {
           // Interceptor went ballistic (TVM lost lock) or missed kinematically
           continue;
@@ -925,6 +1184,7 @@ export function runMonteCarloSimulation(
             const secondLaunchSample = findSampleAtOrAfterTime(win.samples, secondLaunchRel);
             if (secondLaunchSample) {
               const flyout2 = getCachedFlyout(
+                entity.axisIndex,
                 win.batteryIndex,
                 secondLaunchSample.timeSec,
                 secondLaunchSample.isRemoteCued,
@@ -976,6 +1236,8 @@ export function runMonteCarloSimulation(
       if (!killed && !entity.isDecoy) {
         trialRealLeakers += 1;
         totalRealLeakers += 1;
+        trialAxisLeaked[entity.axisIndex] = 1;
+        axisTotalLeakers[entity.axisIndex] = (axisTotalLeakers[entity.axisIndex] ?? 0) + 1;
 
         if (sawInsideKeepOut) {
           failureCounts.inside_keepout += 1;
@@ -997,13 +1259,22 @@ export function runMonteCarloSimulation(
     if (trialRealLeakers >= missionKillThreshold) {
       missionKillTrials += 1;
     }
+    if (trialC2Degraded) {
+      c2DegradedTrials += 1;
+    }
+    for (let axIdx = 0; axIdx < axisPlans.length; axIdx++) {
+      if ((trialAxisLeaked[axIdx] ?? 0) > 0) {
+        axisTrialLeakerCounts[axIdx] = (axisTrialLeakerCounts[axIdx] ?? 0) + 1;
+      }
+    }
 
-    let trialSuppressedCount = 0;
+    let trialSuppressedCount = suppressedC2Ids.size;
     for (let i = 0; i < trialSuppressedMask.length; i++) {
       const s = trialSuppressedMask[i] ?? 0;
       trialSuppressedCount += s;
       totalRadarsSuppressed += s;
     }
+    totalRadarsSuppressed += suppressedC2Ids.size;
 
     if (trialRecords) {
       trialRecords.push({
@@ -1022,6 +1293,20 @@ export function runMonteCarloSimulation(
       seadArmCount * armThreat.unitCostUsdK;
     totalOffenseCostUsdK += trialOffenseCost;
   }
+
+  const axisResults: AxisSimulationSummary[] | undefined = isMultiAxis
+    ? axisPlans.map((plan, idx) => ({
+        axisId: plan.axisId,
+        label: plan.label,
+        weaponsAllocated: axisRealCounts[idx] ?? 0,
+        penetrationRatePct: Number((((axisTrialLeakerCounts[idx] ?? 0) / trials) * 100).toFixed(1)),
+        meanLeakers: Number(((axisTotalLeakers[idx] ?? 0) / trials).toFixed(2)),
+      }))
+    : undefined;
+
+  const c2DegradedTrialPct = baseC2Connectivity.explicitC2Mode
+    ? Number(((c2DegradedTrials / trials) * 100).toFixed(1))
+    : undefined;
 
   const totalRealWeapons = trials * raidSize;
   const penetrationRatePct = Number(((trialsWithLeaker / trials) * 100).toFixed(1));
@@ -1106,6 +1391,8 @@ export function runMonteCarloSimulation(
     effectiveKeepOutKm,
     radarsSuppressedMean: Number((totalRadarsSuppressed / trials).toFixed(2)),
     ewBurnThroughDegradationPct,
+    ...(axisResults ? { axisResults } : {}),
+    ...(c2DegradedTrialPct !== undefined ? { c2DegradedTrialPct } : {}),
     ...(trialRecords ? { trialRecords } : {}),
     computeTimeMs,
   };

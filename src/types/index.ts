@@ -2,6 +2,7 @@ export type {
   AltitudeReference,
   AspectRcsMultipliers,
   AtmospherePreset,
+  AttackAxis,
   EmconMode,
   GeoPoint,
   GuidanceType,
@@ -51,6 +52,7 @@ export type {
   CompactJammerV1,
   CompactRadarV1,
   CompactScenarioV1,
+  CompactSecondaryAxisV1,
   DecodedScenario,
   DecodeUrlStateResult,
   ScenarioCameraSnapshot,
@@ -60,6 +62,7 @@ export type {
 export type {
   AbComparisonBaseline,
   AbComparisonDelta,
+  AxisSimulationSummary,
   BatteryKillSummary,
   BearingStatus,
   BearingVulnerability,

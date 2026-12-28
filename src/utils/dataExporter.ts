@@ -2,7 +2,9 @@ import { DEFENDED_TARGET_MAP, RADAR_PRESETS, THREAT_PRESETS } from '../data';
 import {
   computeAbComparisonDelta,
   destinationPoint,
+  evaluateIaccsConnectivity,
   generateBrochureEnvelope,
+  isC2Node,
   normalizeDegrees,
   resolveEffectiveKeepOutKm,
   resolveKeepOutMode,
@@ -286,6 +288,7 @@ export function buildStudyReportJson(state: ScenarioState): string {
       simConfig: state.simConfig,
       radars: state.radars,
       waypoints: state.waypoints,
+      attackAxes: state.attackAxes,
     },
     viewshedStats: state.stats,
     pathAnalysisSummary: state.pathAnalysis
@@ -326,9 +329,31 @@ export function buildScenarioGeoJson(state: ScenarioState): GeoJsonFeatureCollec
   const keepOutMode = resolveKeepOutMode(state.simConfig.keepOutMode, state.simConfig.enforceKeepOut);
   const effectiveKeepOutKm = resolveEffectiveKeepOutKm(defTarget, threat, keepOutMode);
 
-  // 1. Radar sites + effective range envelopes
+  // 1. Radar sites + C2 nodes + effective range envelopes
   for (const radar of state.radars) {
     const preset = RADAR_PRESETS[radar.presetId];
+    if (isC2Node(radar)) {
+      features.push({
+        type: 'Feature',
+        properties: {
+          layer: 'c2_node',
+          id: radar.id,
+          label: radar.label,
+          presetId: radar.presetId,
+          enabled: radar.enabled,
+          datalinkRangeKm: radar.datalinkRangeKm ?? preset.datalinkRangeKm ?? 280,
+        },
+        geometry: {
+          type: 'Point',
+          coordinates: [
+            Number(radar.position.lng.toFixed(6)),
+            Number(radar.position.lat.toFixed(6)),
+          ],
+        },
+      });
+      continue;
+    }
+
     features.push({
       type: 'Feature',
       properties: {
@@ -378,6 +403,30 @@ export function buildScenarioGeoJson(state: ScenarioState): GeoJsonFeatureCollec
           },
         });
       }
+    }
+  }
+
+  // 1b. Explicit IACCS C2 datalink edges (when networkedIaccs ON)
+  if (state.networkedIaccs) {
+    const conn = evaluateIaccsConnectivity(state.radars);
+    for (const edge of conn.edges) {
+      features.push({
+        type: 'Feature',
+        properties: {
+          layer: 'c2_datalink',
+          fromId: edge.fromId,
+          toId: edge.toId,
+          kind: edge.kind,
+          distanceKm: edge.distanceKm,
+        },
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [Number(edge.from.lng.toFixed(6)), Number(edge.from.lat.toFixed(6))],
+            [Number(edge.to.lng.toFixed(6)), Number(edge.to.lat.toFixed(6))],
+          ],
+        },
+      });
     }
   }
 
@@ -433,6 +482,7 @@ export function buildScenarioGeoJson(state: ScenarioState): GeoJsonFeatureCollec
       type: 'Feature',
       properties: {
         layer: 'attack_route',
+        axisId: state.activeAxisId,
         threatId: state.threatId,
         threatName: threat.name,
         totalDistanceKm: Number(state.pathAnalysis.totalDistanceKm.toFixed(1)),
@@ -480,12 +530,36 @@ export function buildScenarioGeoJson(state: ScenarioState): GeoJsonFeatureCollec
       type: 'Feature',
       properties: {
         layer: 'attack_route',
+        axisId: 'axis-1',
         threatId: state.threatId,
         threatName: threat.name,
       },
       geometry: {
         type: 'LineString',
         coordinates: state.waypoints.map((wp) => [
+          Number(wp.lng.toFixed(6)),
+          Number(wp.lat.toFixed(6)),
+        ]),
+      },
+    });
+  }
+
+  // 3b. Additional coordinated strike axes (all axes not already exported as the active analyzed axis)
+  const exportedPrimaryAxisId = state.pathAnalysis ? state.activeAxisId : 'axis-1';
+  for (const ax of state.attackAxes) {
+    if (ax.id === exportedPrimaryAxisId || ax.waypoints.length < 2) continue;
+    features.push({
+      type: 'Feature',
+      properties: {
+        layer: 'attack_route',
+        axisId: ax.id,
+        axisLabel: ax.label,
+        threatId: state.threatId,
+        threatName: threat.name,
+      },
+      geometry: {
+        type: 'LineString',
+        coordinates: ax.waypoints.map((wp) => [
           Number(wp.lng.toFixed(6)),
           Number(wp.lat.toFixed(6)),
         ]),

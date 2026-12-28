@@ -533,7 +533,7 @@ export class RadarPanel {
     // Skynet-style EMCON Ambush Mode Toggle (ground SAMs only)
     let emconBtn: HTMLButtonElement | null = null;
     const cat = RADAR_PRESETS[radar.presetId].category;
-    if (cat !== 'airborne' && cat !== 'ewr') {
+    if (cat !== 'airborne' && cat !== 'ewr' && cat !== 'c2') {
       const radarId = radar.id;
       emconBtn = document.createElement('button');
       emconBtn.id = `${this.scope}-radar-emcon-toggle`;
@@ -902,25 +902,31 @@ export class RadarPanel {
         ),
       );
       const groundElev = stats?.siteGroundElevationsM[radar.id];
-      const isEwr = RADAR_PRESETS[radar.presetId].category === 'ewr';
+      const cat = RADAR_PRESETS[radar.presetId].category;
+      const isEwr = cat === 'ewr';
+      const isC2 = cat === 'c2';
 
       ref.labelEl.textContent = radar.label;
       ref.labelEl.className = radar.enabled
         ? 'text-xs font-semibold text-slate-100 truncate'
         : 'text-xs font-medium text-slate-500 line-through truncate';
-      ref.rangeEl.textContent = isEwr
-        ? `${effRangeKm} km EWR`
-        : radar.engagementRangeKm > 0 && radar.engagementRangeKm < radar.refRangeKm
-          ? `Eng ${radar.engagementRangeKm} · Search ${effRangeKm} km`
-          : `${effRangeKm} km eff`;
-      ref.elevEl.className =
-        radar.mountReference === 'msl'
+      ref.rangeEl.textContent = isC2
+        ? `${radar.datalinkRangeKm ?? 280} km C2 Link`
+        : isEwr
+          ? `${effRangeKm} km EWR`
+          : radar.engagementRangeKm > 0 && radar.engagementRangeKm < radar.refRangeKm
+            ? `Eng ${radar.engagementRangeKm} · Search ${effRangeKm} km`
+            : `${effRangeKm} km eff`;
+      ref.elevEl.className = isC2
+        ? 'text-indigo-300'
+        : radar.mountReference === 'msl'
           ? 'text-amber-300'
           : isEwr
             ? 'text-violet-300'
             : 'text-emerald-300';
-      ref.elevEl.textContent =
-        radar.mountReference === 'msl'
+      ref.elevEl.textContent = isC2
+        ? 'IACCS NODE'
+        : radar.mountReference === 'msl'
           ? `${radar.mountHeightMeters.toLocaleString()}m MSL`
           : groundElev !== undefined
             ? `${groundElev.toLocaleString()}m DEM`
@@ -932,10 +938,10 @@ export class RadarPanel {
         ? 'w-11 shrink-0 flex items-center justify-center border-l panel-divider cursor-pointer text-emerald-400 hover:bg-white/8 transition-colors'
         : 'w-11 shrink-0 flex items-center justify-center border-l panel-divider cursor-pointer text-slate-500 hover:text-slate-300 hover:bg-white/8 transition-colors';
 
-      const tags: string[] = [
-        radar.radarBand === 'vhf' ? 'VHF' : `${radar.radarBand.toUpperCase()}-Band`,
-      ];
-      if (radar.emconMode === 'ambush' && !isEwr && radar.presetId !== 'awacs') {
+      const tags: string[] = isC2
+        ? ['C2 RELAY']
+        : [radar.radarBand === 'vhf' ? 'VHF' : `${radar.radarBand.toUpperCase()}-Band`];
+      if (radar.emconMode === 'ambush' && !isEwr && !isC2 && radar.presetId !== 'awacs') {
         tags.push('AMBUSH');
       }
       if (radar.mastExtended40V6M) tags.push('40V6M 40m');
@@ -943,13 +949,15 @@ export class RadarPanel {
         tags.push(`${radar.sectorWidthDeg}° @ ${radar.sectorAzimuthDeg}°`);
       }
       ref.tagsEl.textContent = tags.join(' · ');
-      ref.tagsEl.className = isEwr
-        ? 'text-violet-300'
-        : radar.emconMode === 'ambush'
-          ? 'text-fuchsia-300'
-          : radar.mastExtended40V6M
-            ? 'text-amber-300'
-            : 'text-cyan-300';
+      ref.tagsEl.className = isC2
+        ? 'text-indigo-300'
+        : isEwr
+          ? 'text-violet-300'
+          : radar.emconMode === 'ambush'
+            ? 'text-fuchsia-300'
+            : radar.mastExtended40V6M
+              ? 'text-amber-300'
+              : 'text-cyan-300';
     }
 
     if (this.editorRefs) {

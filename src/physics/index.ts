@@ -73,6 +73,16 @@ export {
 export type { AtmosphereParams, MercatorPoint } from './radarMath';
 
 export {
+  C2_SEAD_MAX_PROXIMITY_KM,
+  canSamReceiveRemoteCue,
+  DEFAULT_C2_DATALINK_RANGE_KM,
+  evaluateIaccsConnectivity,
+  getC2DatalinkRangeKm,
+  isC2Node,
+} from './c2Network';
+export type { C2DatalinkEdge, IaccsConnectivityResult } from './c2Network';
+
+export {
   BAND_EW_VULNERABILITY,
   BAND_SPJ_RANGE_FACTOR,
   BASE_SEAD_ARM_PK,

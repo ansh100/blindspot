@@ -1,5 +1,6 @@
 import type {
   AtmospherePreset,
+  AttackAxis,
   DefendedTarget,
   GeoPoint,
   KeepOutMode,
@@ -251,6 +252,7 @@ export class TerrainClient {
     atmosphere: AtmospherePreset = 'standard',
     standoffJammer: StandoffJammer | null = null,
     selfProtectionJamming = false,
+    secondaryAxes?: readonly AttackAxis[],
   ): number {
     if (this.latestSimRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -272,6 +274,7 @@ export class TerrainClient {
       target,
       threat,
       waypoints,
+      ...(secondaryAxes && secondaryAxes.length > 0 ? { secondaryAxes } : {}),
       defendedTarget,
       config,
       atmosphere,
@@ -379,6 +382,7 @@ export class TerrainClient {
     atmosphere: AtmospherePreset = 'standard',
     standoffJammer: StandoffJammer | null = null,
     selfProtectionJamming = false,
+    secondaryAxes?: readonly AttackAxis[],
   ): number {
     if (this.latestSweepRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -400,6 +404,7 @@ export class TerrainClient {
       target,
       threat,
       waypoints,
+      ...(secondaryAxes && secondaryAxes.length > 0 ? { secondaryAxes } : {}),
       defendedTarget,
       baseSimConfig,
       sweepConfig,

@@ -20,25 +20,32 @@ import {
   resolveKeepOutMode,
 } from './physics';
 import {
+  addAttackAxisInState,
   addRadarToState,
   addWaypointToState,
+  applyQuickPincerInState,
   clearAbBaselineInState,
   clearWaypointsInState,
   createInitialScenarioState,
   createScenarioStateFromDecoded,
   deleteRadarFromState,
   deployOptimizedCandidateInState,
+  getActiveAxisWaypoints,
+  getSecondaryAttackAxes,
   invalidateRoseAndOptimizer,
   pinAbBaselineInState,
   type PlaybackSpeed,
   quickDeployDefenseForTarget,
   type RadarPatch,
+  removeAttackAxisInState,
   resetWaypointsToHotspotDefault,
   ScenarioStore,
+  selectAttackAxisInState,
   selectDefendedTargetInState,
   selectThreatPresetInState,
   setAllSamsEmconInState,
   setAtmosphereInState,
+  setPrimaryWaypointsInState,
   switchTargetToAgl,
   toggleNetworkedIaccsInState,
   toggleSelfProtectionJammingInState,
@@ -66,6 +73,7 @@ import type {
 } from './types';
 import { exportTacticalCard } from './ui/cardExporter';
 import { PhysicsInfoModal } from './ui/infoModal';
+import { ScenarioLibraryModal } from './ui/libraryModal';
 import { LocationSearchControl } from './ui/locationSearch';
 import { PlacementBanner } from './ui/placementBanner';
 import { ProfileChart } from './ui/profileChart';
@@ -79,7 +87,19 @@ import {
   buildTrialsCsv,
   downloadTextBlob,
 } from './utils/dataExporter';
-import { decodeScenarioFromHash, encodeScenarioToHash } from './utils/urlState';
+import {
+  buildStarterStudies,
+  createLibraryRecordFromState,
+  deleteLibraryRecord,
+  duplicateLibraryRecord,
+  exportLibraryJson,
+  importLibraryJson,
+  loadUserLibrary,
+  renameLibraryRecord,
+  type SavedScenarioRecord,
+  saveUserLibrary,
+} from './utils/scenarioLibrary';
+import { decodeCompactScenario, decodeScenarioFromHash, encodeScenarioToHash } from './utils/urlState';
 import { TerrainClient } from './workers/terrainClient';
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -224,19 +244,24 @@ function bootstrap(): void {
     const threat = THREAT_PRESETS[s.threatId];
     overlayLayer.updateBrochureRings(s.radars, s.target, s.atmosphere, threat);
     overlayLayer.updateSectorPreview(s.radars, s.target, s.selectedRadarId, s.atmosphere, threat);
+    overlayLayer.updateC2Datalinks(s.radars, s.networkedIaccs);
     markerLayer.sync(s.radars, s.stats?.siteGroundElevationsM ?? {}, s.selectedRadarId);
-    pathLayer.sync(s.waypoints, s.pathAnalysis, s.playbackProgress);
+    const activeWps = getActiveAxisWaypoints(s);
+    const otherAxes = s.attackAxes.filter((ax) => ax.id !== s.activeAxisId);
+    pathLayer.sync(activeWps, s.pathAnalysis, s.playbackProgress, otherAxes);
     syncDefendedTargetLayer();
     ewLayer.sync(s.standoffJammer);
   };
 
   const dispatchPathAnalysis = (): void => {
     const s = store.getState();
-    if (s.waypoints.length < 2) {
+    const activeWps = getActiveAxisWaypoints(s);
+    const otherAxes = s.attackAxes.filter((ax) => ax.id !== s.activeAxisId);
+    if (activeWps.length < 2) {
       if (s.pathAnalysis !== null || s.pathComputing) {
         store.patchState({ pathAnalysis: null, pathComputing: false, isPlaying: false });
       }
-      pathLayer.sync(s.waypoints, null, 0);
+      pathLayer.sync(activeWps, null, 0, otherAxes);
       return;
     }
 
@@ -249,7 +274,7 @@ function bootstrap(): void {
       s.radars,
       s.target,
       threat,
-      s.waypoints,
+      activeWps,
       s.networkedIaccs,
       defendedTarget,
       effectiveKeepOutKm,
@@ -340,6 +365,7 @@ function bootstrap(): void {
       s.atmosphere,
       s.standoffJammer,
       s.selfProtectionJamming,
+      getSecondaryAttackAxes(s),
     );
   };
 
@@ -368,6 +394,7 @@ function bootstrap(): void {
       s.atmosphere,
       s.standoffJammer,
       s.selfProtectionJamming,
+      getSecondaryAttackAxes(s),
     );
   };
 
@@ -456,12 +483,7 @@ function bootstrap(): void {
     stopPlaybackLoop();
     const midpoint = destinationPoint(target.position, bearing.bearingDeg, (corridorKm * 1000) / 2);
     const route: GeoPoint[] = [bearing.startPoint, midpoint, target.position];
-    store.patchState({
-      waypoints: route,
-      playbackProgress: 0,
-      isPlaying: false,
-      simResult: null,
-    });
+    store.setState(setPrimaryWaypointsInState(store.getState(), route));
     syncMapVectors();
     schedulePathAnalysis(true);
     mapController.flyToPoint(midpoint, 6.8);
@@ -538,6 +560,8 @@ function bootstrap(): void {
       standoffJammer: s.standoffJammer,
       selfProtectionJamming: s.selfProtectionJamming,
       seadArmCount: s.simConfig.seadArmCount,
+      secondaryAxes: getSecondaryAttackAxes(s),
+      totWindowSec: s.simConfig.totWindowSec,
     });
     lastWrittenHash = hash;
     window.history.replaceState(null, '', hash);
@@ -716,7 +740,12 @@ function bootstrap(): void {
     onPathResult: (result) => {
       store.patchState({ pathAnalysis: result.analysis, pathComputing: false });
       const s = store.getState();
-      pathLayer.sync(s.waypoints, result.analysis, s.playbackProgress);
+      pathLayer.sync(
+        getActiveAxisWaypoints(s),
+        result.analysis,
+        s.playbackProgress,
+        s.attackAxes.filter((ax) => ax.id !== s.activeAxisId),
+      );
     },
     onSimulationResult: (msg) => {
       store.patchState({
@@ -798,6 +827,120 @@ function bootstrap(): void {
       scheduleViewshed(quality);
     },
   });
+
+  const starterStudies = buildStarterStudies();
+  let userLibraryRecords: readonly SavedScenarioRecord[] = loadUserLibrary();
+
+  const applyLibraryRecord = (record: SavedScenarioRecord): void => {
+    const decodedRes = decodeCompactScenario(record.compact);
+    if (decodedRes.kind !== 'ok') {
+      toast.show('Could not load scenario — data corrupted', { tone: 'warning' });
+      return;
+    }
+    stopPlaybackLoop();
+    terrainClient.cancelChannel('path');
+    terrainClient.cancelChannel('simulation');
+    terrainClient.cancelChannel('rose');
+    terrainClient.cancelChannel('optimizer');
+    terrainClient.cancelChannel('sweep');
+
+    const prevProfileOpen = store.getState().profileOpen;
+    let nextState = createScenarioStateFromDecoded(decodedRes.scenario);
+    nextState = {
+      ...nextState,
+      defendedTargetId: record.defendedTargetId ?? nextState.defendedTargetId,
+      profileOpen: prevProfileOpen,
+    };
+    if (record.simOverrides) {
+      nextState = updateSimConfigInState(nextState, record.simOverrides);
+    }
+    store.setState(nextState);
+    mapController.applyCameraSnapshot(decodedRes.scenario.camera);
+    overlayLayer.setBrochureVisible(nextState.showBrochure);
+    syncMapVectors();
+    scheduleViewshed('full');
+    toast.show(`Loaded "${record.title}"`, { tone: 'success', durationMs: 3400 });
+  };
+
+  const libraryModal = new ScenarioLibraryModal({
+    onSaveCurrent: (title, notes) => {
+      const rec = createLibraryRecordFromState(
+        store.getState(),
+        mapController.getFullCameraState(),
+        title,
+        notes,
+      );
+      const next = [rec, ...userLibraryRecords];
+      const res = saveUserLibrary(next);
+      if (!res.ok) {
+        toast.show(res.error ?? 'Failed to save scenario', { tone: 'warning' });
+        return;
+      }
+      userLibraryRecords = next;
+      libraryModal.renderLists(userLibraryRecords, starterStudies);
+      toast.show(`Saved "${rec.title}" to local library`, { tone: 'success', durationMs: 3200 });
+    },
+    onLoadRecord: (rec) => {
+      applyLibraryRecord(rec);
+    },
+    onRenameRecord: (id, newTitle) => {
+      const next = renameLibraryRecord(userLibraryRecords, id, newTitle);
+      const res = saveUserLibrary(next);
+      if (!res.ok) {
+        toast.show(res.error ?? 'Failed to rename scenario', { tone: 'warning' });
+        return;
+      }
+      userLibraryRecords = next;
+      libraryModal.renderLists(userLibraryRecords, starterStudies);
+    },
+    onDuplicateRecord: (id) => {
+      const next = duplicateLibraryRecord(userLibraryRecords, id);
+      const res = saveUserLibrary(next);
+      if (!res.ok) {
+        toast.show(res.error ?? 'Failed to duplicate scenario', { tone: 'warning' });
+        return;
+      }
+      userLibraryRecords = next;
+      libraryModal.renderLists(userLibraryRecords, starterStudies);
+    },
+    onDeleteRecord: (id) => {
+      const next = deleteLibraryRecord(userLibraryRecords, id);
+      saveUserLibrary(next);
+      userLibraryRecords = next;
+      libraryModal.renderLists(userLibraryRecords, starterStudies);
+      toast.show('Removed scenario from library', { tone: 'info', durationMs: 2600 });
+    },
+    onExportLibrary: () => {
+      downloadTextBlob(
+        exportLibraryJson(userLibraryRecords),
+        'blindspot-library.json',
+        'application/json;charset=utf-8',
+      );
+      toast.show(`Exported ${userLibraryRecords.length} saved scenarios`, {
+        tone: 'success',
+        durationMs: 3000,
+      });
+    },
+    onImportLibrary: (jsonText) => {
+      const imp = importLibraryJson(userLibraryRecords, jsonText);
+      if (!imp.ok) {
+        toast.show(imp.error ?? 'Invalid library JSON', { tone: 'warning' });
+        return;
+      }
+      const res = saveUserLibrary(imp.records);
+      if (!res.ok) {
+        toast.show(res.error ?? 'Storage quota exceeded on import', { tone: 'warning' });
+        return;
+      }
+      userLibraryRecords = imp.records;
+      libraryModal.renderLists(userLibraryRecords, starterStudies);
+      toast.show(`Imported ${imp.importedCount} scenario${imp.importedCount === 1 ? '' : 's'}`, {
+        tone: 'success',
+        durationMs: 3400,
+      });
+    },
+  });
+  libraryModal.renderLists(userLibraryRecords, starterStudies);
 
   const shell = new TacticalShell(
     appRoot,
@@ -962,6 +1105,40 @@ function bootstrap(): void {
           shell.collapseMobileSheet();
         }
       },
+      onSelectAxis: (axisId: string) => {
+        stopPlaybackLoop();
+        store.setState(selectAttackAxisInState(store.getState(), axisId));
+        syncMapVectors();
+        schedulePathAnalysis(true);
+      },
+      onAddAxis: () => {
+        stopPlaybackLoop();
+        store.setState(addAttackAxisInState(store.getState()));
+        syncMapVectors();
+        shell.collapseMobileSheet();
+        toast.show('Tap the map to plot waypoints for the new strike axis', {
+          tone: 'info',
+          durationMs: 3400,
+        });
+      },
+      onRemoveAxis: (axisId: string) => {
+        stopPlaybackLoop();
+        store.setState(removeAttackAxisInState(store.getState(), axisId));
+        syncMapVectors();
+        schedulePathAnalysis(true);
+      },
+      onQuickPincer: (axisCount: 2 | 3) => {
+        stopPlaybackLoop();
+        store.setState(applyQuickPincerInState(store.getState(), axisCount));
+        syncMapVectors();
+        schedulePathAnalysis(true);
+        toast.show(
+          axisCount === 2
+            ? 'Generated 2-Axis 180° Coordinated Pincer Raid'
+            : 'Generated 3-Axis 120° Converging Pincer Raid',
+          { tone: 'success', durationMs: 3600 },
+        );
+      },
       onSelectDefendedTarget: (targetId: string | null) => {
         terrainClient.cancelChannel('simulation');
         terrainClient.cancelChannel('rose');
@@ -1017,12 +1194,7 @@ function bootstrap(): void {
             ? (DEFENDED_TARGET_MAP[choice.baseId] ?? findNearestOpposingOrigin(target))
             : findNearestOpposingOrigin(target);
         const route = buildAttackRouteToTarget(origin, target);
-        store.patchState({
-          waypoints: route,
-          playbackProgress: 0,
-          isPlaying: false,
-          simResult: null,
-        });
+        store.setState(setPrimaryWaypointsInState(store.getState(), route));
         syncMapVectors();
         schedulePathAnalysis(true);
         const mid = route[1] ?? target.position;
@@ -1051,6 +1223,7 @@ function bootstrap(): void {
       onToggleNetworkedIaccs: () => {
         const nextState = toggleNetworkedIaccsInState(store.getState());
         store.setState(nextState);
+        syncMapVectors();
         schedulePathAnalysis(true);
         toast.show(
           nextState.networkedIaccs
@@ -1221,6 +1394,11 @@ function bootstrap(): void {
       onExportCard: () => {
         void handleExportCard();
       },
+      onOpenLibrary: () => {
+        const s = store.getState();
+        libraryModal.renderLists(userLibraryRecords, starterStudies);
+        libraryModal.open(s.customTitle ?? s.hotspot.name);
+      },
       onOpenInfo: () => {
         infoModal.open();
       },
@@ -1237,6 +1415,7 @@ function bootstrap(): void {
     profileChart.togglePillEl,
     profileChart.drawerEl,
     toast.element,
+    libraryModal.element,
     infoModal.element,
   );
 
@@ -1259,7 +1438,11 @@ function bootstrap(): void {
       targetLayer.syncCandidates(state.optimizerResult?.candidates ?? []);
     }
 
-    placementBanner.update(state.interactionMode, state.radars, state.waypoints);
+    placementBanner.update(
+      state.interactionMode,
+      state.radars,
+      getActiveAxisWaypoints(state),
+    );
     mapController.setCrosshairCursor(state.interactionMode.kind !== 'idle');
   });
 
@@ -1275,6 +1458,10 @@ function bootstrap(): void {
 
   const handleKeydown = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') {
+      if (libraryModal.isOpen()) {
+        libraryModal.close();
+        return;
+      }
       if (infoModal.isOpen()) {
         infoModal.close();
         return;

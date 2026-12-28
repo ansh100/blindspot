@@ -575,7 +575,32 @@ async function main() {
         });
         assert(sliderDrag.ok, `Mobile slider DOM stability failed: ${JSON.stringify(sliderDrag)}`);
 
-        return `390x844 overflow=0 (Target ${targetOverflow.scrollWidth}px, Sim ${simOverflow.scrollWidth}px); Raid & SEAD sliders isConnected=true; export btns >=44px`;
+        // Attack tab on mobile: verify multi-axis pincer controls & zero horizontal overflow
+        await mobilePage.click('#mobile-tab-attack');
+        await mobilePage.waitForSelector('#mobile-pincer-2-btn', { state: 'visible', timeout: 10_000 });
+        const attackOverflow = await mobilePage.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }));
+        assert(
+          attackOverflow.scrollWidth <= attackOverflow.innerWidth,
+          `Mobile Attack tab horizontal overflow: ${attackOverflow.scrollWidth} > ${attackOverflow.innerWidth}`,
+        );
+
+        // Library modal on mobile: open, verify zero horizontal overflow, close
+        await mobilePage.click('#open-library-btn');
+        await mobilePage.waitForSelector('#library-modal:not([hidden])', { timeout: 10_000 });
+        const libOverflow = await mobilePage.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }));
+        assert(
+          libOverflow.scrollWidth <= libOverflow.innerWidth,
+          `Mobile Library modal horizontal overflow: ${libOverflow.scrollWidth} > ${libOverflow.innerWidth}`,
+        );
+        await mobilePage.click('#library-close-btn');
+
+        return `390x844 overflow=0 (Target/Attack/Sim/Library 390px); Raid & SEAD sliders isConnected=true; export btns >=44px`;
       } finally {
         await mobileContext.close();
       }
@@ -682,6 +707,86 @@ async function main() {
       }
 
       return `A/B diff (5 metrics, same seed) | Salvo SVG (8 pts + CI) | CSV (9 lines), JSON v2, GeoJSON (${fc.features.length} features)`;
+    });
+
+    // ── Check 9: M12 Multi-Axis Pincer, IACCS C2 Node & Scenario Library ─────
+    await runCheck(9, 'M12 Multi-Axis Pincer, IACCS C2 & Scenario Library', async () => {
+      const page = desktopPage;
+
+      // 1. Attack tab -> generate 2-Axis 180° Pincer on Chabua AFS & verify Axis 1 + Axis 2 pills
+      await page.click('#desktop-tab-attack');
+      await page.click('#desktop-pincer-2-btn');
+      await page.waitForSelector('#desktop-axis-pill-axis-2', { state: 'visible', timeout: 10_000 });
+      await waitForPathVerdict(page);
+
+      // Select Axis 2 to verify active-axis switching works smoothly
+      await page.click('#desktop-axis-pill-axis-2');
+      const ax2Pressed = await page.locator('#desktop-axis-pill-axis-2').getAttribute('aria-pressed');
+      assert(ax2Pressed === 'true', `Expected Axis 2 pill active, got ${ax2Pressed}`);
+      await page.click('#desktop-axis-pill-axis-1');
+
+      // 2. Deploy an IACCS C2 Node (`iaccs_c2`) in Radars tab & verify indigo diamond marker
+      await page.click('#desktop-tab-radars');
+      await page.click('#desktop-add-radar-btn');
+      await page.click('#desktop-add-preset-iaccs_c2');
+      await page.waitForSelector('#placement-drop-center-btn', { state: 'visible', timeout: 10_000 });
+      await page.click('#placement-drop-center-btn');
+      await page.waitForSelector('.radar-marker-dot[data-category="c2"]', { timeout: 15_000 });
+
+      // 3. Sim tab -> Run Monte Carlo & assert Per-Axis Pincer Breakdown + C2 KPI + GeoJSON layers
+      await page.click('#desktop-tab-simulate');
+      await page.waitForSelector('#desktop-sim-tot-slider', { state: 'visible', timeout: 10_000 });
+      await page.click('#desktop-sim-run-btn');
+      await waitForSimResults(page);
+
+      const simText = (await page.locator('#desktop-sim-results').textContent()) || '';
+      assert(simText.includes('Per-Axis Pincer Breakdown (2 Axes)'), 'Missing Per-Axis Pincer Breakdown in Sim results');
+      assert(simText.includes('IACCS C2 DEGRADED'), 'Missing IACCS C2 DEGRADED KPI in Sim results');
+
+      const [geoDl] = await Promise.all([
+        page.waitForEvent('download', { timeout: 15_000 }),
+        page.click('#desktop-export-geojson-btn'),
+      ]);
+      const geoPath = await geoDl.path();
+      const fc = JSON.parse(fs.readFileSync(geoPath, 'utf8'));
+      const layers = new Set(fc.features.map((f) => f.properties?.layer));
+      assert(layers.has('c2_node'), 'GeoJSON missing c2_node layer');
+      assert(layers.has('c2_datalink'), 'GeoJSON missing c2_datalink layer');
+      const routeCount = fc.features.filter((f) => f.properties?.layer === 'attack_route').length;
+      assert(routeCount >= 2, `Expected >= 2 attack_route features in multi-axis GeoJSON, got ${routeCount}`);
+
+      // 4. Local Scenario Library: Save custom -> Load -> Delete -> Load built-in Starter Study
+      await page.click('#open-library-btn');
+      await page.waitForSelector('#library-modal:not([hidden])', { timeout: 10_000 });
+      await page.fill('#library-save-title', 'QA Pincer Test Study');
+      await page.fill('#library-save-notes', 'Automated M12 verification');
+      await page.click('#library-save-btn');
+
+      await page.waitForFunction(
+        () => (document.getElementById('library-user-list')?.textContent || '').includes('QA Pincer Test Study'),
+        { timeout: 10_000 },
+      );
+
+      // Load saved custom study (closes modal), then reopen & delete it
+      await page.locator('#library-user-list button', { hasText: 'Load' }).first().click();
+      await page.waitForSelector('#library-modal[hidden]', { state: 'attached', timeout: 10_000 });
+
+      await page.click('#open-library-btn');
+      await page.waitForSelector('#library-modal:not([hidden])', { timeout: 10_000 });
+      await page.locator('#library-user-list button', { hasText: 'Delete' }).first().click();
+      await page.waitForFunction(
+        () => !(document.getElementById('library-user-list')?.textContent || '').includes('QA Pincer Test Study'),
+        { timeout: 10_000 },
+      );
+
+      // Load built-in Starter Study: Chabua 3-Tier vs. Supersonic Pincer
+      await page.click('#library-load-starter-chabua-pincer');
+      await page.waitForSelector('#library-modal[hidden]', { state: 'attached', timeout: 10_000 });
+      await waitForAppReady(page);
+      await page.waitForSelector('#soj-jammer-marker', { state: 'visible', timeout: 15_000 });
+      await page.waitForSelector('.radar-marker-dot[data-category="c2"]', { timeout: 15_000 });
+
+      return `2-Axis Pincer + C2 node (${routeCount} routes, c2_node+c2_datalink GeoJSON) | Library Save/Load/Del + Starter Study OK`;
     });
   } finally {
     if (desktopContext) {

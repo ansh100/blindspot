@@ -340,6 +340,35 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     radarBand: 's',
     maxElevationDeg: 90,
   },
+  iaccs_c2: {
+    id: 'iaccs_c2',
+    name: 'IACCS C2 / Relay Node',
+    shortName: 'IACCS C2',
+    category: 'c2',
+    refRangeKm: 0,
+    engagementRangeKm: 0,
+    maxInstrumentalRangeKm: 0,
+    minRangeKm: 0,
+    maxCeilingMeters: 30000,
+    defaultMountHeightMeters: 15,
+    mountReference: 'agl',
+    supports40V6MMast: false,
+    defaultSectorWidthDeg: 360,
+    supportsSectorRotation: false,
+    missileSpeedMps: 0,
+    reactionTimeSec: 0,
+    basePk: 0,
+    magazineSize: 0,
+    maxChannels: 0,
+    interceptorCostUsdK: 0,
+    guidanceType: 'command',
+    activeSeekerRangeKm: 0,
+    dualPulse: false,
+    commonModeFailureRate: 0.05,
+    radarBand: 's',
+    maxElevationDeg: 90,
+    datalinkRangeKm: 280,
+  },
   custom: {
     id: 'custom',
     name: 'Custom Radar Site',
@@ -383,6 +412,7 @@ export const RADAR_PRESET_LIST: readonly RadarPreset[] = [
   RADAR_PRESETS.pantsir_shorad,
   RADAR_PRESETS.ewr_vhf,
   RADAR_PRESETS.awacs,
+  RADAR_PRESETS.iaccs_c2,
   RADAR_PRESETS.custom,
 ];
 
@@ -428,8 +458,11 @@ export function createRadarFromPreset(
     radarBand: overrides.radarBand ?? preset.radarBand,
     maxElevationDeg: overrides.maxElevationDeg ?? preset.maxElevationDeg,
     emconMode:
-      preset.category === 'airborne' || preset.category === 'ewr'
+      preset.category === 'airborne' || preset.category === 'ewr' || preset.category === 'c2'
         ? 'always_on'
         : (overrides.emconMode ?? 'always_on'),
+    ...(overrides.datalinkRangeKm !== undefined || preset.datalinkRangeKm !== undefined
+      ? { datalinkRangeKm: overrides.datalinkRangeKm ?? preset.datalinkRangeKm }
+      : {}),
   };
 }

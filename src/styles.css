@@ -312,6 +312,42 @@ body,
   background: #a78bfa;
 }
 
+.radar-marker-dot[data-category='c2'],
+.radar-marker[data-selected='true'] .radar-marker-dot[data-category='c2'] {
+  background: #818cf8;
+  border-radius: 2px;
+  transform: rotate(45deg);
+  box-shadow: 0 0 10px rgba(129, 140, 248, 0.75);
+}
+
+.secondary-threat-marker {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+.secondary-threat-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  border: 2px solid #0b0f14;
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.7);
+}
+
+.secondary-threat-badge {
+  position: absolute;
+  bottom: 14px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(11, 15, 20, 0.9);
+  border: 1px solid;
+  font-size: 9px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 /* Standoff EW Jammer (SOJ) draggable marker */
 .soj-marker {
   position: absolute;

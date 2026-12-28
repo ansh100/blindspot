@@ -18,6 +18,10 @@ interface MarkerRecord {
 }
 
 function formatElevationBadge(radar: RadarSite, groundElevM: number | undefined): string {
+  if (radar.presetId === 'iaccs_c2') {
+    const dlKm = radar.datalinkRangeKm ?? 280;
+    return `C2 · ${dlKm} km`;
+  }
   if (radar.mountReference === 'msl') {
     return `${radar.mountHeightMeters.toLocaleString()}m MSL`;
   }
@@ -81,7 +85,9 @@ export class MarkerLayer {
           ? 'airborne'
           : radar.presetId === 'ewr_vhf'
             ? 'ewr'
-            : 'ground';
+            : radar.presetId === 'iaccs_c2'
+              ? 'c2'
+              : 'ground';
 
       if (radar.sectorEnabled && radar.sectorWidthDeg < 360) {
         record.tickEl.style.display = 'block';

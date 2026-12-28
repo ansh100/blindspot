@@ -19,9 +19,11 @@ import {
 } from '../state/store';
 import type {
   AtmospherePreset,
+  AttackAxis,
   CompactJammerV1,
   CompactRadarV1,
   CompactScenarioV1,
+  CompactSecondaryAxisV1,
   DecodedScenario,
   DecodeUrlStateResult,
   GeoPoint,
@@ -204,6 +206,22 @@ export function encodeScenarioToCompact(input: ShareableScenarioInput): CompactS
       ? Math.round(clamp(input.seadArmCount, 0, 6))
       : 0;
 
+  const secondaryAxesEncoded: CompactSecondaryAxisV1[] = [];
+  for (const ax of (input.secondaryAxes ?? []).slice(0, 3)) {
+    const cleanWps = ax.waypoints.slice(0, MAX_WAYPOINTS).map((wp) => {
+      const safe = sanitizePoint(wp.lat, wp.lng);
+      return [safe.lng, safe.lat] as const;
+    });
+    if (cleanWps.length >= 2) {
+      secondaryAxesEncoded.push([sanitizeText(ax.label, 24) || `Axis ${secondaryAxesEncoded.length + 2}`, cleanWps]);
+    }
+  }
+
+  const totWindowSec =
+    input.totWindowSec !== undefined && Math.round(clamp(input.totWindowSec, 0, 60)) !== 10
+      ? Math.round(clamp(input.totWindowSec, 0, 60))
+      : undefined;
+
   const payload: CompactScenarioV1 = {
     v: 1,
     h: input.hotspotId,
@@ -216,6 +234,8 @@ export function encodeScenarioToCompact(input: ShareableScenarioInput): CompactS
     ...(input.selfProtectionJamming ? { sp: 1 as const } : {}),
     ...(emMask !== undefined ? { em: emMask } : {}),
     ...(seadArmCount > 0 ? { sa: seadArmCount } : {}),
+    ...(secondaryAxesEncoded.length > 0 ? { ax: secondaryAxesEncoded } : {}),
+    ...(totWindowSec !== undefined ? { tw: totWindowSec } : {}),
     t: [targetAltM, targetRef, targetRcs],
     r: radars,
     p: {
@@ -359,6 +379,14 @@ export function decodeScenarioFromHash(hash: string): DecodeUrlStateResult {
     return { kind: 'corrupted', reason: 'Invalid JSON in state payload' };
   }
 
+  return decodeCompactScenario(parsed);
+}
+
+/**
+ * Validates and decodes an untrusted CompactScenarioV1 object (used by both URL hash
+ * restoration and the local Scenario Library).
+ */
+export function decodeCompactScenario(parsed: unknown): DecodeUrlStateResult {
   if (!isPlainObject(parsed) || parsed['v'] !== 1) {
     return { kind: 'corrupted', reason: 'Unsupported payload version' };
   }
@@ -382,7 +410,7 @@ export function decodeScenarioFromHash(hash: string): DecodeUrlStateResult {
   const radars: readonly RadarSite[] = rawEm
     ? radarsRaw.map((radar, idx) => {
         const cat = RADAR_PRESETS[radar.presetId].category;
-        if (cat === 'airborne' || cat === 'ewr') {
+        if (cat === 'airborne' || cat === 'ewr' || cat === 'c2') {
           return radar;
         }
         return rawEm[idx] === 1 ? { ...radar, emconMode: 'ambush' } : radar;
@@ -433,6 +461,9 @@ export function decodeScenarioFromHash(hash: string): DecodeUrlStateResult {
   const seadArmCount = isFiniteNumber(parsed['sa'])
     ? Math.round(clamp(parsed['sa'], 0, 6))
     : 0;
+  const totWindowSec = isFiniteNumber(parsed['tw'])
+    ? Math.round(clamp(parsed['tw'], 0, 60))
+    : 10;
 
   let threatId: ThreatPresetId = hotspot.defaultThreatId;
   let waypoints: readonly GeoPoint[] = hotspot.sampleWaypoints.map((wp) => ({ ...wp }));
@@ -459,6 +490,36 @@ export function decodeScenarioFromHash(hash: string): DecodeUrlStateResult {
     }
   }
 
+  const secondaryAxes: AttackAxis[] = [];
+  const rawAx = parsed['ax'];
+  if (Array.isArray(rawAx)) {
+    for (const item of rawAx.slice(0, 3)) {
+      if (!Array.isArray(item) || item.length < 2) continue;
+      const rawLabel = typeof item[0] === 'string' ? sanitizeText(item[0], 24) : '';
+      const rawPts = item[1];
+      if (!Array.isArray(rawPts)) continue;
+      const pts: GeoPoint[] = [];
+      for (const pair of rawPts.slice(0, MAX_WAYPOINTS)) {
+        if (
+          Array.isArray(pair) &&
+          pair.length >= 2 &&
+          isFiniteNumber(pair[0]) &&
+          isFiniteNumber(pair[1])
+        ) {
+          pts.push(sanitizePoint(pair[1], pair[0]));
+        }
+      }
+      if (pts.length >= 2) {
+        const idx = secondaryAxes.length + 2;
+        secondaryAxes.push({
+          id: `axis-${idx}`,
+          label: rawLabel || `Axis ${idx}`,
+          waypoints: pts,
+        });
+      }
+    }
+  }
+
   const scenario: DecodedScenario = {
     hotspotId,
     customTitle,
@@ -473,6 +534,8 @@ export function decodeScenarioFromHash(hash: string): DecodeUrlStateResult {
     radars,
     threatId,
     waypoints,
+    secondaryAxes,
+    totWindowSec,
   };
 
   return { kind: 'ok', scenario };

@@ -117,6 +117,10 @@ export interface TacticalShellCallbacks {
   readonly onResetRoute: () => void;
   readonly onClearRoute: () => void;
   readonly onToggleProfile: () => void;
+  readonly onSelectAxis: (axisId: string) => void;
+  readonly onAddAxis: () => void;
+  readonly onRemoveAxis: (axisId: string) => void;
+  readonly onQuickPincer: (axisCount: 2 | 3) => void;
   readonly onSelectDefendedTarget: (targetId: string | null) => void;
   readonly onPlotOriginChoice: (target: DefendedTarget, choice: OriginPlotChoice) => void;
   readonly onQuickDeployDefense: (target: DefendedTarget, templateId: DefenseTemplateId) => void;
@@ -151,6 +155,7 @@ export interface TacticalShellCallbacks {
   readonly onExportGeoJson: () => void;
   readonly onShare: () => void;
   readonly onExportCard: () => void;
+  readonly onOpenLibrary: () => void;
   readonly onOpenInfo: () => void;
   readonly onDesktopSidebarChange?: (expanded: boolean) => void;
 }
@@ -244,6 +249,10 @@ export class TacticalShell {
       onResetRoute: callbacks.onResetRoute,
       onClearRoute: callbacks.onClearRoute,
       onToggleProfile: callbacks.onToggleProfile,
+      onSelectAxis: callbacks.onSelectAxis,
+      onAddAxis: callbacks.onAddAxis,
+      onRemoveAxis: callbacks.onRemoveAxis,
+      onQuickPincer: callbacks.onQuickPincer,
     };
 
     const simCallbacks = {
@@ -289,6 +298,7 @@ export class TacticalShell {
         onToggle3D: () => callbacks.onToggle3D(),
         onShare: () => callbacks.onShare(),
         onExportCard: () => callbacks.onExportCard(),
+        onOpenLibrary: () => callbacks.onOpenLibrary(),
         onOpenInfo: () => callbacks.onOpenInfo(),
       },
       searchToggleBtn,

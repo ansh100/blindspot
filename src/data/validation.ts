@@ -46,6 +46,14 @@ export function clampRcs(rcsM2: number): number {
 }
 
 export function validateRadarPreset(preset: RadarPreset): boolean {
+  if (preset.category === 'c2') {
+    return (
+      preset.refRangeKm === 0 &&
+      preset.engagementRangeKm === 0 &&
+      (preset.datalinkRangeKm ?? 0) > 0 &&
+      preset.defaultMountHeightMeters > 0
+    );
+  }
   return (
     preset.refRangeKm > 0 &&
     preset.maxInstrumentalRangeKm >= preset.refRangeKm &&

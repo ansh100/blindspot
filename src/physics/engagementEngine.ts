@@ -14,6 +14,7 @@ import type {
   TrackFile,
   TrackState,
 } from '../types';
+import { canSamReceiveRemoteCue, evaluateIaccsConnectivity } from './c2Network';
 import {
   DOPPLER_NOTCH_SCAN_DROP_THRESHOLD,
   EARTH_RADIUS_M,
@@ -1080,10 +1081,11 @@ export function runDeterministicEngagement(
     };
   }
 
+  const c2Connectivity = evaluateIaccsConnectivity(radars);
   const kin = precomputeRouteKinematics(samples);
   const samBatteries = radars.filter((r) => {
     const cat = RADAR_PRESETS[r.presetId].category;
-    return r.enabled && cat !== 'airborne' && cat !== 'ewr' && r.missileSpeedMps > 0;
+    return r.enabled && cat !== 'airborne' && cat !== 'ewr' && cat !== 'c2' && r.missileSpeedMps > 0;
   });
   if (samBatteries.length === 0) {
     return {
@@ -1242,23 +1244,30 @@ export function runDeterministicEngagement(
       readonly rangeM: number;
     }[] = [];
 
-    const hasExternalSensorCue =
-      networkedIaccs &&
-      sample.detectingRadarIds.some((rid) => {
-        const rObj = radarById.get(rid);
-        if (!rObj) return false;
-        const cat = RADAR_PRESETS[rObj.presetId].category;
-        return cat === 'ewr' || cat === 'airborne';
-      });
+    const externalSensorIds = networkedIaccs
+      ? sample.detectingRadarIds.filter((rid) => {
+          const rObj = radarById.get(rid);
+          if (!rObj) return false;
+          const cat = RADAR_PRESETS[rObj.presetId].category;
+          return cat === 'ewr' || cat === 'airborne';
+        })
+      : [];
 
     for (const battery of samBatteries) {
+      const batteryLinkedIaccs =
+        networkedIaccs &&
+        canSamReceiveRemoteCue(c2Connectivity, battery.id, sample.detectingRadarIds);
+      const batteryHasExternalCue =
+        networkedIaccs &&
+        canSamReceiveRemoteCue(c2Connectivity, battery.id, externalSensorIds);
+
       const check = canBatteryLaunchAtTime(
         battery,
         antennaAltById.get(battery.id) ?? 0,
         tgt,
         sample,
-        networkedIaccs,
-        hasExternalSensorCue,
+        batteryLinkedIaccs,
+        batteryHasExternalCue,
         atm.effectiveEarthRadiusM,
       );
       if (!check.eligible) {

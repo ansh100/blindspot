@@ -1,5 +1,6 @@
 import type {
   AtmospherePreset,
+  AttackAxis,
   GeoPoint,
   HotspotId,
   RadarPresetId,
@@ -43,6 +44,11 @@ export type CompactJammerV1 = readonly [
   beamDeg: number,
 ];
 
+export type CompactSecondaryAxisV1 = readonly [
+  label: string,
+  wp: readonly (readonly [lng: number, lat: number])[],
+];
+
 /** Short-key compact JSON serialized into #s=<lz-string> */
 export interface CompactScenarioV1 {
   readonly v: 1;
@@ -56,6 +62,8 @@ export interface CompactScenarioV1 {
   readonly sp?: 0 | 1;
   readonly em?: readonly (0 | 1)[];
   readonly sa?: number;
+  readonly ax?: readonly CompactSecondaryAxisV1[];
+  readonly tw?: number;
   readonly t: readonly [altM: number, ref: 'a' | 'm', rcs: number];
   readonly r: readonly CompactRadarV1[];
   readonly p?: {
@@ -86,6 +94,8 @@ export interface ShareableScenarioInput {
   readonly radars: readonly RadarSite[];
   readonly threatId: ThreatPresetId;
   readonly waypoints: readonly GeoPoint[];
+  readonly secondaryAxes?: readonly AttackAxis[];
+  readonly totWindowSec?: number;
 }
 
 export interface DecodedScenario {
@@ -102,6 +112,8 @@ export interface DecodedScenario {
   readonly radars: readonly RadarSite[];
   readonly threatId: ThreatPresetId;
   readonly waypoints: readonly GeoPoint[];
+  readonly secondaryAxes: readonly AttackAxis[];
+  readonly totWindowSec: number;
 }
 
 export type DecodeUrlStateResult =

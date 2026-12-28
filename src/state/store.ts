@@ -32,6 +32,7 @@ import type {
   AbComparisonBaseline,
   AltitudeReference,
   AtmospherePreset,
+  AttackAxis,
   DecodedScenario,
   DefendedTarget,
   DefenseTemplateId,
@@ -57,6 +58,7 @@ import type {
 
 export const MAX_RADARS = 12;
 export const MAX_WAYPOINTS = 16;
+export const MAX_ATTACK_AXES = 4;
 export const MAX_RADAR_LABEL_LEN = 36;
 export const MIN_SECTOR_WIDTH_DEG = 30;
 export const MAX_SECTOR_WIDTH_DEG = 240;
@@ -82,6 +84,7 @@ export const DEFAULT_SIM_CONFIG: MonteCarloConfig = {
   keepOutMode: 'threat_aware',
   networkedIaccs: false,
   seadArmCount: 0,
+  totWindowSec: 10,
 };
 
 export type PlaybackSpeed = 1 | 10 | 30;
@@ -125,6 +128,8 @@ export interface ScenarioState {
   readonly statusTone: 'neutral' | 'computing' | 'warning';
   readonly threatId: ThreatPresetId;
   readonly waypoints: readonly GeoPoint[];
+  readonly attackAxes: readonly AttackAxis[];
+  readonly activeAxisId: string;
   readonly pathAnalysis: PathAnalysisResult | null;
   readonly pathComputing: boolean;
   readonly playbackProgress: number; // [0, 1]
@@ -219,6 +224,14 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     statusTone: 'computing',
     threatId: hotspot.defaultThreatId,
     waypoints: hotspot.sampleWaypoints.map((wp) => ({ ...wp })),
+    attackAxes: [
+      {
+        id: 'axis-1',
+        label: 'Axis 1',
+        waypoints: hotspot.sampleWaypoints.map((wp) => ({ ...wp })),
+      },
+    ],
+    activeAxisId: 'axis-1',
     pathAnalysis: null,
     pathComputing: false,
     playbackProgress: 0,
@@ -273,6 +286,19 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
     statusTone: 'computing',
     threatId: decoded.threatId,
     waypoints: decoded.waypoints.map((wp) => ({ ...wp })),
+    attackAxes: [
+      {
+        id: 'axis-1',
+        label: 'Axis 1',
+        waypoints: decoded.waypoints.map((wp) => ({ ...wp })),
+      },
+      ...decoded.secondaryAxes.slice(0, MAX_ATTACK_AXES - 1).map((ax, i) => ({
+        id: `axis-${i + 2}`,
+        label: ax.label || `Axis ${i + 2}`,
+        waypoints: ax.waypoints.map((wp) => ({ ...wp })),
+      })),
+    ],
+    activeAxisId: 'axis-1',
     pathAnalysis: null,
     pathComputing: false,
     playbackProgress: 0,
@@ -284,6 +310,7 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
       ...DEFAULT_SIM_CONFIG,
       networkedIaccs: decoded.networkedIaccs,
       seadArmCount: decoded.seadArmCount,
+      totWindowSec: decoded.totWindowSec,
     },
     simResult: null,
     simStale: false,
@@ -577,13 +604,202 @@ export function selectThreatPresetInState(
   });
 }
 
-export function addWaypointToState(state: ScenarioState, position: GeoPoint): ScenarioState {
-  if (state.waypoints.length >= MAX_WAYPOINTS) {
-    return state;
-  }
+/**
+ * Pure selector returning waypoints for the currently selected attack axis (for map editing,
+ * ANALYZE_PATH, and 2D Profile inspection). Falls back to Axis 1 (`state.waypoints`).
+ */
+export function getActiveAxisWaypoints(state: ScenarioState): readonly GeoPoint[] {
+  const active = state.attackAxes.find((a) => a.id === state.activeAxisId);
+  return active ? active.waypoints : state.waypoints;
+}
+
+/**
+ * Pure selector returning valid secondary axes (`Axis 2..4` with >= 2 waypoints).
+ */
+export function getSecondaryAttackAxes(state: ScenarioState): readonly AttackAxis[] {
+  return state.attackAxes.slice(1).filter((a) => a.waypoints.length >= 2);
+}
+
+function updateActiveAxisWaypoints(
+  state: ScenarioState,
+  updater: (current: readonly GeoPoint[]) => readonly GeoPoint[],
+): { readonly attackAxes: readonly AttackAxis[]; readonly waypoints: readonly GeoPoint[] } {
+  const axes =
+    state.attackAxes.length > 0
+      ? state.attackAxes
+      : [{ id: 'axis-1', label: 'Axis 1', waypoints: state.waypoints }];
+  const targetId = axes.some((a) => a.id === state.activeAxisId) ? state.activeAxisId : axes[0]!.id;
+  const nextAxes = axes.map((ax) =>
+    ax.id === targetId ? { ...ax, waypoints: updater(ax.waypoints) } : ax,
+  );
+  return {
+    attackAxes: nextAxes,
+    waypoints: nextAxes[0]?.waypoints ?? [],
+  };
+}
+
+export function setPrimaryWaypointsInState(
+  state: ScenarioState,
+  waypoints: readonly GeoPoint[],
+): ScenarioState {
+  const clean = waypoints.slice(0, MAX_WAYPOINTS).map((wp) => sanitizePosition(wp));
+  const axes =
+    state.attackAxes.length > 0
+      ? state.attackAxes.map((ax, idx) => (idx === 0 ? { ...ax, waypoints: clean } : ax))
+      : [{ id: 'axis-1', label: 'Axis 1', waypoints: clean }];
   return {
     ...state,
-    waypoints: [...state.waypoints, sanitizePosition(position)],
+    waypoints: clean,
+    attackAxes: axes,
+    activeAxisId: 'axis-1',
+    playbackProgress: 0,
+    isPlaying: false,
+    simResult: null,
+    simStale: false,
+    sweepStale: state.sweepResult !== null,
+  };
+}
+
+export function selectAttackAxisInState(state: ScenarioState, axisId: string): ScenarioState {
+  if (state.activeAxisId === axisId) return state;
+  if (!state.attackAxes.some((a) => a.id === axisId)) return state;
+  return {
+    ...state,
+    activeAxisId: axisId,
+    playbackProgress: 0,
+    isPlaying: false,
+  };
+}
+
+export function addAttackAxisInState(state: ScenarioState): ScenarioState {
+  if (state.attackAxes.length >= MAX_ATTACK_AXES) {
+    return state;
+  }
+  const nextNum = state.attackAxes.length + 1;
+  const newId = `axis-${nextNum}`;
+  const nextAxes: readonly AttackAxis[] = [
+    ...state.attackAxes,
+    { id: newId, label: `Axis ${nextNum}`, waypoints: [] },
+  ];
+  return {
+    ...state,
+    attackAxes: nextAxes,
+    activeAxisId: newId,
+    interactionMode: { kind: 'plot_route' },
+    playbackProgress: 0,
+    isPlaying: false,
+    simStale: state.simResult !== null,
+    sweepStale: state.sweepResult !== null,
+  };
+}
+
+export function removeAttackAxisInState(state: ScenarioState, axisId: string): ScenarioState {
+  if (axisId === 'axis-1' || state.attackAxes.length <= 1) {
+    return state;
+  }
+  const remaining = state.attackAxes
+    .filter((a) => a.id !== axisId)
+    .map((ax, idx) => ({
+      ...ax,
+      id: `axis-${idx + 1}`,
+      label: idx === 0 ? 'Axis 1' : ax.label.startsWith('Axis ') ? `Axis ${idx + 1}` : ax.label,
+    }));
+  const nextActiveId = remaining.some((a) => a.id === state.activeAxisId)
+    ? state.activeAxisId
+    : 'axis-1';
+  return {
+    ...state,
+    attackAxes: remaining,
+    waypoints: remaining[0]?.waypoints ?? [],
+    activeAxisId: nextActiveId,
+    playbackProgress: 0,
+    isPlaying: false,
+    simStale: state.simResult !== null,
+    sweepStale: state.sweepResult !== null,
+  };
+}
+
+/**
+ * Generates a 2-Axis (180° opposite) or 3-Axis (120° converging) coordinated pincer raid
+ * around the active Defended Target (or Axis 1 endpoint), keeping an existing Axis 1 intact
+ * when already plotted.
+ */
+export function applyQuickPincerInState(
+  state: ScenarioState,
+  axisCount: 2 | 3,
+): ScenarioState {
+  const defTarget = state.defendedTargetId
+    ? (DEFENDED_TARGET_MAP[state.defendedTargetId] ?? null)
+    : null;
+  const existingAx1 = state.attackAxes[0]?.waypoints ?? state.waypoints;
+  const targetPos: GeoPoint =
+    defTarget?.position ??
+    existingAx1[existingAx1.length - 1] ?? {
+      lat: state.hotspot.camera.center[1],
+      lng: state.hotspot.camera.center[0],
+    };
+
+  const corridorM = 180_000;
+  const buildCorridor = (inboundAzDeg: number): readonly GeoPoint[] => {
+    const start = sanitizePosition(destinationPoint(targetPos, inboundAzDeg, corridorM));
+    const mid = sanitizePosition(destinationPoint(targetPos, inboundAzDeg, corridorM * 0.5));
+    return [start, mid, targetPos];
+  };
+
+  let ax1Waypoints: readonly GeoPoint[];
+  let primaryBearingDeg: number;
+  if (existingAx1.length >= 2 && existingAx1[0]) {
+    ax1Waypoints = existingAx1;
+    primaryBearingDeg = initialBearingDeg(targetPos, existingAx1[0]);
+  } else {
+    const origin = defTarget ? findNearestOpposingOrigin(defTarget) : null;
+    primaryBearingDeg = origin ? initialBearingDeg(targetPos, origin.position) : 45;
+    ax1Waypoints = buildCorridor(primaryBearingDeg);
+  }
+
+  const offsets = axisCount === 2 ? [180] : [120, 240];
+  const axes: AttackAxis[] = [
+    { id: 'axis-1', label: 'Axis 1', waypoints: ax1Waypoints },
+    ...offsets.map((off, idx) => {
+      const brg = Math.round(((primaryBearingDeg + off) % 360 + 360) % 360);
+      return {
+        id: `axis-${idx + 2}`,
+        label: `Axis ${idx + 2} (${String(brg).padStart(3, '0')}°)`,
+        waypoints: buildCorridor(brg),
+      };
+    }),
+  ];
+
+  const minRaidSize = Math.max(state.simConfig.raidSize, axisCount * 2);
+  return {
+    ...state,
+    waypoints: ax1Waypoints,
+    attackAxes: axes,
+    activeAxisId: 'axis-1',
+    playbackProgress: 0,
+    isPlaying: false,
+    simConfig: {
+      ...state.simConfig,
+      raidSize: Math.min(24, minRaidSize),
+    },
+    simStale: state.simResult !== null,
+    sweepStale: state.sweepResult !== null,
+  };
+}
+
+export function addWaypointToState(state: ScenarioState, position: GeoPoint): ScenarioState {
+  const activeWps = getActiveAxisWaypoints(state);
+  if (activeWps.length >= MAX_WAYPOINTS) {
+    return state;
+  }
+  const { attackAxes, waypoints } = updateActiveAxisWaypoints(state, (cur) => [
+    ...cur,
+    sanitizePosition(position),
+  ]);
+  return {
+    ...state,
+    waypoints,
+    attackAxes,
     playbackProgress: 0,
     isPlaying: false,
     simStale: state.simResult !== null,
@@ -592,40 +808,49 @@ export function addWaypointToState(state: ScenarioState, position: GeoPoint): Sc
 }
 
 export function undoWaypointInState(state: ScenarioState): ScenarioState {
-  if (state.waypoints.length === 0) {
+  const activeWps = getActiveAxisWaypoints(state);
+  if (activeWps.length === 0) {
     return state;
   }
-  const nextWaypoints = state.waypoints.slice(0, -1);
+  const { attackAxes, waypoints } = updateActiveAxisWaypoints(state, (cur) => cur.slice(0, -1));
+  const nextActiveWps =
+    attackAxes.find((a) => a.id === state.activeAxisId)?.waypoints ?? waypoints;
   return {
     ...state,
-    waypoints: nextWaypoints,
-    pathAnalysis: nextWaypoints.length < 2 ? null : state.pathAnalysis,
+    waypoints,
+    attackAxes,
+    pathAnalysis: nextActiveWps.length < 2 ? null : state.pathAnalysis,
     playbackProgress: 0,
     isPlaying: false,
     simStale: state.simResult !== null,
-    sweepResult: nextWaypoints.length < 2 ? null : state.sweepResult,
-    sweepStale: nextWaypoints.length >= 2 && state.sweepResult !== null,
+    sweepResult: waypoints.length < 2 ? null : state.sweepResult,
+    sweepStale: waypoints.length >= 2 && state.sweepResult !== null,
   };
 }
 
 export function clearWaypointsInState(state: ScenarioState): ScenarioState {
+  const { attackAxes, waypoints } = updateActiveAxisWaypoints(state, () => []);
   return {
     ...state,
-    waypoints: [],
+    waypoints,
+    attackAxes,
     pathAnalysis: null,
     pathComputing: false,
     playbackProgress: 0,
     isPlaying: false,
     simStale: state.simResult !== null,
-    sweepResult: null,
-    sweepStale: false,
+    sweepResult: waypoints.length < 2 ? null : state.sweepResult,
+    sweepStale: waypoints.length >= 2 && state.sweepResult !== null,
   };
 }
 
 export function resetWaypointsToHotspotDefault(state: ScenarioState): ScenarioState {
+  const defWps = state.hotspot.sampleWaypoints.map((wp) => ({ ...wp }));
   return {
     ...state,
-    waypoints: state.hotspot.sampleWaypoints.map((wp) => ({ ...wp })),
+    waypoints: defWps,
+    attackAxes: [{ id: 'axis-1', label: 'Axis 1', waypoints: defWps }],
+    activeAxisId: 'axis-1',
     playbackProgress: 0,
     isPlaying: false,
     simResult: null,
@@ -764,7 +989,7 @@ export function setAllSamsEmconInState(state: ScenarioState, mode: EmconMode): S
   let changed = false;
   const nextRadars = state.radars.map((radar) => {
     const cat = RADAR_PRESETS[radar.presetId].category;
-    if (cat === 'airborne' || cat === 'ewr') {
+    if (cat === 'airborne' || cat === 'ewr' || cat === 'c2') {
       return radar;
     }
     if (radar.emconMode === mode) {
@@ -815,6 +1040,7 @@ export function updateSimConfigInState(
   const raidSize = Math.round(clamp(patch.raidSize ?? prev.raidSize, 1, 24));
   const decoyCount = Math.round(clamp(patch.decoyCount ?? prev.decoyCount, 0, 12));
   const seadArmCount = Math.round(clamp(patch.seadArmCount ?? prev.seadArmCount ?? 0, 0, 6));
+  const totWindowSec = Math.round(clamp(patch.totWindowSec ?? prev.totWindowSec ?? 10, 0, 60));
   const staggerIntervalSec = Math.round(
     clamp(patch.staggerIntervalSec ?? prev.staggerIntervalSec, 2, 60),
   );
@@ -855,6 +1081,7 @@ export function updateSimConfigInState(
       keepOutMode,
       networkedIaccs,
       seadArmCount,
+      totWindowSec,
     },
     sweepStale: state.sweepResult !== null,
   };
@@ -890,7 +1117,7 @@ export function buildBaselineConfigTag(state: ScenarioState): string {
   const enabledRadars = state.radars.filter((r) => r.enabled);
   const groundSams = enabledRadars.filter((r) => {
     const cat = RADAR_PRESETS[r.presetId].category;
-    return cat !== 'ewr' && cat !== 'airborne';
+    return cat !== 'ewr' && cat !== 'airborne' && cat !== 'c2';
   });
   const anyAmbush = groundSams.some((r) => r.emconMode === 'ambush');
   const allAmbush = groundSams.length > 0 && groundSams.every((r) => r.emconMode === 'ambush');
@@ -958,7 +1185,7 @@ export function hasNearbyGroundSam(
   for (const radar of radars) {
     if (!radar.enabled) continue;
     const cat = RADAR_PRESETS[radar.presetId].category;
-    if (cat === 'airborne' || cat === 'ewr' || radar.missileSpeedMps <= 0) {
+    if (cat === 'airborne' || cat === 'ewr' || cat === 'c2' || radar.missileSpeedMps <= 0) {
       continue;
     }
     if (haversineDistanceMeters(radar.position, targetPosition) <= maxDistM) {

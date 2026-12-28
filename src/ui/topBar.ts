@@ -9,6 +9,7 @@ export interface TopBarCallbacks {
   readonly onToggle3D: () => void;
   readonly onShare: () => void;
   readonly onExportCard: () => void;
+  readonly onOpenLibrary: () => void;
   readonly onOpenInfo: () => void;
 }
 
@@ -23,6 +24,7 @@ export class TopBar {
   private readonly shareBtn: HTMLButtonElement;
   private readonly exportBtn: HTMLButtonElement;
   private readonly exportLabelEl: HTMLElement;
+  private readonly libraryBtn: HTMLButtonElement;
   private readonly infoBtn: HTMLButtonElement;
   private readonly statusPill: HTMLElement;
   private readonly atmospherePill: HTMLElement;
@@ -170,6 +172,22 @@ export class TopBar {
       callbacks.onExportCard();
     });
 
+    this.libraryBtn = document.createElement('button');
+    this.libraryBtn.id = 'open-library-btn';
+    this.libraryBtn.type = 'button';
+    this.libraryBtn.title = 'Local Scenario Library & Starter Studies';
+    this.libraryBtn.setAttribute('aria-label', 'Open Scenario Library');
+    this.libraryBtn.className =
+      'inline-flex items-center justify-center gap-1 min-w-[36px] h-9 px-1.5 sm:px-2 rounded-lg text-xs font-medium text-indigo-200 bg-indigo-500/14 hover:bg-indigo-500/24 border border-indigo-400/35 transition-colors cursor-pointer shrink-0';
+    this.libraryBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>' +
+      '<path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>' +
+      '</svg><span class="hidden md:inline">Library</span>';
+    this.libraryBtn.addEventListener('click', () => {
+      callbacks.onOpenLibrary();
+    });
+
     this.infoBtn = document.createElement('button');
     this.infoBtn.id = 'info-modal-btn';
     this.infoBtn.type = 'button';
@@ -187,7 +205,7 @@ export class TopBar {
       callbacks.onOpenInfo();
     });
 
-    rightGroup.append(pillsRow, this.selectEl, actionDivider, this.shareBtn, this.exportBtn, this.infoBtn);
+    rightGroup.append(pillsRow, this.selectEl, actionDivider, this.libraryBtn, this.shareBtn, this.exportBtn, this.infoBtn);
     this.element.append(leftGroup, rightGroup);
 
     // Floating single-instance map controls strip (Brochure Rings, 2D/3D Terrain, DEM status)

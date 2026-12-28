@@ -89,6 +89,10 @@ export function buildTacticalCardSummary(state: ScenarioState): TacticalCardSumm
   if ((state.simConfig.seadArmCount ?? 0) > 0) {
     ewTags.push(`${state.simConfig.seadArmCount} SEAD`);
   }
+  const activeAxesCount = state.attackAxes.filter((a) => a.waypoints.length >= 2).length;
+  if (activeAxesCount > 1) {
+    ewTags.push(`${activeAxesCount}-AXIS`);
+  }
 
   const sim = state.simResult;
   const simHeadline = sim
@@ -353,7 +357,30 @@ function drawOverlayMarkers(
     ctx.restore();
   }
 
-  // Draw radar site markers since DOM markers are not captured in WebGL buffer.
+  // Draw secondary coordinated attack axes (dashed amber/violet/cyan)
+  const secondaryPalette = ['#f59e0b', '#a78bfa', '#22d3ee'] as const;
+  const secondaryAxes = state.attackAxes.filter(
+    (ax) => ax.id !== state.activeAxisId && ax.waypoints.length >= 2,
+  );
+  if (secondaryAxes.length > 0) {
+    ctx.save();
+    secondaryAxes.forEach((ax, idx) => {
+      const color = secondaryPalette[idx % secondaryPalette.length] ?? '#f59e0b';
+      ctx.beginPath();
+      ax.waypoints.forEach((wp, wi) => {
+        const p = projectToCard(map, wp, cropOffsetX, cropOffsetY, scaleX, scaleY);
+        if (wi === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      });
+      ctx.setLineDash([8, 5]);
+      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+  // Draw radar site & C2 node markers since DOM markers are not captured in WebGL buffer.
   for (const radar of state.radars) {
     if (!radar.enabled) continue;
     const pt = projectToCard(map, radar.position, cropOffsetX, cropOffsetY, scaleX, scaleY);
@@ -361,29 +388,47 @@ function drawOverlayMarkers(
 
     const isAirborne = radar.presetId === 'awacs';
     const isEwr = radar.presetId === 'ewr_vhf';
-    const accent = isAirborne ? '#f59e0b' : isEwr ? '#a78bfa' : '#10b981';
+    const isC2 = radar.presetId === 'iaccs_c2';
+    const accent = isC2 ? '#818cf8' : isAirborne ? '#f59e0b' : isEwr ? '#a78bfa' : '#10b981';
 
     ctx.save();
-    // Outer ring
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 11, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(11, 15, 20, 0.75)';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = accent;
-    ctx.stroke();
+    if (isC2) {
+      // Indigo diamond for IACCS C2 / Relay Node
+      const r = 9;
+      ctx.beginPath();
+      ctx.moveTo(pt.x, pt.y - r);
+      ctx.lineTo(pt.x + r, pt.y);
+      ctx.lineTo(pt.x, pt.y + r);
+      ctx.lineTo(pt.x - r, pt.y);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(30, 27, 75, 0.9)';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = accent;
+      ctx.stroke();
+    } else {
+      // Outer ring
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 11, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(11, 15, 20, 0.75)';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = accent;
+      ctx.stroke();
 
-    // Inner dot
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
-    ctx.fillStyle = accent;
-    ctx.fill();
+      // Inner dot
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = accent;
+      ctx.fill();
+    }
 
     // Pill label above site
     const elev = elevMap[radar.id];
     const line1 = radar.label;
-    const line2 =
-      radar.mountReference === 'msl'
+    const line2 = isC2
+      ? `C2 · ${radar.datalinkRangeKm ?? 280} km`
+      : radar.mountReference === 'msl'
         ? `${Math.round(radar.mountHeightMeters).toLocaleString()}m MSL`
         : elev !== undefined
           ? `${Math.round(elev).toLocaleString()}m DEM`
@@ -403,11 +448,13 @@ function drawOverlayMarkers(
       ctx.fillStyle = 'rgba(11, 15, 20, 0.9)';
       ctx.fill();
       ctx.lineWidth = 1;
-      ctx.strokeStyle = isAirborne
-        ? 'rgba(245, 158, 11, 0.5)'
-        : isEwr
-          ? 'rgba(167, 139, 250, 0.55)'
-          : 'rgba(16, 185, 129, 0.45)';
+      ctx.strokeStyle = isC2
+        ? 'rgba(129, 140, 248, 0.65)'
+        : isAirborne
+          ? 'rgba(245, 158, 11, 0.5)'
+          : isEwr
+            ? 'rgba(167, 139, 250, 0.55)'
+            : 'rgba(16, 185, 129, 0.45)';
       ctx.stroke();
 
       ctx.textAlign = 'center';
@@ -417,7 +464,7 @@ function drawOverlayMarkers(
       ctx.fillText(line1, pillX + pillW / 2, pillY + 5);
 
       if (line2) {
-        ctx.fillStyle = isAirborne ? '#fcd34d' : isEwr ? '#c4b5fd' : '#34d399';
+        ctx.fillStyle = isC2 ? '#a5b4fc' : isAirborne ? '#fcd34d' : isEwr ? '#c4b5fd' : '#34d399';
         ctx.font = '500 11px "JetBrains Mono", ui-monospace, monospace';
         ctx.fillText(line2, pillX + pillW / 2, pillY + 21);
       }

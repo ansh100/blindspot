@@ -1,5 +1,6 @@
 import {
   analyzeAttackPath,
+  collect1DRouteStripTiles,
   compositeViewsheds,
   computePeakEffectiveRangeKm,
   computeRadarPolarViewshed,
@@ -13,6 +14,7 @@ import {
   getTilesForBounds,
   haversineDistanceMeters,
   initialBearingDeg,
+  MAX_ROUTE_Z11_TILES,
   optimizeGapFillerSites,
   type RadarPolarViewshed,
   runMonteCarloSimulation,
@@ -24,6 +26,7 @@ import {
 } from '../physics';
 import type {
   AtmospherePreset,
+  AttackAxis,
   DefendedTarget,
   GeoPoint,
   KeepOutMode,
@@ -286,6 +289,70 @@ function collectPathRequiredTiles(
   return Array.from(unique.values());
 }
 
+function collectMultiAxisTilesAndStrip(
+  waypoints: readonly GeoPoint[],
+  secondaryAxes: readonly AttackAxis[] | undefined,
+  enabledRadars: readonly RadarSite[],
+  rcsM2: number,
+  threat: ThreatProfile,
+  atmosphere: AtmospherePreset,
+  baseDemZoom: 8 | 9 | 10,
+  standoffJammer: StandoffJammer | null,
+): { readonly allTiles: readonly TileCoord[]; readonly stripZoom: 8 | 9 | 10 | 11; readonly hasStrip: boolean } {
+  const allAxesWps: readonly (readonly GeoPoint[])[] = [
+    waypoints,
+    ...(secondaryAxes ?? []).filter((a) => a.waypoints.length >= 2).map((a) => a.waypoints),
+  ];
+
+  const baseMap = new Map<string, TileCoord>();
+  for (const wps of allAxesWps) {
+    const tiles = collectPathRequiredTiles(
+      wps,
+      enabledRadars,
+      rcsM2,
+      threat,
+      atmosphere,
+      baseDemZoom,
+      standoffJammer,
+    );
+    for (const t of tiles) {
+      baseMap.set(tileKey(t.z, t.x, t.y), t);
+    }
+  }
+
+  // Evaluate combined z11 1D strip tile budget across ALL active axes (<= 36 tiles -> z11, else fallback to z10)
+  const z11Union = new Map<string, TileCoord>();
+  for (const wps of allAxesWps) {
+    for (const t of collect1DRouteStripTiles(wps, 11)) {
+      z11Union.set(tileKey(t.z, t.x, t.y), t);
+    }
+  }
+
+  let stripZoom: 8 | 9 | 10 | 11 = baseDemZoom;
+  let stripTiles: TileCoord[] = [];
+  if (z11Union.size > 0 && z11Union.size <= MAX_ROUTE_Z11_TILES) {
+    stripZoom = 11;
+    stripTiles = Array.from(z11Union.values());
+  } else if (baseDemZoom < 10) {
+    const z10Union = new Map<string, TileCoord>();
+    for (const wps of allAxesWps) {
+      for (const t of collect1DRouteStripTiles(wps, 10)) {
+        z10Union.set(tileKey(t.z, t.x, t.y), t);
+      }
+    }
+    if (z10Union.size > 0 && z10Union.size <= MAX_ROUTE_Z11_TILES * 2) {
+      stripZoom = 10;
+      stripTiles = Array.from(z10Union.values());
+    }
+  }
+
+  return {
+    allTiles: [...baseMap.values(), ...stripTiles],
+    stripZoom,
+    hasStrip: stripTiles.length > 0 && stripZoom > baseDemZoom,
+  };
+}
+
 function collectRoseRequiredTiles(
   center: GeoPoint,
   corridorLengthKm: number,
@@ -482,6 +549,7 @@ export class ViewshedWorkerEngine {
         request.target,
         request.threat,
         request.waypoints,
+        request.secondaryAxes,
         request.defendedTarget,
         request.config,
         request.atmosphere ?? 'standard',
@@ -498,6 +566,7 @@ export class ViewshedWorkerEngine {
         request.target,
         request.threat,
         request.waypoints,
+        request.secondaryAxes,
         request.defendedTarget,
         request.baseSimConfig,
         request.sweepConfig,
@@ -762,6 +831,7 @@ export class ViewshedWorkerEngine {
     target: TargetProfile,
     threat: ThreatProfile,
     waypoints: readonly GeoPoint[],
+    secondaryAxes: readonly AttackAxis[] | undefined,
     defendedTarget: DefendedTarget | null,
     baseSimConfig: MonteCarloConfig,
     sweepConfig: SensitivitySweepConfig,
@@ -796,8 +866,9 @@ export class ViewshedWorkerEngine {
             )
           : 100;
       const baseDemZoom = selectDemZoom(maxRangeKm);
-      const baseTiles = collectPathRequiredTiles(
+      const tilePlan = collectMultiAxisTilesAndStrip(
         waypoints,
+        secondaryAxes,
         enabledRadars,
         prefetchRcsM2,
         threat,
@@ -805,10 +876,8 @@ export class ViewshedWorkerEngine {
         baseDemZoom,
         standoffJammer,
       );
-      const stripSpec = selectRouteStripZoom(waypoints, baseDemZoom);
-      const allTiles = stripSpec.tiles.length > 0 ? [...baseTiles, ...stripSpec.tiles] : baseTiles;
 
-      const batch = await this.tileCache.ensureTiles(allTiles, {
+      const batch = await this.tileCache.ensureTiles(tilePlan.allTiles, {
         shouldCancel: () => this.isSweepStale(requestId),
       });
 
@@ -818,13 +887,12 @@ export class ViewshedWorkerEngine {
       }
 
       const baseSource = this.tileCache.asDemTileSource(baseDemZoom);
-      const sampler =
-        stripSpec.tiles.length > 0 && stripSpec.zoom > baseDemZoom
-          ? createHybridDemElevationSampler(
-              this.tileCache.asDemTileSource(stripSpec.zoom),
-              baseSource,
-            )
-          : createDemElevationSampler(baseSource);
+      const sampler = tilePlan.hasStrip
+        ? createHybridDemElevationSampler(
+            this.tileCache.asDemTileSource(tilePlan.stripZoom),
+            baseSource,
+          )
+        : createDemElevationSampler(baseSource);
 
       const result = runSensitivitySweep(
         waypoints,
@@ -836,6 +904,7 @@ export class ViewshedWorkerEngine {
         sweepConfig,
         sampler,
         {
+          secondaryAxes,
           atmosphere,
           standoffJammer,
           selfProtectionJamming,
@@ -887,6 +956,7 @@ export class ViewshedWorkerEngine {
     target: TargetProfile,
     threat: ThreatProfile,
     waypoints: readonly GeoPoint[],
+    secondaryAxes: readonly AttackAxis[] | undefined,
     defendedTarget: DefendedTarget | null,
     config: MonteCarloConfig,
     atmosphere: AtmospherePreset,
@@ -913,8 +983,9 @@ export class ViewshedWorkerEngine {
             )
           : 100;
       const baseDemZoom = selectDemZoom(maxRangeKm);
-      const baseTiles = collectPathRequiredTiles(
+      const tilePlan = collectMultiAxisTilesAndStrip(
         waypoints,
+        secondaryAxes,
         enabledRadars,
         target.rcsM2,
         threat,
@@ -922,10 +993,8 @@ export class ViewshedWorkerEngine {
         baseDemZoom,
         standoffJammer,
       );
-      const stripSpec = selectRouteStripZoom(waypoints, baseDemZoom);
-      const allTiles = stripSpec.tiles.length > 0 ? [...baseTiles, ...stripSpec.tiles] : baseTiles;
 
-      const batch = await this.tileCache.ensureTiles(allTiles, {
+      const batch = await this.tileCache.ensureTiles(tilePlan.allTiles, {
         shouldCancel: () => this.isSimStale(requestId),
       });
 
@@ -935,13 +1004,12 @@ export class ViewshedWorkerEngine {
       }
 
       const baseSource = this.tileCache.asDemTileSource(baseDemZoom);
-      const sampler =
-        stripSpec.zoom > baseDemZoom && stripSpec.tiles.length > 0
-          ? createHybridDemElevationSampler(
-              this.tileCache.asDemTileSource(stripSpec.zoom),
-              baseSource,
-            )
-          : createDemElevationSampler(baseSource);
+      const sampler = tilePlan.hasStrip
+        ? createHybridDemElevationSampler(
+            this.tileCache.asDemTileSource(tilePlan.stripZoom),
+            baseSource,
+          )
+        : createDemElevationSampler(baseSource);
 
       const result = runMonteCarloSimulation(
         waypoints,
@@ -952,6 +1020,7 @@ export class ViewshedWorkerEngine {
         config,
         sampler,
         {
+          secondaryAxes,
           atmosphere,
           standoffJammer,
           selfProtectionJamming,

@@ -52,6 +52,7 @@ export interface MonteCarloConfig {
   readonly keepOutMode?: KeepOutMode;
   readonly networkedIaccs?: boolean;
   readonly seadArmCount?: number; // 0..6 leading SEAD ARMs (RudraM-II / AARGM-ER class)
+  readonly totWindowSec?: number; // 0..60 s Time-on-Target arrival window across multi-axis raids
 }
 
 export type FailureReasonKey =
@@ -74,6 +75,14 @@ export interface BatteryKillSummary {
   readonly kills: number;
   readonly killSharePct: number;
   readonly meanInterceptorsFired: number;
+}
+
+export interface AxisSimulationSummary {
+  readonly axisId: string;
+  readonly label: string;
+  readonly weaponsAllocated: number;
+  readonly penetrationRatePct: number;
+  readonly meanLeakers: number;
 }
 
 export interface MonteCarloTrialRecord {
@@ -112,6 +121,8 @@ export interface MonteCarloResult {
   readonly effectiveKeepOutKm?: number;
   readonly radarsSuppressedMean?: number;
   readonly ewBurnThroughDegradationPct?: number;
+  readonly axisResults?: readonly AxisSimulationSummary[];
+  readonly c2DegradedTrialPct?: number;
   readonly trialRecords?: readonly MonteCarloTrialRecord[];
   readonly computeTimeMs: number;
 }

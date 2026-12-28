@@ -3,6 +3,7 @@ import {
   type BrochureRangeOptions,
   destinationPoint,
   effectiveStaticRadarRangeKm,
+  evaluateIaccsConnectivity,
   generateBrochureEnvelope,
 } from '../physics';
 import type { AtmospherePreset, OverlayCorners, RadarSite, TargetProfile, ThreatProfile } from '../types';
@@ -14,6 +15,8 @@ const SECTOR_PREVIEW_FILL_LAYER_ID = 'blindspot-sector-preview-fill';
 const SECTOR_PREVIEW_LINE_LAYER_ID = 'blindspot-sector-preview-line';
 const BROCHURE_SOURCE_ID = 'blindspot-brochure-source';
 const BROCHURE_LAYER_ID = 'blindspot-brochure-layer';
+const C2_DATALINK_SOURCE_ID = 'blindspot-c2-datalink-source';
+const C2_DATALINK_LAYER_ID = 'blindspot-c2-datalink-layer';
 
 interface PendingViewshed {
   readonly width: number;
@@ -173,6 +176,7 @@ export class OverlayLayer {
   private pendingViewshed: PendingViewshed | null = null;
   private pendingBrochure: PendingBrochure | null = null;
   private pendingSectorPreview: PendingSectorPreview | null = null;
+  private pendingC2Datalinks: { readonly radars: readonly RadarSite[]; readonly enabled: boolean } | null = null;
   private destroyed = false;
 
   private readonly handleSourceData = (event: MapSourceDataEvent): void => {
@@ -225,6 +229,12 @@ export class OverlayLayer {
       const next = this.pendingBrochure;
       this.pendingBrochure = null;
       this.applyBrochureGeoJson(next.radars, next.target, next.atmosphere, next.threat);
+    }
+
+    if (this.pendingC2Datalinks) {
+      const next = this.pendingC2Datalinks;
+      this.pendingC2Datalinks = null;
+      this.applyC2Datalinks(next.radars, next.enabled);
     }
 
     if (this.pendingViewshed) {
@@ -519,6 +529,79 @@ export class OverlayLayer {
       return;
     }
     source.setData(buildBrochureGeoJson(radars, target, atmosphere, threat));
+  }
+
+  private ensureC2DatalinkLayer(): void {
+    if (!this.map.getSource(C2_DATALINK_SOURCE_ID)) {
+      this.map.addSource(C2_DATALINK_SOURCE_ID, {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      });
+    }
+    if (!this.map.getLayer(C2_DATALINK_LAYER_ID)) {
+      this.map.addLayer(
+        {
+          id: C2_DATALINK_LAYER_ID,
+          type: 'line',
+          source: C2_DATALINK_SOURCE_ID,
+          layout: {
+            'line-join': 'round',
+            'line-cap': 'round',
+          },
+          paint: {
+            'line-color': [
+              'match',
+              ['get', 'kind'],
+              'c2_relay',
+              '#c084fc',
+              'c2_sensor',
+              '#a78bfa',
+              '#818cf8',
+            ],
+            'line-width': 1.8,
+            'line-opacity': 0.72,
+            'line-dasharray': [3, 3],
+          },
+        },
+        this.firstSymbolLayerId(),
+      );
+    }
+  }
+
+  updateC2Datalinks(radars: readonly RadarSite[], networkedIaccs: boolean): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (!this.styleReady) {
+      this.pendingC2Datalinks = { radars, enabled: networkedIaccs };
+      return;
+    }
+    this.applyC2Datalinks(radars, networkedIaccs);
+  }
+
+  private applyC2Datalinks(radars: readonly RadarSite[], networkedIaccs: boolean): void {
+    this.ensureC2DatalinkLayer();
+    const source = this.map.getSource<GeoJSONSource>(C2_DATALINK_SOURCE_ID);
+    if (!source) return;
+    if (!networkedIaccs) {
+      source.setData({ type: 'FeatureCollection', features: [] });
+      return;
+    }
+    const conn = evaluateIaccsConnectivity(radars);
+    source.setData({
+      type: 'FeatureCollection',
+      features: conn.edges.map((e) => ({
+        type: 'Feature',
+        properties: { kind: e.kind, distanceKm: e.distanceKm },
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [e.from.lng, e.from.lat],
+            [e.to.lng, e.to.lat],
+          ],
+        },
+      })),
+    });
   }
 
   setBrochureVisible(visible: boolean): void {

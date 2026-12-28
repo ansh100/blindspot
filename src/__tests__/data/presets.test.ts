@@ -25,14 +25,16 @@ import {
 } from '../../data';
 
 describe('radar presets', () => {
-  it('defines all 13 unique radar presets with valid specifications', () => {
-    expect(RADAR_PRESET_LIST).toHaveLength(13);
+  it('defines all 14 unique radar & C2 presets with valid specifications', () => {
+    expect(RADAR_PRESET_LIST).toHaveLength(14);
     const ids = new Set(RADAR_PRESET_LIST.map((p) => p.id));
-    expect(ids.size).toBe(13);
+    expect(ids.size).toBe(14);
 
     for (const preset of RADAR_PRESET_LIST) {
       expect(validateRadarPreset(preset)).toBe(true);
     }
+    expect(RADAR_PRESETS.iaccs_c2.category).toBe('c2');
+    expect(RADAR_PRESETS.iaccs_c2.datalinkRangeKm).toBe(280);
   });
 
   it('configures S-400 40V6M mast, Patriot 120° sector, and AWACS MSL mount', () => {

@@ -1,6 +1,7 @@
 import { Marker, type GeoJSONSource, type Map as MapLibreMap } from 'maplibre-gl';
-import { initialBearingDeg } from '../physics';
+import { computeRouteLengthMeters, haversineDistanceMeters, initialBearingDeg } from '../physics';
 import type {
+  AttackAxis,
   GeoPoint,
   InterceptorPhase,
   LaunchedInterceptor,
@@ -10,6 +11,10 @@ import type {
 } from '../types';
 
 const ROUTE_SEGMENTS_SOURCE_ID = 'blindspot-route-segments-source';
+const SECONDARY_AXES_SOURCE_ID = 'blindspot-secondary-axes-source';
+const SECONDARY_AXES_LINE_LAYER_ID = 'blindspot-secondary-axes-line';
+const SECONDARY_AXES_LABEL_LAYER_ID = 'blindspot-secondary-axes-labels';
+const SECONDARY_AXIS_COLORS: readonly string[] = ['#f59e0b', '#a78bfa', '#22d3ee'];
 const ROUTE_UNDETECTED_LAYER_ID = 'blindspot-route-undetected';
 const ROUTE_DETECTED_LAYER_ID = 'blindspot-route-detected';
 const ROUTE_LOCKED_CASING_LAYER_ID = 'blindspot-route-locked-casing';
@@ -283,12 +288,14 @@ export class PathLayer {
   private destroyed = false;
 
   private waypoints: readonly GeoPoint[] = [];
+  private otherAxes: readonly AttackAxis[] = [];
   private analysis: PathAnalysisResult | null = null;
   private progress = 0;
 
   private firstDetectMarker: Marker | null = null;
   private interceptMarker: Marker | null = null;
   private interceptFlashMarker: Marker | null = null;
+  private secondaryThreatMarkers = new Map<string, { readonly marker: Marker; readonly badge: HTMLElement }>();
   private interceptorMarkers = new Map<
     string,
     {
@@ -502,6 +509,56 @@ export class PathLayer {
       );
     }
 
+    if (!this.map.getSource(SECONDARY_AXES_SOURCE_ID)) {
+      this.map.addSource(SECONDARY_AXES_SOURCE_ID, {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      });
+    }
+
+    if (!this.map.getLayer(SECONDARY_AXES_LINE_LAYER_ID)) {
+      this.map.addLayer(
+        {
+          id: SECONDARY_AXES_LINE_LAYER_ID,
+          type: 'line',
+          source: SECONDARY_AXES_SOURCE_ID,
+          filter: ['==', ['geometry-type'], 'LineString'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': ['get', 'color'],
+            'line-width': 2.6,
+            'line-opacity': 0.82,
+            'line-dasharray': [5, 3],
+          },
+        },
+        beforeId,
+      );
+    }
+
+    if (!this.map.getLayer(SECONDARY_AXES_LABEL_LAYER_ID)) {
+      this.map.addLayer(
+        {
+          id: SECONDARY_AXES_LABEL_LAYER_ID,
+          type: 'symbol',
+          source: SECONDARY_AXES_SOURCE_ID,
+          filter: ['==', ['geometry-type'], 'Point'],
+          layout: {
+            'text-field': ['get', 'label'],
+            'text-size': 10,
+            'text-font': this.resolveStyleFont(),
+            'text-offset': [0, -1.1],
+            'text-allow-overlap': true,
+          },
+          paint: {
+            'text-color': ['get', 'color'],
+            'text-halo-color': '#0b0f14',
+            'text-halo-width': 1.5,
+          },
+        },
+        beforeId,
+      );
+    }
+
     if (!this.map.getLayer(INTERCEPTOR_LOST_LAYER_ID)) {
       this.map.addLayer(
         {
@@ -540,8 +597,10 @@ export class PathLayer {
     waypoints: readonly GeoPoint[],
     analysis: PathAnalysisResult | null,
     progress01: number,
+    otherAxes: readonly AttackAxis[] = [],
   ): void {
     this.waypoints = waypoints;
+    this.otherAxes = otherAxes;
     this.analysis = analysis;
     this.progress = progress01;
     if (!this.styleReady || this.destroyed) {
@@ -550,6 +609,7 @@ export class PathLayer {
     this.applyRouteData();
     this.syncEventPins();
     this.updateThreatCursor();
+    this.updateSecondaryThreatCursors();
     this.updateActiveInterceptors();
   }
 
@@ -559,13 +619,108 @@ export class PathLayer {
       return;
     }
     this.updateThreatCursor();
+    this.updateSecondaryThreatCursors();
     this.updateActiveInterceptors();
+  }
+
+  private updateSecondaryThreatCursors(): void {
+    const activeIds = new Set<string>();
+    const validOthers = this.otherAxes.filter((a) => a.waypoints.length >= 2);
+    if (this.progress > 0 && validOthers.length > 0 && this.waypoints.length >= 2) {
+      const primaryLenM = Math.max(1, computeRouteLengthMeters(this.waypoints));
+      const maxLenM = Math.max(
+        primaryLenM,
+        ...validOthers.map((a) => computeRouteLengthMeters(a.waypoints)),
+      );
+      const currentVirtualM = this.progress * maxLenM;
+
+      for (let i = 0; i < validOthers.length; i++) {
+        const ax = validOthers[i]!;
+        const axLenM = Math.max(1, computeRouteLengthMeters(ax.waypoints));
+        // TOT synchronization: shorter corridors launch later so all threats converge simultaneously
+        const launchDelayM = Math.max(0, maxLenM - axLenM);
+        const axDistM = Math.min(axLenM, Math.max(0, currentVirtualM - launchDelayM));
+        const pos = interpolatePolylineAtMeters(ax.waypoints, axDistM);
+        if (!pos) continue;
+
+        activeIds.add(ax.id);
+        let entry = this.secondaryThreatMarkers.get(ax.id);
+        const color = SECONDARY_AXIS_COLORS[i % SECONDARY_AXIS_COLORS.length] ?? '#f59e0b';
+        if (!entry) {
+          const root = document.createElement('div');
+          root.className = 'secondary-threat-marker';
+          const dot = document.createElement('span');
+          dot.className = 'secondary-threat-dot';
+          dot.style.backgroundColor = color;
+          const badge = document.createElement('span');
+          badge.className = 'secondary-threat-badge font-mono-tabular';
+          badge.style.borderColor = color;
+          badge.style.color = color;
+          badge.textContent = ax.label.slice(0, 10).toUpperCase();
+          root.append(badge, dot);
+          const marker = new Marker({ element: root, anchor: 'center' })
+            .setLngLat([pos.lng, pos.lat])
+            .addTo(this.map);
+          entry = { marker, badge };
+          this.secondaryThreatMarkers.set(ax.id, entry);
+        } else {
+          entry.marker.setLngLat([pos.lng, pos.lat]);
+        }
+      }
+    }
+
+    for (const [id, entry] of this.secondaryThreatMarkers.entries()) {
+      if (!activeIds.has(id)) {
+        entry.marker.remove();
+        this.secondaryThreatMarkers.delete(id);
+      }
+    }
   }
 
   private applyRouteData(): void {
     this.ensureLayers();
     const segSource = this.map.getSource<GeoJSONSource>(ROUTE_SEGMENTS_SOURCE_ID);
     segSource?.setData(buildRouteSegmentsGeoJson(this.waypoints, this.analysis));
+
+    const secSource = this.map.getSource<GeoJSONSource>(SECONDARY_AXES_SOURCE_ID);
+    if (secSource) {
+      const features: (
+        | {
+            readonly type: 'Feature';
+            readonly properties: { readonly label: string; readonly color: string };
+            readonly geometry: { readonly type: 'LineString'; readonly coordinates: [number, number][] };
+          }
+        | {
+            readonly type: 'Feature';
+            readonly properties: { readonly label: string; readonly color: string };
+            readonly geometry: { readonly type: 'Point'; readonly coordinates: [number, number] };
+          }
+      )[] = [];
+      let colorIdx = 0;
+      for (const ax of this.otherAxes) {
+        if (ax.waypoints.length < 2) continue;
+        const color = SECONDARY_AXIS_COLORS[colorIdx % SECONDARY_AXIS_COLORS.length] ?? '#f59e0b';
+        colorIdx += 1;
+        features.push({
+          type: 'Feature',
+          properties: { label: ax.label.toUpperCase(), color },
+          geometry: {
+            type: 'LineString',
+            coordinates: ax.waypoints.map((wp) => [wp.lng, wp.lat]),
+          },
+        });
+        const first = ax.waypoints[0]!;
+        features.push({
+          type: 'Feature',
+          properties: { label: ax.label.toUpperCase(), color },
+          geometry: {
+            type: 'Point',
+            coordinates: [first.lng, first.lat],
+          },
+        });
+      }
+      secSource.setData({ type: 'FeatureCollection', features });
+    }
 
     const wpSource = this.map.getSource<GeoJSONSource>(WAYPOINTS_SOURCE_ID);
     wpSource?.setData(buildWaypointsGeoJson(this.waypoints));
@@ -818,6 +973,10 @@ export class PathLayer {
   destroy(): void {
     this.destroyed = true;
     this.clearInterceptorMarkers();
+    for (const entry of this.secondaryThreatMarkers.values()) {
+      entry.marker.remove();
+    }
+    this.secondaryThreatMarkers.clear();
     this.firstDetectMarker?.remove();
     this.interceptMarker?.remove();
     this.threatMarker?.remove();
@@ -825,4 +984,27 @@ export class PathLayer {
     this.interceptMarker = null;
     this.threatMarker = null;
   }
+}
+
+function interpolatePolylineAtMeters(
+  waypoints: readonly GeoPoint[],
+  distM: number,
+): GeoPoint | null {
+  if (waypoints.length === 0) return null;
+  if (waypoints.length === 1 || distM <= 0) return waypoints[0] ?? null;
+  let accum = 0;
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const a = waypoints[i]!;
+    const b = waypoints[i + 1]!;
+    const seg = haversineDistanceMeters(a, b);
+    if (accum + seg >= distM && seg > 0) {
+      const f = (distM - accum) / seg;
+      return {
+        lat: a.lat + (b.lat - a.lat) * f,
+        lng: a.lng + (b.lng - a.lng) * f,
+      };
+    }
+    accum += seg;
+  }
+  return waypoints[waypoints.length - 1] ?? null;
 }

@@ -32,6 +32,13 @@ export interface AspectRcsMultipliers {
   readonly tail: number;
 }
 
+export interface AttackAxis {
+  readonly id: string;
+  readonly label: string;
+  readonly waypoints: readonly GeoPoint[];
+  readonly weaponSharePct?: number;
+}
+
 export type RadarPresetId =
   | 's400'
   | 'kusha_m1'
@@ -45,9 +52,17 @@ export type RadarPresetId =
   | 'pantsir_shorad'
   | 'ewr_vhf'
   | 'awacs'
+  | 'iaccs_c2'
   | 'custom';
 
-export type RadarCategory = 'long_sam' | 'medium_sam' | 'shorad' | 'ewr' | 'airborne' | 'custom';
+export type RadarCategory =
+  | 'long_sam'
+  | 'medium_sam'
+  | 'shorad'
+  | 'ewr'
+  | 'airborne'
+  | 'c2'
+  | 'custom';
 
 export type GuidanceType = 'active_arh' | 'tvm' | 'sarh' | 'command';
 
@@ -78,6 +93,7 @@ export interface RadarPreset {
   readonly commonModeFailureRate: number; // Correlated salvo failure floor (0.05..0.08)
   readonly radarBand: RadarBand;
   readonly maxElevationDeg: number; // Overhead cone-of-silence ceiling (75..82 ground, 90 AWACS)
+  readonly datalinkRangeKm?: number; // Explicit IACCS C2 datalink radius (280 km for iaccs_c2)
 }
 
 export interface RadarSite {
@@ -108,6 +124,7 @@ export interface RadarSite {
   readonly radarBand: RadarBand;
   readonly maxElevationDeg: number;
   readonly emconMode: EmconMode;
+  readonly datalinkRangeKm?: number;
 }
 
 export type RcsPresetId =

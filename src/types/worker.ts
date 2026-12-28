@@ -1,6 +1,7 @@
 import type { PathAnalysisResult, ViewshedStats } from './analysis';
 import type {
   AtmospherePreset,
+  AttackAxis,
   GeoPoint,
   OverlayCorners,
   RadarSite,
@@ -62,6 +63,7 @@ export type WorkerRequest =
       readonly target: TargetProfile;
       readonly threat: ThreatProfile;
       readonly waypoints: readonly GeoPoint[];
+      readonly secondaryAxes?: readonly AttackAxis[];
       readonly defendedTarget: DefendedTarget | null;
       readonly config: MonteCarloConfig;
       readonly atmosphere?: AtmospherePreset;
@@ -103,6 +105,7 @@ export type WorkerRequest =
       readonly target: TargetProfile;
       readonly threat: ThreatProfile;
       readonly waypoints: readonly GeoPoint[];
+      readonly secondaryAxes?: readonly AttackAxis[];
       readonly defendedTarget: DefendedTarget | null;
       readonly baseSimConfig: MonteCarloConfig;
       readonly sweepConfig: SensitivitySweepConfig;

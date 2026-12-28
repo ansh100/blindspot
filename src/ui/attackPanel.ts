@@ -1,6 +1,11 @@
 import { THREAT_PRESET_LIST, THREAT_PRESETS } from '../data';
 import { interpolateSampleAtProgress } from '../map/pathLayer';
-import type { PlaybackSpeed, ScenarioState } from '../state/store';
+import {
+  getActiveAxisWaypoints,
+  MAX_ATTACK_AXES,
+  type PlaybackSpeed,
+  type ScenarioState,
+} from '../state/store';
 import type { ThreatPresetId } from '../types';
 
 export interface AttackPanelCallbacks {
@@ -13,6 +18,10 @@ export interface AttackPanelCallbacks {
   readonly onResetRoute: () => void;
   readonly onClearRoute: () => void;
   readonly onToggleProfile: () => void;
+  readonly onSelectAxis: (axisId: string) => void;
+  readonly onAddAxis: () => void;
+  readonly onRemoveAxis: (axisId: string) => void;
+  readonly onQuickPincer: (axisCount: 2 | 3) => void;
 }
 
 const SPEEDS: readonly PlaybackSpeed[] = [1, 10, 30];
@@ -52,6 +61,9 @@ export class AttackPanel {
   private routeMetaEl: HTMLElement | null = null;
   private plotBtnEl: HTMLButtonElement | null = null;
   private profileBtnEl: HTMLButtonElement | null = null;
+  private axisListEl: HTMLElement | null = null;
+  private addAxisBtnEl: HTMLButtonElement | null = null;
+  private lastAxesKey = '';
 
   constructor(scope: 'desktop' | 'mobile', callbacks: AttackPanelCallbacks) {
     this.scope = scope;
@@ -258,6 +270,57 @@ export class AttackPanel {
     routeActions.append(this.plotBtnEl, resetBtn, clearBtn);
     routeBox.append(routeHead, routeActions);
 
+    // 3b. Multi-Axis Coordinated Pincer Controls (1..4 Axes)
+    const axesBox = document.createElement('div');
+    axesBox.id = `${this.scope}-axes-card`;
+    axesBox.className = 'rounded-xl bg-slate-900/75 border border-slate-700/50 p-3 space-y-2';
+
+    const axesHead = document.createElement('div');
+    axesHead.className = 'flex items-center justify-between gap-2';
+    const axesTitle = document.createElement('span');
+    axesTitle.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-300';
+    axesTitle.textContent = 'Coordinated Strike Axes (1–4)';
+    this.addAxisBtnEl = document.createElement('button');
+    this.addAxisBtnEl.id = `${this.scope}-axis-add-btn`;
+    this.addAxisBtnEl.type = 'button';
+    this.addAxisBtnEl.textContent = '+ Add Axis';
+    this.addAxisBtnEl.className =
+      'min-h-[32px] px-2 rounded-lg text-[10px] font-semibold bg-amber-500/18 text-amber-200 border border-amber-500/45 hover:bg-amber-500/28 disabled:opacity-40 cursor-pointer';
+    this.addAxisBtnEl.addEventListener('click', () => {
+      this.callbacks.onAddAxis();
+    });
+    axesHead.append(axesTitle, this.addAxisBtnEl);
+
+    this.axisListEl = document.createElement('div');
+    this.axisListEl.id = `${this.scope}-axis-pills`;
+    this.axisListEl.className = 'flex flex-wrap gap-1.5';
+    this.lastAxesKey = '';
+
+    const pincerRow = document.createElement('div');
+    pincerRow.className = 'grid grid-cols-2 gap-1.5';
+    const p2Btn = document.createElement('button');
+    p2Btn.id = `${this.scope}-pincer-2-btn`;
+    p2Btn.type = 'button';
+    p2Btn.textContent = '2-Axis 180° Pincer';
+    p2Btn.className =
+      'min-h-[38px] px-2 rounded-lg text-[11px] font-semibold bg-slate-800/90 text-slate-200 border border-slate-600/55 hover:border-amber-400/55 hover:text-amber-200 cursor-pointer transition-colors';
+    p2Btn.addEventListener('click', () => {
+      this.callbacks.onQuickPincer(2);
+    });
+
+    const p3Btn = document.createElement('button');
+    p3Btn.id = `${this.scope}-pincer-3-btn`;
+    p3Btn.type = 'button';
+    p3Btn.textContent = '3-Axis 120° Pincer';
+    p3Btn.className =
+      'min-h-[38px] px-2 rounded-lg text-[11px] font-semibold bg-slate-800/90 text-slate-200 border border-slate-600/55 hover:border-violet-400/55 hover:text-violet-200 cursor-pointer transition-colors';
+    p3Btn.addEventListener('click', () => {
+      this.callbacks.onQuickPincer(3);
+    });
+    pincerRow.append(p2Btn, p3Btn);
+
+    axesBox.append(axesHead, this.axisListEl, pincerRow);
+
     // 4. Threat Profile Selector
     const threatBox = document.createElement('div');
     threatBox.className = 'space-y-1.5';
@@ -286,7 +349,7 @@ export class AttackPanel {
     }
     threatBox.append(threatLabel, threatGrid);
 
-    section.append(verdictCard, playBox, routeBox, threatBox);
+    section.append(verdictCard, playBox, routeBox, axesBox, threatBox);
     frag.append(section);
     container.replaceChildren(frag);
     this.patch(state);
@@ -436,10 +499,66 @@ export class AttackPanel {
 
     if (this.routeMetaEl) {
       const threat = THREAT_PRESETS[state.threatId];
+      const activeWps = getActiveAxisWaypoints(state);
+      const activeAx = state.attackAxes.find((a) => a.id === state.activeAxisId);
+      const axPrefix = state.attackAxes.length > 1 && activeAx ? `${activeAx.label} · ` : '';
       if (analysis && analysis.totalDistanceKm > 0) {
-        this.routeMetaEl.textContent = `${state.waypoints.length} WPT · ${analysis.totalDistanceKm.toFixed(0)} km · ${formatDuration(analysis.totalDurationSec)} (${threat.shortName})`;
+        this.routeMetaEl.textContent = `${axPrefix}${activeWps.length} WPT · ${analysis.totalDistanceKm.toFixed(0)} km · ${formatDuration(analysis.totalDurationSec)} (${threat.shortName})`;
       } else {
-        this.routeMetaEl.textContent = `${state.waypoints.length} WPT`;
+        this.routeMetaEl.textContent = `${axPrefix}${activeWps.length} WPT`;
+      }
+    }
+
+    if (this.addAxisBtnEl) {
+      this.addAxisBtnEl.disabled = state.attackAxes.length >= MAX_ATTACK_AXES;
+    }
+
+    if (this.axisListEl) {
+      const axesKey = `${state.activeAxisId}|${state.attackAxes.map((a) => `${a.id}:${a.label}:${a.waypoints.length}`).join(',')}`;
+      if (axesKey !== this.lastAxesKey) {
+        this.lastAxesKey = axesKey;
+        const frag = document.createDocumentFragment();
+        const activeClasses = [
+          'bg-emerald-500/22 text-emerald-200 border-emerald-400/60',
+          'bg-amber-500/22 text-amber-200 border-amber-400/60',
+          'bg-violet-500/22 text-violet-200 border-violet-400/60',
+          'bg-cyan-500/22 text-cyan-200 border-cyan-400/60',
+        ];
+        state.attackAxes.forEach((ax, idx) => {
+          const isActive = ax.id === state.activeAxisId;
+          const chip = document.createElement('div');
+          chip.className = 'inline-flex items-center gap-0.5';
+
+          const selBtn = document.createElement('button');
+          selBtn.id = `${this.scope}-axis-pill-${ax.id}`;
+          selBtn.type = 'button';
+          selBtn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+          selBtn.textContent = `${ax.label} (${ax.waypoints.length})`;
+          selBtn.className = isActive
+            ? `min-h-[34px] px-2 rounded-lg font-mono-tabular text-[10px] font-semibold border cursor-pointer ${activeClasses[idx % activeClasses.length]}`
+            : 'min-h-[34px] px-2 rounded-lg font-mono-tabular text-[10px] text-slate-300 bg-slate-800/80 border border-slate-700/50 hover:text-white cursor-pointer';
+          selBtn.addEventListener('click', () => {
+            this.callbacks.onSelectAxis(ax.id);
+          });
+          chip.append(selBtn);
+
+          if (idx > 0) {
+            const delBtn = document.createElement('button');
+            delBtn.id = `${this.scope}-axis-del-${ax.id}`;
+            delBtn.type = 'button';
+            delBtn.setAttribute('aria-label', `Remove ${ax.label}`);
+            delBtn.textContent = '×';
+            delBtn.className =
+              'min-h-[34px] px-1.5 rounded-lg text-xs font-bold text-slate-400 bg-slate-800/80 border border-slate-700/50 hover:text-red-300 hover:border-red-500/45 cursor-pointer';
+            delBtn.addEventListener('click', () => {
+              this.callbacks.onRemoveAxis(ax.id);
+            });
+            chip.append(delBtn);
+          }
+
+          frag.append(chip);
+        });
+        this.axisListEl.replaceChildren(frag);
       }
     }
 

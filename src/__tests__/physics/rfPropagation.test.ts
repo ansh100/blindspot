@@ -66,8 +66,8 @@ const LOW_SEA_TARGET: TargetProfile = {
 };
 
 describe('Milestone 10A.1 — Radar Bands, VHF EWR Preset & Overhead Cone of Silence', () => {
-  it('tags all 13 radar presets with valid radarBand/maxElevationDeg and marks ewr_vhf sensor-only', () => {
-    expect(RADAR_PRESET_LIST).toHaveLength(13);
+  it('tags all 14 radar & C2 presets with valid radarBand/maxElevationDeg and marks ewr_vhf sensor-only', () => {
+    expect(RADAR_PRESET_LIST).toHaveLength(14);
     for (const preset of RADAR_PRESET_LIST) {
       expect(['vhf', 's', 'c', 'x']).toContain(preset.radarBand);
       expect(preset.maxElevationDeg).toBeGreaterThanOrEqual(70);

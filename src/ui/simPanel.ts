@@ -883,6 +883,23 @@ export class SimPanel {
       (v) => this.callbacks.onUpdateSimConfig({ seadArmCount: v }),
     );
 
+    const activeAxisCount = state.attackAxes.filter((a) => a.waypoints.length >= 2).length;
+    const totControl =
+      activeAxisCount > 1
+        ? makeRangeControl(
+            `${this.scope}-sim-tot-slider`,
+            `Multi-Axis TOT Window (${activeAxisCount} axes)`,
+            cfg.totWindowSec ?? 10,
+            0,
+            60,
+            's',
+            () => {
+              // Live readout updated in-place by makeRangeControl
+            },
+            (v) => this.callbacks.onUpdateSimConfig({ totWindowSec: v }),
+          )
+        : null;
+
     // Arrival Spacing toggle + Seed input
     const arrivalRow = document.createElement('div');
     arrivalRow.className = 'grid grid-cols-2 gap-1.5';
@@ -940,7 +957,16 @@ export class SimPanel {
 
     seedRow.append(seedLabel, seedInput, randBtn);
 
-    card.append(trialBlock, docBlock, raidBlock, seadControl, arrivalRow, seedRow, runBtn);
+    card.append(
+      trialBlock,
+      docBlock,
+      raidBlock,
+      seadControl,
+      ...(totControl ? [totControl] : []),
+      arrivalRow,
+      seedRow,
+      runBtn,
+    );
     return card;
   }
 
@@ -1124,7 +1150,56 @@ export class SimPanel {
       );
     }
 
+    if (res.c2DegradedTrialPct !== undefined) {
+      kpiGrid.append(
+        mkKpi(
+          'IACCS C2 DEGRADED',
+          `${res.c2DegradedTrialPct.toFixed(1)}% trials`,
+          res.c2DegradedTrialPct > 0
+            ? 'Autonomous fallback after DEAD'
+            : 'C2 datalink survived all trials',
+          res.c2DegradedTrialPct > 0 ? 'text-indigo-300' : 'text-emerald-300',
+        ),
+      );
+    }
+
     wrap.append(top, headline, kpiGrid);
+
+    if (res.axisResults && res.axisResults.length > 1) {
+      const axisSec = document.createElement('div');
+      axisSec.id = `${this.scope}-sim-axis-breakdown`;
+      axisSec.className = 'space-y-1.5 pt-1 border-t panel-divider';
+      const aTitle = document.createElement('div');
+      aTitle.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-300';
+      aTitle.textContent = `Per-Axis Pincer Breakdown (${res.axisResults.length} Axes)`;
+      axisSec.append(aTitle);
+
+      for (const ax of res.axisResults) {
+        const row = document.createElement('div');
+        row.className = 'space-y-0.5';
+
+        const textRow = document.createElement('div');
+        textRow.className = 'flex items-center justify-between gap-2 text-[11px]';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'text-slate-200 truncate font-medium';
+        nameEl.textContent = `${ax.label} (${ax.weaponsAllocated}w)`;
+        const valEl = document.createElement('span');
+        valEl.className = 'font-mono-tabular text-[10px] text-amber-300 shrink-0';
+        valEl.textContent = `${ax.penetrationRatePct.toFixed(1)}% pen · ${ax.meanLeakers.toFixed(2)} lkr`;
+        textRow.append(nameEl, valEl);
+
+        const track = document.createElement('div');
+        track.className = 'h-1.5 w-full rounded-full bg-slate-800 overflow-hidden';
+        const fill = document.createElement('div');
+        fill.className = ax.penetrationRatePct >= 50 ? 'h-full rounded-full bg-rose-400' : 'h-full rounded-full bg-amber-400';
+        fill.style.width = `${Math.max(0, Math.min(100, ax.penetrationRatePct))}%`;
+        track.append(fill);
+
+        row.append(textRow, track);
+        axisSec.append(row);
+      }
+      wrap.append(axisSec);
+    }
 
     if (res.killsByBattery.length > 0) {
       const layerSec = document.createElement('div');
