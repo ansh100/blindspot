@@ -219,7 +219,9 @@ body,
 
 /* Tactical radar site markers — centered precisely on [lng, lat] */
 .radar-marker {
-  position: relative;
+  position: absolute;
+  top: 0;
+  left: 0;
   width: 44px;
   height: 44px;
   display: flex;
@@ -264,6 +266,25 @@ body,
 
 .radar-marker-dot[data-category='airborne'] {
   background: #f59e0b;
+}
+
+.radar-marker-tick {
+  position: absolute;
+  inset: -4px;
+  pointer-events: none;
+  display: none;
+}
+
+.radar-marker-tick::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 2px;
+  height: 10px;
+  border-radius: 999px;
+  background: #22d3ee;
 }
 
 .radar-marker[data-selected='true'] .radar-marker-ring {

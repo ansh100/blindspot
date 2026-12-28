@@ -1,5 +1,5 @@
 import type { HotspotId, HotspotPreset } from '../types';
-import { RADAR_PRESETS } from './radarPresets';
+import { RADAR_PRESETS, S400_40V6M_MOUNT_M } from './radarPresets';
 
 export const HOTSPOTS: readonly HotspotPreset[] = [
   {
@@ -83,10 +83,10 @@ export const HOTSPOTS: readonly HotspotPreset[] = [
     shortName: 'Taiwan Strait',
     regionTag: 'MARITIME / MOUNTAIN',
     description:
-      'Open sea-level curvature meets the Central Mountain Range — compare coastal horizon limits against AWACS look-down coverage.',
+      'Toggle AWACS East Orbit off and on to see airborne look-down erase Earth-curvature and Central Mountain Range shadows.',
     camera: {
-      center: [120.05, 24.35],
-      zoom: 7.0,
+      center: [120.2, 24.3],
+      zoom: 6.8,
     },
     defaultTarget: {
       altitudeMeters: 100,
@@ -158,10 +158,10 @@ export const HOTSPOTS: readonly HotspotPreset[] = [
     shortName: 'Black Sea',
     regionTag: 'COASTAL HORIZON',
     description:
-      'Coastal cliffs and flat maritime approaches highlight sea-skimming radar horizon limits and short-range Pantsir point defense.',
+      'Coastal cliffs and flat maritime approaches highlight sea-skimming horizon limits and short-range Pantsir point defense.',
     camera: {
-      center: [34.25, 44.75],
-      zoom: 7.2,
+      center: [32.6, 44.7],
+      zoom: 6.3,
     },
     defaultTarget: {
       altitudeMeters: 50,
@@ -173,7 +173,7 @@ export const HOTSPOTS: readonly HotspotPreset[] = [
     radars: [
       {
         presetId: 's400',
-        label: 'S-400 Coastal Site',
+        label: 'S-400 Sevastopol Coast',
         position: { lat: 44.58, lng: 33.48 },
         enabled: true,
         refRangeKm: RADAR_PRESETS.s400.refRangeKm,
@@ -232,10 +232,10 @@ export const HOTSPOTS: readonly HotspotPreset[] = [
     shortName: 'Persian Gulf',
     regionTag: 'STRAIT / CHOKEPOINT',
     description:
-      'Low-lying coastal basins flanked by the Zagros mountains show sharp contrast between open-water overlap and inland valleys.',
+      'Low-lying coastal basins flanked by the Zagros mountains — enable AWACS Gulf Orbit to bridge inland valley blind spots.',
     camera: {
-      center: [55.85, 26.45],
-      zoom: 7.3,
+      center: [55.55, 26.35],
+      zoom: 6.9,
     },
     defaultTarget: {
       altitudeMeters: 120,
@@ -268,7 +268,7 @@ export const HOTSPOTS: readonly HotspotPreset[] = [
         enabled: true,
         refRangeKm: RADAR_PRESETS.s400.refRangeKm,
         maxInstrumentalRangeKm: RADAR_PRESETS.s400.maxInstrumentalRangeKm,
-        mountHeightMeters: RADAR_PRESETS.s400.defaultMountHeightMeters,
+        mountHeightMeters: S400_40V6M_MOUNT_M,
         mountReference: 'agl',
         mastExtended40V6M: true,
         sectorEnabled: false,
@@ -292,6 +292,22 @@ export const HOTSPOTS: readonly HotspotPreset[] = [
         sectorAzimuthDeg: 0,
         missileSpeedMps: RADAR_PRESETS.pantsir_shorad.missileSpeedMps,
         reactionTimeSec: RADAR_PRESETS.pantsir_shorad.reactionTimeSec,
+      },
+      {
+        presetId: 'awacs',
+        label: 'AWACS Gulf Orbit',
+        position: { lat: 25.85, lng: 53.95 },
+        enabled: false,
+        refRangeKm: RADAR_PRESETS.awacs.refRangeKm,
+        maxInstrumentalRangeKm: RADAR_PRESETS.awacs.maxInstrumentalRangeKm,
+        mountHeightMeters: 9000,
+        mountReference: 'msl',
+        mastExtended40V6M: false,
+        sectorEnabled: false,
+        sectorWidthDeg: 360,
+        sectorAzimuthDeg: 0,
+        missileSpeedMps: 0,
+        reactionTimeSec: RADAR_PRESETS.awacs.reactionTimeSec,
       },
     ],
     sampleWaypoints: [

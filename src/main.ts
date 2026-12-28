@@ -3,23 +3,20 @@ import { DEFAULT_HOTSPOT, HOTSPOT_MAP, HOTSPOTS } from './data';
 import { MapController } from './map/mapController';
 import { MarkerLayer } from './map/markerLayer';
 import { OverlayLayer } from './map/overlayLayer';
-import type {
-  GeoPoint,
-  HotspotPreset,
-  RadarSite,
-  TargetProfile,
-  ViewshedQuality,
-  ViewshedStats,
-} from './types';
+import {
+  addRadarToState,
+  createInitialScenarioState,
+  deleteRadarFromState,
+  type RadarPatch,
+  ScenarioStore,
+  switchTargetToAgl,
+  updateRadarInState,
+} from './state/store';
+import type { GeoPoint, TargetProfile, ViewshedQuality } from './types';
+import { LocationSearchControl } from './ui/locationSearch';
+import { PlacementBanner } from './ui/placementBanner';
 import { TacticalShell } from './ui/shell';
 import { TerrainClient } from './workers/terrainClient';
-
-function instantiateHotspotRadars(hotspot: HotspotPreset): RadarSite[] {
-  return hotspot.radars.map((radar, idx) => ({
-    ...radar,
-    id: `${hotspot.id}-site-${idx}`,
-  }));
-}
 
 function bootstrap(): void {
   const appRoot = document.getElementById('app');
@@ -31,48 +28,28 @@ function bootstrap(): void {
   mapContainer.id = 'map-container';
   appRoot.append(mapContainer);
 
-  let activeHotspot: HotspotPreset = DEFAULT_HOTSPOT;
-  let radars: RadarSite[] = instantiateHotspotRadars(activeHotspot);
-  let target: TargetProfile = { ...activeHotspot.defaultTarget };
-  let showBrochure = true;
-  let terrain3d = false;
-  let selectedRadarId: string | null = radars[0]?.id ?? null;
-  let latestStats: ViewshedStats | null = null;
-  let statusText = 'DEM LOADING…';
-  let statusTone: 'neutral' | 'computing' | 'warning' = 'computing';
-  let previewTimer: ReturnType<typeof setTimeout> | null = null;
-  let pendingQuality: ViewshedQuality | null = null;
-
-  const mapController = new MapController(mapContainer, activeHotspot);
+  const store = new ScenarioStore(createInitialScenarioState(DEFAULT_HOTSPOT));
+  const mapController = new MapController(mapContainer, DEFAULT_HOTSPOT);
   const map = mapController.getMap();
   const overlayLayer = new OverlayLayer(map);
 
-  const pushShell = (skipRebuild = false): void => {
-    shell.updateState(
-      {
-        hotspot: activeHotspot,
-        radars,
-        target,
-        showBrochure,
-        terrain3d,
-        selectedRadarId,
-        stats: latestStats,
-        statusText,
-        statusTone,
-      },
-      { skipRebuild },
-    );
-  };
+  let previewTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingQuality: ViewshedQuality | null = null;
 
-  const syncMarkers = (): void => {
-    markerLayer.sync(radars, latestStats?.siteGroundElevationsM ?? {}, selectedRadarId);
+  const syncMapVectors = (): void => {
+    const s = store.getState();
+    overlayLayer.updateBrochureRings(s.radars, s.target.rcsM2);
+    overlayLayer.updateSectorPreview(s.radars, s.target.rcsM2, s.selectedRadarId);
+    markerLayer.sync(s.radars, s.stats?.siteGroundElevationsM ?? {}, s.selectedRadarId);
   };
 
   const dispatchViewshed = (quality: ViewshedQuality): void => {
-    statusText = quality === 'preview' ? 'PREVIEW…' : 'RAYCASTING…';
-    statusTone = 'computing';
-    pushShell(true);
-    terrainClient.computeViewshed(radars, target, quality);
+    const s = store.getState();
+    store.patchState({
+      statusText: quality === 'preview' ? 'PREVIEW…' : 'RAYCASTING…',
+      statusTone: 'computing',
+    });
+    terrainClient.computeViewshed(s.radars, s.target, quality);
   };
 
   const scheduleViewshed = (quality: ViewshedQuality): void => {
@@ -100,17 +77,55 @@ function bootstrap(): void {
     }, 65);
   };
 
+  const completePlacementAt = (point: GeoPoint): void => {
+    const current = store.getState();
+    if (current.interactionMode.kind === 'place_new') {
+      store.setState(addRadarToState(current, current.interactionMode.presetId, point));
+      syncMapVectors();
+      shell.focusRadarEditor();
+      scheduleViewshed('full');
+    } else if (current.interactionMode.kind === 'reposition') {
+      const moved = updateRadarInState(current, current.interactionMode.radarId, {
+        position: point,
+      });
+      store.setState({ ...moved, interactionMode: { kind: 'idle' } });
+      syncMapVectors();
+      scheduleViewshed('full');
+    }
+  };
+
+  const cancelInteractionMode = (): void => {
+    const current = store.getState();
+    if (current.interactionMode.kind !== 'idle') {
+      store.patchState({ interactionMode: { kind: 'idle' } });
+    }
+  };
+
+  const locationSearch = new LocationSearchControl({
+    onSelectLocation: (result) => {
+      shell.collapseMobileSheet();
+      mapController.flyToPoint(result.position, result.suggestedZoom);
+    },
+  });
+
+  const placementBanner = new PlacementBanner({
+    onDropAtCenter: () => {
+      completePlacementAt(mapController.getCenterPoint());
+    },
+    onCancel: () => {
+      cancelInteractionMode();
+    },
+  });
+
   const terrainClient = new TerrainClient({
     onProgress: (progress) => {
-      if (progress.stage === 'fetching_tiles') {
-        statusText = `DEM ${progress.completed}/${progress.total}`;
-      } else if (progress.stage === 'raycasting') {
-        statusText = `RAYCAST ${progress.completed + 1}/${progress.total}`;
-      } else {
-        statusText = 'COMPOSITING…';
-      }
-      statusTone = 'computing';
-      pushShell(true);
+      const text =
+        progress.stage === 'fetching_tiles'
+          ? `DEM ${progress.completed}/${progress.total}`
+          : progress.stage === 'raycasting'
+            ? `RAYCAST ${progress.completed + 1}/${progress.total}`
+            : 'COMPOSITING…';
+      store.patchState({ statusText: text, statusTone: 'computing' });
     },
     onViewshedResult: (result) => {
       overlayLayer.updateViewshed(
@@ -119,36 +134,35 @@ function bootstrap(): void {
         result.bounds,
         result.rgbaBuffer,
       );
-      latestStats = result.stats;
-      if (result.stats.tileErrors > 0) {
-        statusText = `PARTIAL DEM (${result.stats.tileErrors} ERR)`;
-        statusTone = 'warning';
-      } else {
-        statusText = `DEM z${result.stats.demZoom} · ${result.stats.computeTimeMs}ms`;
-        statusTone = 'neutral';
-      }
-      syncMarkers();
-      pushShell(true);
+      const statusText =
+        result.stats.tileErrors > 0
+          ? `PARTIAL DEM (${result.stats.tileErrors} ERR)`
+          : `DEM z${result.stats.demZoom} · ${result.stats.computeTimeMs}ms`;
+      const statusTone = result.stats.tileErrors > 0 ? 'warning' : 'neutral';
+      store.patchState({ stats: result.stats, statusText, statusTone });
+      const s = store.getState();
+      markerLayer.sync(s.radars, result.stats.siteGroundElevationsM, s.selectedRadarId);
     },
     onError: (error) => {
-      statusText = 'DEM ERROR';
-      statusTone = 'warning';
+      store.patchState({ statusText: 'DEM ERROR', statusTone: 'warning' });
       console.warn('BlindSpot worker warning:', error.message);
-      pushShell(true);
     },
   });
 
   const markerLayer = new MarkerLayer(map, {
     onRadarSelect: (radarId) => {
-      selectedRadarId = radarId;
-      syncMarkers();
-      pushShell(true);
+      const current = store.getState();
+      if (current.interactionMode.kind !== 'idle') {
+        return;
+      }
+      store.patchState({ selectedRadarId: radarId });
+      syncMapVectors();
+      shell.focusRadarEditor();
     },
     onRadarMove: (radarId: string, position: GeoPoint, quality: ViewshedQuality) => {
-      radars = radars.map((radar) =>
-        radar.id === radarId ? { ...radar, position } : radar,
-      );
-      overlayLayer.updateBrochureRings(radars, target.rcsM2);
+      const next = updateRadarInState(store.getState(), radarId, { position });
+      store.setState(next);
+      syncMapVectors();
       scheduleViewshed(quality);
     },
   });
@@ -156,73 +170,106 @@ function bootstrap(): void {
   const shell = new TacticalShell(
     appRoot,
     HOTSPOTS,
-    {
-      hotspot: activeHotspot,
-      radars,
-      target,
-      showBrochure,
-      terrain3d,
-      selectedRadarId,
-      stats: latestStats,
-      statusText,
-      statusTone,
-    },
+    store.getState(),
     {
       onSelectHotspot: (hotspotId) => {
-        activeHotspot = HOTSPOT_MAP[hotspotId];
-        radars = instantiateHotspotRadars(activeHotspot);
-        target = { ...activeHotspot.defaultTarget };
-        selectedRadarId = radars[0]?.id ?? null;
-        latestStats = null;
-        mapController.flyToHotspot(activeHotspot);
-        overlayLayer.updateBrochureRings(radars, target.rcsM2);
-        syncMarkers();
-        pushShell(false);
+        const hotspot = HOTSPOT_MAP[hotspotId];
+        store.setState(createInitialScenarioState(hotspot));
+        mapController.flyToHotspot(hotspot);
+        overlayLayer.setBrochureVisible(true);
+        syncMapVectors();
         scheduleViewshed('full');
       },
-      onTargetChange: (nextTarget, quality) => {
-        const rcsChanged = nextTarget.rcsM2 !== target.rcsM2;
-        target = nextTarget;
+      onTargetChange: (nextTarget: TargetProfile, quality: ViewshedQuality) => {
+        const rcsChanged = nextTarget.rcsM2 !== store.getState().target.rcsM2;
+        store.patchState({ target: nextTarget });
         if (rcsChanged) {
-          overlayLayer.updateBrochureRings(radars, target.rcsM2);
+          syncMapVectors();
         }
-        pushShell(true);
         scheduleViewshed(quality);
       },
       onToggleBrochure: () => {
-        showBrochure = !showBrochure;
-        overlayLayer.setBrochureVisible(showBrochure);
-        pushShell(true);
+        const nextShow = !store.getState().showBrochure;
+        store.patchState({ showBrochure: nextShow });
+        overlayLayer.setBrochureVisible(nextShow);
       },
       onToggle3D: () => {
-        terrain3d = !terrain3d;
-        mapController.setTerrain3D(terrain3d);
-        pushShell(true);
+        const next3d = !store.getState().terrain3d;
+        store.patchState({ terrain3d: next3d });
+        mapController.setTerrain3D(next3d);
+      },
+      onStartPlaceRadar: (presetId) => {
+        store.patchState({ interactionMode: { kind: 'place_new', presetId } });
+        shell.collapseMobileSheet();
+      },
+      onStartReposition: (radarId) => {
+        store.patchState({
+          selectedRadarId: radarId,
+          interactionMode: { kind: 'reposition', radarId },
+        });
+        shell.collapseMobileSheet();
       },
       onSelectRadar: (radarId) => {
-        selectedRadarId = radarId;
-        const found = radars.find((r) => r.id === radarId);
-        if (found) {
-          map.easeTo({
-            center: [found.position.lng, found.position.lat],
-            duration: 500,
-            essential: true,
-          });
+        store.patchState({ selectedRadarId: radarId });
+        syncMapVectors();
+      },
+      onCenterRadar: (radarId) => {
+        const site = store.getState().radars.find((r) => r.id === radarId);
+        if (site) {
+          mapController.flyToPoint(site.position, Math.max(map.getZoom(), 7.4));
         }
-        syncMarkers();
-        pushShell(false);
+      },
+      onUpdateRadar: (
+        radarId: string,
+        patch: RadarPatch,
+        quality: ViewshedQuality,
+      ) => {
+        const next = updateRadarInState(store.getState(), radarId, patch);
+        store.setState(next);
+        syncMapVectors();
+        scheduleViewshed(quality);
+      },
+      onDeleteRadar: (radarId) => {
+        store.setState(deleteRadarFromState(store.getState(), radarId));
+        syncMapVectors();
+        scheduleViewshed('full');
+      },
+      onSwitchToAgl: () => {
+        store.setState(switchTargetToAgl(store.getState()));
+        scheduleViewshed('full');
       },
     },
+    locationSearch.toggleButton,
   );
+
+  appRoot.append(locationSearch.popover, placementBanner.element);
+
+  const unsubscribeStore = store.subscribe((state) => {
+    shell.updateState(state);
+    placementBanner.update(state.interactionMode, state.radars);
+    mapController.setCrosshairCursor(state.interactionMode.kind !== 'idle');
+  });
+
+  const unsubscribeMapClick = mapController.onMapClick((point) => {
+    if (store.getState().interactionMode.kind !== 'idle') {
+      completePlacementAt(point);
+    }
+  });
 
   const unsubscribeView = mapController.onViewChange((view) => {
     shell.updateTelemetry(view);
   });
 
-  // Immediate visual payoff on load: brochure rings, markers, and live Ladakh viewshed.
-  overlayLayer.setBrochureVisible(showBrochure);
-  overlayLayer.updateBrochureRings(radars, target.rcsM2);
-  syncMarkers();
+  const handleKeydown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape') {
+      cancelInteractionMode();
+    }
+  };
+  window.addEventListener('keydown', handleKeydown);
+
+  // Immediate visual payoff on load
+  overlayLayer.setBrochureVisible(store.getState().showBrochure);
+  syncMapVectors();
   dispatchViewshed('full');
 
   window.addEventListener(
@@ -231,7 +278,11 @@ function bootstrap(): void {
       if (previewTimer !== null) {
         clearTimeout(previewTimer);
       }
+      window.removeEventListener('keydown', handleKeydown);
+      unsubscribeStore();
+      unsubscribeMapClick();
       unsubscribeView();
+      locationSearch.destroy();
       markerLayer.destroy();
       overlayLayer.destroy();
       terrainClient.destroy();

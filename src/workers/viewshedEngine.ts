@@ -255,6 +255,8 @@ export class ViewshedWorkerEngine {
           tileErrors: 0,
           coverageAreaKm2: 0,
           overlapAreaKm2: 0,
+          brochureAreaKm2: 0,
+          coverageVsBrochurePct: 0,
           siteGroundElevationsM: {},
         };
         this.postMessage(
@@ -401,6 +403,8 @@ export class ViewshedWorkerEngine {
         tileErrors: batchStats.errors,
         coverageAreaKm2: Math.round(composite.coverageAreaKm2),
         overlapAreaKm2: Math.round(composite.overlapAreaKm2),
+        brochureAreaKm2: Math.round(composite.brochureAreaKm2),
+        coverageVsBrochurePct: Number(composite.coverageVsBrochurePct.toFixed(1)),
         siteGroundElevationsM,
       };
 

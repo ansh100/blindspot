@@ -67,5 +67,10 @@ export type {
   RgbaColor,
 } from './viewshed';
 
-export { generateBrochureEnvelope } from './brochure';
-export type { BrochureEnvelope } from './brochure';
+export {
+  computeCoverageVsBrochurePct,
+  evaluateUndergroundMslHint,
+  generateBrochureEnvelope,
+  theoreticalRadarBrochureAreaKm2,
+} from './brochure';
+export type { BrochureEnvelope, UndergroundMslHint } from './brochure';

@@ -9,6 +9,8 @@ export interface ViewshedStats {
   readonly tileErrors: number;
   readonly coverageAreaKm2: number;
   readonly overlapAreaKm2: number;
+  readonly brochureAreaKm2: number;
+  readonly coverageVsBrochurePct: number;
   readonly siteGroundElevationsM: Readonly<Record<string, number>>;
 }
 

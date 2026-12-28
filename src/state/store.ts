@@ -1,0 +1,335 @@
+import {
+  createRadarFromPreset,
+  MAX_LAT,
+  MIN_LAT,
+  normalizeAzimuth,
+  RADAR_PRESETS,
+  S400_40V6M_MOUNT_M,
+  S400_DEFAULT_MOUNT_M,
+} from '../data';
+import type {
+  AltitudeReference,
+  GeoPoint,
+  HotspotPreset,
+  RadarPresetId,
+  RadarSite,
+  TargetProfile,
+  ViewshedStats,
+} from '../types';
+
+export const MAX_RADARS = 12;
+export const MAX_RADAR_LABEL_LEN = 36;
+export const MIN_SECTOR_WIDTH_DEG = 30;
+export const MAX_SECTOR_WIDTH_DEG = 240;
+export const MIN_AWACS_ALT_M = 6000;
+export const MAX_AWACS_ALT_M = 12000;
+export const MIN_CUSTOM_RANGE_KM = 10;
+export const MAX_CUSTOM_RANGE_KM = 450;
+export const MIN_CUSTOM_AGL_M = 2;
+export const MAX_CUSTOM_AGL_M = 150;
+export const MIN_CUSTOM_MSL_M = 500;
+export const MAX_CUSTOM_MSL_M = 15000;
+
+export type MapInteractionMode =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'place_new'; readonly presetId: RadarPresetId }
+  | { readonly kind: 'reposition'; readonly radarId: string };
+
+export interface RadarPatch {
+  readonly label?: string;
+  readonly position?: GeoPoint;
+  readonly enabled?: boolean;
+  readonly refRangeKm?: number;
+  readonly mountHeightMeters?: number;
+  readonly mountReference?: AltitudeReference;
+  readonly mastExtended40V6M?: boolean;
+  readonly sectorEnabled?: boolean;
+  readonly sectorWidthDeg?: number;
+  readonly sectorAzimuthDeg?: number;
+}
+
+export interface ScenarioState {
+  readonly hotspot: HotspotPreset;
+  readonly radars: readonly RadarSite[];
+  readonly target: TargetProfile;
+  readonly showBrochure: boolean;
+  readonly terrain3d: boolean;
+  readonly selectedRadarId: string | null;
+  readonly interactionMode: MapInteractionMode;
+  readonly stats: ViewshedStats | null;
+  readonly statusText: string;
+  readonly statusTone: 'neutral' | 'computing' | 'warning';
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
+  return Math.min(max, Math.max(min, value));
+}
+
+function sanitizePosition(pos: GeoPoint): GeoPoint {
+  const lat = clamp(pos.lat, MIN_LAT, MAX_LAT);
+  const lngRaw = Number.isFinite(pos.lng) ? pos.lng : 0;
+  const lng = ((((lngRaw + 180) % 360) + 360) % 360) - 180;
+  return { lat, lng: lng === 0 ? 0 : lng };
+}
+
+export function instantiateHotspotRadars(hotspot: HotspotPreset): RadarSite[] {
+  return hotspot.radars.map((radar, idx) => ({
+    ...radar,
+    id: `${hotspot.id}-site-${idx}`,
+  }));
+}
+
+export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioState {
+  const radars = instantiateHotspotRadars(hotspot);
+  return {
+    hotspot,
+    radars,
+    target: { ...hotspot.defaultTarget },
+    showBrochure: true,
+    terrain3d: false,
+    selectedRadarId: radars[0]?.id ?? null,
+    interactionMode: { kind: 'idle' },
+    stats: null,
+    statusText: 'DEM LOADING…',
+    statusTone: 'computing',
+  };
+}
+
+/**
+ * Pure, clamping radar editor update function handling S-400 40V6M mast toggle,
+ * directional sector width/azimuth clamping, AWACS MSL range, and Custom Radar bounds.
+ */
+export function applyRadarPatch(radar: RadarSite, patch: RadarPatch): RadarSite {
+  const preset = RADAR_PRESETS[radar.presetId];
+
+  const label =
+    patch.label !== undefined
+      ? (patch.label.trim().slice(0, MAX_RADAR_LABEL_LEN) || preset.shortName)
+      : radar.label;
+
+  const position = patch.position ? sanitizePosition(patch.position) : radar.position;
+  const enabled = patch.enabled ?? radar.enabled;
+
+  // Mount reference & height handling by radar type
+  let mountReference: AltitudeReference = radar.mountReference;
+  let mountHeightMeters = radar.mountHeightMeters;
+  let mastExtended40V6M = radar.mastExtended40V6M;
+
+  if (radar.presetId === 'awacs') {
+    mountReference = 'msl';
+    mastExtended40V6M = false;
+    const requested = patch.mountHeightMeters ?? mountHeightMeters;
+    mountHeightMeters = Math.round(clamp(requested, MIN_AWACS_ALT_M, MAX_AWACS_ALT_M));
+  } else if (radar.presetId === 's400') {
+    mountReference = 'agl';
+    if (patch.mastExtended40V6M !== undefined) {
+      mastExtended40V6M = patch.mastExtended40V6M;
+      mountHeightMeters = mastExtended40V6M ? S400_40V6M_MOUNT_M : S400_DEFAULT_MOUNT_M;
+    } else if (patch.mountHeightMeters !== undefined) {
+      mountHeightMeters = Math.round(clamp(patch.mountHeightMeters, MIN_CUSTOM_AGL_M, MAX_CUSTOM_AGL_M));
+      mastExtended40V6M = mountHeightMeters >= S400_40V6M_MOUNT_M;
+    }
+  } else if (radar.presetId === 'custom') {
+    mountReference = patch.mountReference ?? radar.mountReference;
+    const rawMount = patch.mountHeightMeters ?? radar.mountHeightMeters;
+    if (mountReference === 'msl') {
+      const mslBase =
+        patch.mountReference === 'msl' && patch.mountHeightMeters === undefined && rawMount < MIN_CUSTOM_MSL_M
+          ? 6000
+          : rawMount;
+      mountHeightMeters = Math.round(clamp(mslBase, MIN_CUSTOM_MSL_M, MAX_CUSTOM_MSL_M));
+    } else {
+      const aglBase =
+        patch.mountReference === 'agl' && patch.mountHeightMeters === undefined && rawMount > MAX_CUSTOM_AGL_M
+          ? preset.defaultMountHeightMeters
+          : rawMount;
+      mountHeightMeters = Math.round(clamp(aglBase, MIN_CUSTOM_AGL_M, MAX_CUSTOM_AGL_M));
+    }
+    mastExtended40V6M = false;
+  } else {
+    mountReference = 'agl';
+    mastExtended40V6M = false;
+    if (patch.mountHeightMeters !== undefined) {
+      mountHeightMeters = Math.round(clamp(patch.mountHeightMeters, MIN_CUSTOM_AGL_M, MAX_CUSTOM_AGL_M));
+    }
+  }
+
+  // Reference & instrumental range (editable on Custom radar)
+  let refRangeKm = radar.refRangeKm;
+  let maxInstrumentalRangeKm = radar.maxInstrumentalRangeKm;
+  if (radar.presetId === 'custom' && patch.refRangeKm !== undefined) {
+    refRangeKm = Math.round(clamp(patch.refRangeKm, MIN_CUSTOM_RANGE_KM, MAX_CUSTOM_RANGE_KM));
+    maxInstrumentalRangeKm = Math.max(refRangeKm, Math.min(500, Math.round(refRangeKm * 1.5)));
+  }
+
+  // Directional sector toggle & clamping
+  const sectorEnabled = patch.sectorEnabled ?? radar.sectorEnabled;
+  let sectorWidthDeg = radar.sectorWidthDeg;
+  if (sectorEnabled) {
+    const requestedWidth =
+      patch.sectorWidthDeg !== undefined
+        ? patch.sectorWidthDeg
+        : radar.sectorWidthDeg >= 360
+          ? 120
+          : radar.sectorWidthDeg;
+    sectorWidthDeg = Math.round(clamp(requestedWidth, MIN_SECTOR_WIDTH_DEG, MAX_SECTOR_WIDTH_DEG));
+  } else {
+    sectorWidthDeg = 360;
+  }
+
+  const sectorAzimuthDeg = Math.round(
+    normalizeAzimuth(patch.sectorAzimuthDeg ?? radar.sectorAzimuthDeg),
+  ) % 360;
+
+  return {
+    ...radar,
+    label,
+    position,
+    enabled,
+    refRangeKm,
+    maxInstrumentalRangeKm,
+    mountHeightMeters,
+    mountReference,
+    mastExtended40V6M,
+    sectorEnabled,
+    sectorWidthDeg,
+    sectorAzimuthDeg,
+  };
+}
+
+let uniqueCounter = 1;
+
+function nextUniqueLabel(radars: readonly RadarSite[], presetId: RadarPresetId): string {
+  const base = RADAR_PRESETS[presetId].shortName;
+  const existing = new Set(radars.map((r) => r.label.toLowerCase()));
+  if (!existing.has(base.toLowerCase())) {
+    return base;
+  }
+  let idx = 2;
+  while (existing.has(`${base} #${idx}`.toLowerCase())) {
+    idx += 1;
+  }
+  return `${base} #${idx}`;
+}
+
+export function addRadarToState(
+  state: ScenarioState,
+  presetId: RadarPresetId,
+  position: GeoPoint,
+  customId?: string,
+): ScenarioState {
+  if (state.radars.length >= MAX_RADARS) {
+    return {
+      ...state,
+      interactionMode: { kind: 'idle' },
+      statusText: `MAX ${MAX_RADARS} SITES`,
+      statusTone: 'warning',
+    };
+  }
+
+  const safePos = sanitizePosition(position);
+  const id = customId ?? `${state.hotspot.id}-${presetId}-${Date.now().toString(36)}-${uniqueCounter++}`;
+  const label = nextUniqueLabel(state.radars, presetId);
+  const newRadar = createRadarFromPreset(presetId, safePos, id, { label });
+
+  return {
+    ...state,
+    radars: [...state.radars, newRadar],
+    selectedRadarId: newRadar.id,
+    interactionMode: { kind: 'idle' },
+  };
+}
+
+export function updateRadarInState(
+  state: ScenarioState,
+  radarId: string,
+  patch: RadarPatch,
+): ScenarioState {
+  let changed = false;
+  const nextRadars = state.radars.map((radar) => {
+    if (radar.id !== radarId) {
+      return radar;
+    }
+    changed = true;
+    return applyRadarPatch(radar, patch);
+  });
+
+  if (!changed) {
+    return state;
+  }
+
+  return {
+    ...state,
+    radars: nextRadars,
+  };
+}
+
+export function deleteRadarFromState(state: ScenarioState, radarId: string): ScenarioState {
+  const nextRadars = state.radars.filter((radar) => radar.id !== radarId);
+  if (nextRadars.length === state.radars.length) {
+    return state;
+  }
+
+  const nextSelectedId =
+    state.selectedRadarId === radarId ? (nextRadars[0]?.id ?? null) : state.selectedRadarId;
+  const nextMode: MapInteractionMode =
+    state.interactionMode.kind === 'reposition' && state.interactionMode.radarId === radarId
+      ? { kind: 'idle' }
+      : state.interactionMode;
+
+  return {
+    ...state,
+    radars: nextRadars,
+    selectedRadarId: nextSelectedId,
+    interactionMode: nextMode,
+  };
+}
+
+export function switchTargetToAgl(state: ScenarioState): ScenarioState {
+  if (state.target.altitudeReference === 'agl') {
+    return state;
+  }
+  return {
+    ...state,
+    target: {
+      ...state.target,
+      altitudeReference: 'agl',
+    },
+  };
+}
+
+export type StateListener = (state: ScenarioState) => void;
+
+export class ScenarioStore {
+  private state: ScenarioState;
+  private readonly listeners = new Set<StateListener>();
+
+  constructor(initialState: ScenarioState) {
+    this.state = initialState;
+  }
+
+  getState(): ScenarioState {
+    return this.state;
+  }
+
+  subscribe(listener: StateListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  setState(next: ScenarioState): void {
+    this.state = next;
+    for (const listener of this.listeners) {
+      listener(this.state);
+    }
+  }
+
+  patchState(partial: Partial<ScenarioState>): void {
+    this.setState({ ...this.state, ...partial });
+  }
+}

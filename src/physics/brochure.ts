@@ -1,4 +1,5 @@
-import type { GeoPoint, RadarSite } from '../types/domain';
+import type { ViewshedStats } from '../types/analysis';
+import type { GeoPoint, RadarSite, TargetProfile } from '../types/domain';
 import { destinationPoint, effectiveRangeKmForRcs, normalizeDegrees } from './radarMath';
 
 export interface BrochureEnvelope {
@@ -6,6 +7,13 @@ export interface BrochureEnvelope {
   readonly effectiveRangeKm: number;
   readonly isSector: boolean;
   readonly ring: readonly GeoPoint[];
+}
+
+export interface UndergroundMslHint {
+  readonly triggered: boolean;
+  readonly minSiteGroundElevM: number | null;
+  readonly targetAltitudeMsl: number;
+  readonly reason: 'zero_coverage' | 'below_terrain' | null;
 }
 
 /**
@@ -60,5 +68,113 @@ export function generateBrochureEnvelope(
     effectiveRangeKm,
     isSector,
     ring,
+  };
+}
+
+/**
+ * Computes the single-radar theoretical flat-Earth brochure area in km²
+ * accounting for RCS range scaling and optional directional sector clipping.
+ */
+export function theoreticalRadarBrochureAreaKm2(radar: RadarSite, targetRcsM2: number): number {
+  const rangeKm = effectiveRangeKmForRcs(
+    radar.refRangeKm,
+    targetRcsM2,
+    radar.maxInstrumentalRangeKm,
+  );
+  if (rangeKm <= 0) {
+    return 0;
+  }
+  const fullArea = Math.PI * rangeKm * rangeKm;
+  if (radar.sectorEnabled && radar.sectorWidthDeg < 360) {
+    const widthClamped = Math.min(360, Math.max(0, radar.sectorWidthDeg));
+    return fullArea * (widthClamped / 360);
+  }
+  return fullArea;
+}
+
+/**
+ * Computes true terrain-masked coverage as a clamped percentage [0, 100]
+ * of the theoretical flat-Earth brochure area.
+ */
+export function computeCoverageVsBrochurePct(
+  coverageAreaKm2: number,
+  brochureAreaKm2: number,
+): number {
+  if (
+    !Number.isFinite(coverageAreaKm2) ||
+    !Number.isFinite(brochureAreaKm2) ||
+    coverageAreaKm2 <= 0 ||
+    brochureAreaKm2 <= 0
+  ) {
+    return 0;
+  }
+  const pct = (coverageAreaKm2 / brochureAreaKm2) * 100;
+  return Math.min(100, Math.max(0, pct));
+}
+
+/**
+ * Detects when Target Mode = MSL places the target underground relative to
+ * enabled ground-mounted radars or yields zero terrain-masked coverage.
+ */
+export function evaluateUndergroundMslHint(
+  target: TargetProfile,
+  radars: readonly RadarSite[],
+  stats: ViewshedStats | null,
+): UndergroundMslHint {
+  if (target.altitudeReference !== 'msl' || stats === null) {
+    return {
+      triggered: false,
+      minSiteGroundElevM: null,
+      targetAltitudeMsl: target.altitudeMeters,
+      reason: null,
+    };
+  }
+
+  const enabledRadars = radars.filter((r) => r.enabled);
+  if (enabledRadars.length === 0) {
+    return {
+      triggered: false,
+      minSiteGroundElevM: null,
+      targetAltitudeMsl: target.altitudeMeters,
+      reason: null,
+    };
+  }
+
+  let minGroundElev: number | null = null;
+  for (const radar of enabledRadars) {
+    if (radar.mountReference !== 'agl') {
+      continue;
+    }
+    const elev = stats.siteGroundElevationsM[radar.id];
+    if (elev !== undefined && Number.isFinite(elev)) {
+      if (minGroundElev === null || elev < minGroundElev) {
+        minGroundElev = elev;
+      }
+    }
+  }
+
+  if (minGroundElev !== null && target.altitudeMeters <= minGroundElev) {
+    return {
+      triggered: true,
+      minSiteGroundElevM: minGroundElev,
+      targetAltitudeMsl: target.altitudeMeters,
+      reason: 'below_terrain',
+    };
+  }
+
+  if (stats.coverageAreaKm2 <= 0) {
+    return {
+      triggered: true,
+      minSiteGroundElevM: minGroundElev,
+      targetAltitudeMsl: target.altitudeMeters,
+      reason: 'zero_coverage',
+    };
+  }
+
+  return {
+    triggered: false,
+    minSiteGroundElevM: minGroundElev,
+    targetAltitudeMsl: target.altitudeMeters,
+    reason: null,
   };
 }

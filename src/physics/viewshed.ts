@@ -12,6 +12,7 @@ import {
   radarAltitudeMsl,
   targetAltitudeMsl,
 } from './radarMath';
+import { computeCoverageVsBrochurePct } from './brochure';
 import type { ElevationSampler } from './terrarium';
 
 export interface RgbaColor {
@@ -66,6 +67,9 @@ export interface RadarPolarViewshed {
   readonly maxLat: number;
   readonly minLng: number;
   readonly maxLng: number;
+  readonly sectorEnabled: boolean;
+  readonly sectorWidthDeg: number;
+  readonly sectorAzimuthDeg: number;
   readonly visibility: Uint8Array;
 }
 
@@ -88,6 +92,8 @@ export interface CompositeViewshedResult {
   readonly rgba: Uint8ClampedArray;
   readonly coverageAreaKm2: number;
   readonly overlapAreaKm2: number;
+  readonly brochureAreaKm2: number;
+  readonly coverageVsBrochurePct: number;
 }
 
 const DEFAULT_NUM_RAYS = 360;
@@ -163,6 +169,9 @@ export function computeRadarPolarViewshed(
       maxLat,
       minLng,
       maxLng,
+      sectorEnabled: radar.sectorEnabled,
+      sectorWidthDeg: radar.sectorWidthDeg,
+      sectorAzimuthDeg: radar.sectorAzimuthDeg,
       visibility,
     };
   }
@@ -220,14 +229,20 @@ export function computeRadarPolarViewshed(
     maxLat,
     minLng,
     maxLng,
+    sectorEnabled: radar.sectorEnabled,
+    sectorWidthDeg: radar.sectorWidthDeg,
+    sectorAzimuthDeg: radar.sectorAzimuthDeg,
     visibility,
   };
 }
 
 /**
- * Queries whether a geographic point is visible in a precomputed polar viewshed mask.
+ * Evaluates a geographic point against a polar viewshed mask in one pass:
+ * - 0: outside theoretical brochure envelope
+ * - 1: inside brochure envelope, terrain/horizon-masked
+ * - 2: inside brochure envelope and visible
  */
-export function samplePolarViewshed(polar: RadarPolarViewshed, point: GeoPoint): 0 | 1 {
+function evaluatePolarPoint(polar: RadarPolarViewshed, point: GeoPoint): 0 | 1 | 2 {
   if (polar.effectiveRangeM <= 0 || polar.stepMeters <= 0) {
     return 0;
   }
@@ -246,12 +261,29 @@ export function samplePolarViewshed(polar: RadarPolarViewshed, point: GeoPoint):
   }
 
   const bearing = initialBearingDeg(polar.center, point);
+  const inSector = isAzimuthInSector(
+    bearing,
+    polar.sectorAzimuthDeg,
+    polar.sectorWidthDeg,
+    polar.sectorEnabled,
+  );
+  if (!inSector) {
+    return 0;
+  }
+
   const rayIdx = Math.round((bearing / 360) * polar.numRays) % polar.numRays;
   const stepIdx = Math.min(
     polar.numSteps - 1,
     Math.max(0, Math.floor(distM / polar.stepMeters)),
   );
-  return (polar.visibility[rayIdx * polar.numSteps + stepIdx] ?? 0) === 1 ? 1 : 0;
+  return (polar.visibility[rayIdx * polar.numSteps + stepIdx] ?? 0) === 1 ? 2 : 1;
+}
+
+/**
+ * Queries whether a geographic point is visible in a precomputed polar viewshed mask.
+ */
+export function samplePolarViewshed(polar: RadarPolarViewshed, point: GeoPoint): 0 | 1 {
+  return evaluatePolarPoint(polar, point) === 2 ? 1 : 0;
 }
 
 /**
@@ -338,6 +370,8 @@ export function compositeViewsheds(
       rgba: new Uint8ClampedArray(0),
       coverageAreaKm2: 0,
       overlapAreaKm2: 0,
+      brochureAreaKm2: 0,
+      coverageVsBrochurePct: 0,
     };
   }
 
@@ -363,6 +397,7 @@ export function compositeViewsheds(
 
   let coverageAreaKm2 = 0;
   let overlapAreaKm2 = 0;
+  let brochureAreaKm2 = 0;
 
   for (let row = 0; row < height; row++) {
     if (shouldCancel && row % 32 === 0 && shouldCancel()) {
@@ -383,11 +418,21 @@ export function compositeViewsheds(
       const point = mercatorNormalizedToGeo({ x: mercX, y: mercY });
 
       let count = 0;
+      let inAnyBrochure = false;
       for (let i = 0; i < polars.length; i++) {
         const polar = polars[i];
-        if (polar && samplePolarViewshed(polar, point) === 1) {
-          count += 1;
+        if (!polar) continue;
+        const evalResult = evaluatePolarPoint(polar, point);
+        if (evalResult >= 1) {
+          inAnyBrochure = true;
+          if (evalResult === 2) {
+            count += 1;
+          }
         }
+      }
+
+      if (inAnyBrochure) {
+        brochureAreaKm2 += cellAreaKm2;
       }
 
       const idx = rowIdxOffset + col;
@@ -416,5 +461,7 @@ export function compositeViewsheds(
     rgba,
     coverageAreaKm2,
     overlapAreaKm2,
+    brochureAreaKm2,
+    coverageVsBrochurePct: computeCoverageVsBrochurePct(coverageAreaKm2, brochureAreaKm2),
   };
 }

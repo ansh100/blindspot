@@ -1,12 +1,13 @@
 import {
   Map as MapLibreMap,
+  type MapMouseEvent,
   NavigationControl,
   ScaleControl,
   setWorkerUrl,
 } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { TERRARIUM_URL_TEMPLATE } from '../physics';
-import type { HotspotPreset } from '../types';
+import type { GeoPoint, HotspotPreset } from '../types';
 
 export const OPENFREEMAP_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
 
@@ -137,6 +138,11 @@ export class MapController {
     };
   }
 
+  getCenterPoint(): GeoPoint {
+    const center = this.map.getCenter();
+    return { lat: center.lat, lng: center.lng };
+  }
+
   isTerrain3D(): boolean {
     return this.terrain3d;
   }
@@ -165,6 +171,10 @@ export class MapController {
     }
   }
 
+  setCrosshairCursor(active: boolean): void {
+    this.map.getCanvas().style.cursor = active ? 'crosshair' : '';
+  }
+
   flyToHotspot(hotspot: HotspotPreset): void {
     this.map.flyTo({
       center: [hotspot.camera.center[0], hotspot.camera.center[1]],
@@ -173,6 +183,26 @@ export class MapController {
       duration: 1100,
       essential: true,
     });
+  }
+
+  flyToPoint(point: GeoPoint, zoom?: number): void {
+    this.map.flyTo({
+      center: [point.lng, point.lat],
+      zoom: zoom ?? Math.max(this.map.getZoom(), 7.5),
+      pitch: this.terrain3d ? 55 : 0,
+      duration: 950,
+      essential: true,
+    });
+  }
+
+  onMapClick(listener: (point: GeoPoint) => void): () => void {
+    const handler = (event: MapMouseEvent): void => {
+      listener({ lat: event.lngLat.lat, lng: event.lngLat.lng });
+    };
+    this.map.on('click', handler);
+    return () => {
+      this.map.off('click', handler);
+    };
   }
 
   onViewChange(listener: (view: CameraViewState) => void): () => void {

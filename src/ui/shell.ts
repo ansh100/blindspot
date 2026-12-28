@@ -1,23 +1,23 @@
 import {
   MAX_ALTITUDE_M,
   MIN_ALTITUDE_M,
-  RADAR_PRESETS,
   RCS_PRESETS,
   THREAT_PRESETS,
 } from '../data';
 import type { CameraViewState } from '../map/mapController';
-import { effectiveRangeKmForRcs } from '../physics';
+import { evaluateUndergroundMslHint } from '../physics';
+import type { RadarPatch, ScenarioState } from '../state/store';
 import type {
   AltitudeReference,
   HotspotId,
   HotspotPreset,
   MobileSheetSnap,
-  RadarSite,
+  RadarPresetId,
   TargetProfile,
   UiTab,
   ViewshedQuality,
-  ViewshedStats,
 } from '../types';
+import { RadarPanel } from './radarPanel';
 import { TopBar } from './topBar';
 
 const TAB_ITEMS: readonly { readonly id: UiTab; readonly label: string }[] = [
@@ -53,24 +53,23 @@ function formatAltitudeShort(meters: number): string {
   return meters >= 1000 ? `${(meters / 1000).toFixed(meters % 1000 === 0 ? 0 : 1)}km` : `${meters}m`;
 }
 
-export interface TacticalShellState {
-  readonly hotspot: HotspotPreset;
-  readonly radars: readonly RadarSite[];
-  readonly target: TargetProfile;
-  readonly showBrochure: boolean;
-  readonly terrain3d: boolean;
-  readonly selectedRadarId: string | null;
-  readonly stats: ViewshedStats | null;
-  readonly statusText: string;
-  readonly statusTone: 'neutral' | 'computing' | 'warning';
-}
-
 export interface TacticalShellCallbacks {
   readonly onSelectHotspot: (hotspotId: HotspotId) => void;
   readonly onTargetChange: (target: TargetProfile, quality: ViewshedQuality) => void;
   readonly onToggleBrochure: () => void;
   readonly onToggle3D: () => void;
+  readonly onStartPlaceRadar: (presetId: RadarPresetId) => void;
+  readonly onStartReposition: (radarId: string) => void;
   readonly onSelectRadar: (radarId: string) => void;
+  readonly onCenterRadar: (radarId: string) => void;
+  readonly onUpdateRadar: (
+    radarId: string,
+    patch: RadarPatch,
+    quality: ViewshedQuality,
+    skipPreviewRebuild?: boolean,
+  ) => void;
+  readonly onDeleteRadar: (radarId: string) => void;
+  readonly onSwitchToAgl: () => void;
 }
 
 interface TargetControlRefs {
@@ -82,6 +81,9 @@ interface TargetControlRefs {
   readonly rcsMultEl: HTMLElement;
   readonly rcsBtns: Map<string, HTMLButtonElement>;
   readonly brochureToggleBtn: HTMLButtonElement;
+  readonly mythHeadlineEl: HTMLElement;
+  readonly mslHintWrapEl: HTMLElement;
+  readonly mslHintTextEl: HTMLElement;
   readonly coverageStatEl: HTMLElement;
   readonly overlapStatEl: HTMLElement;
 }
@@ -93,14 +95,17 @@ export class TacticalShell {
   private readonly desktopContent: HTMLElement;
   private readonly mobileSheet: HTMLElement;
   private readonly sheetHandle: HTMLButtonElement;
+  private readonly sheetStateLabel: HTMLElement;
   private readonly mobilePeekTitle: HTMLElement;
   private readonly mobilePeekMeta: HTMLElement;
   private readonly mobileTabButtons = new Map<UiTab, HTMLButtonElement>();
   private readonly mobileContent: HTMLElement;
   private readonly telemetryEl: HTMLElement;
   private readonly callbacks: TacticalShellCallbacks;
+  private readonly desktopRadarPanel: RadarPanel;
+  private readonly mobileRadarPanel: RadarPanel;
 
-  private state: TacticalShellState;
+  private state: ScenarioState;
   private activeTab: UiTab = 'radars';
   private desktopExpanded = true;
   private mobileSnap: MobileSheetSnap = 'collapsed';
@@ -115,18 +120,37 @@ export class TacticalShell {
   constructor(
     root: HTMLElement,
     hotspots: readonly HotspotPreset[],
-    initialState: TacticalShellState,
+    initialState: ScenarioState,
     callbacks: TacticalShellCallbacks,
+    searchToggleBtn?: HTMLButtonElement,
   ) {
     this.state = initialState;
     this.callbacks = callbacks;
 
-    this.topBar = new TopBar(hotspots, initialState.hotspot.id, {
-      onSelectHotspot: (id) => callbacks.onSelectHotspot(id),
-      onToggleSidebar: () => this.toggleDesktopSidebar(),
-      onToggleBrochure: () => callbacks.onToggleBrochure(),
-      onToggle3D: () => callbacks.onToggle3D(),
-    });
+    const radarCallbacks = {
+      onStartPlaceRadar: callbacks.onStartPlaceRadar,
+      onStartReposition: callbacks.onStartReposition,
+      onSelectRadar: callbacks.onSelectRadar,
+      onCenterRadar: callbacks.onCenterRadar,
+      onUpdateRadar: callbacks.onUpdateRadar,
+      onDeleteRadar: callbacks.onDeleteRadar,
+      onSwitchToAgl: callbacks.onSwitchToAgl,
+    };
+
+    this.desktopRadarPanel = new RadarPanel('desktop', radarCallbacks);
+    this.mobileRadarPanel = new RadarPanel('mobile', radarCallbacks);
+
+    this.topBar = new TopBar(
+      hotspots,
+      initialState.hotspot.id,
+      {
+        onSelectHotspot: (id) => callbacks.onSelectHotspot(id),
+        onToggleSidebar: () => this.toggleDesktopSidebar(),
+        onToggleBrochure: () => callbacks.onToggleBrochure(),
+        onToggle3D: () => callbacks.onToggle3D(),
+      },
+      searchToggleBtn,
+    );
     root.append(this.topBar.element, this.topBar.controlsBar);
 
     this.desktopDrawer = document.createElement('aside');
@@ -186,16 +210,16 @@ export class TacticalShell {
 
     peekLeft.append(this.mobilePeekTitle, this.mobilePeekMeta);
 
-    const peekAction = document.createElement('span');
-    peekAction.id = 'sheet-state-label';
-    peekAction.className =
+    this.sheetStateLabel = document.createElement('span');
+    this.sheetStateLabel.id = 'sheet-state-label';
+    this.sheetStateLabel.className =
       'text-[10px] font-medium uppercase tracking-wider text-emerald-300 bg-emerald-500/12 border border-emerald-500/30 rounded-md px-2 py-1 shrink-0';
-    peekAction.textContent = 'Expand';
+    this.sheetStateLabel.textContent = 'Expand';
 
-    peekRow.append(peekLeft, peekAction);
+    peekRow.append(peekLeft, this.sheetStateLabel);
     this.sheetHandle.append(grip, peekRow);
 
-    this.bindSheetGestures(peekAction);
+    this.bindSheetGestures();
 
     const mobileTabs = this.buildTabBar('mobile', this.mobileTabButtons);
     this.mobileContent = document.createElement('div');
@@ -256,22 +280,27 @@ export class TacticalShell {
     }
   }
 
-  private bindSheetGestures(stateLabelEl: HTMLElement): void {
-    const updateLabel = (): void => {
-      stateLabelEl.textContent =
-        this.mobileSnap === 'collapsed'
-          ? 'Expand'
-          : this.mobileSnap === 'half'
-            ? 'Full'
-            : 'Hide';
-    };
+  private setMobileSnap(snap: MobileSheetSnap): void {
+    this.mobileSnap = snap;
+    this.mobileSheet.dataset['snap'] = snap;
+    this.sheetStateLabel.textContent =
+      snap === 'collapsed' ? 'Expand' : snap === 'half' ? 'Full' : 'Hide';
+  }
 
-    const applySnap = (snap: MobileSheetSnap): void => {
-      this.mobileSnap = snap;
-      this.mobileSheet.dataset['snap'] = snap;
-      updateLabel();
-    };
+  collapseMobileSheet(): void {
+    this.setMobileSnap('collapsed');
+  }
 
+  focusRadarEditor(): void {
+    if (this.activeTab !== 'radars') {
+      this.setActiveTab('radars');
+    }
+    if (!this.desktopExpanded && window.matchMedia('(min-width: 768px)').matches) {
+      this.toggleDesktopSidebar();
+    }
+  }
+
+  private bindSheetGestures(): void {
     this.sheetHandle.addEventListener('pointerdown', (event: PointerEvent) => {
       this.isDragging = true;
       this.dragMoved = false;
@@ -299,20 +328,20 @@ export class TacticalShell {
       if (!this.dragMoved) {
         const idx = SNAP_ORDER.indexOf(this.mobileSnap);
         const nextSnap = SNAP_ORDER[(idx + 1) % SNAP_ORDER.length] ?? 'collapsed';
-        applySnap(nextSnap);
+        this.setMobileSnap(nextSnap);
         return;
       }
 
       if (deltaY < -45) {
-        applySnap(this.mobileSnap === 'collapsed' ? 'half' : 'expanded');
+        this.setMobileSnap(this.mobileSnap === 'collapsed' ? 'half' : 'expanded');
       } else if (deltaY > 45) {
-        applySnap(this.mobileSnap === 'expanded' ? 'half' : 'collapsed');
+        this.setMobileSnap(this.mobileSnap === 'expanded' ? 'half' : 'collapsed');
       }
     };
 
     this.sheetHandle.addEventListener('pointerup', finishDrag);
     this.sheetHandle.addEventListener('pointercancel', finishDrag);
-    updateLabel();
+    this.setMobileSnap(this.mobileSnap);
   }
 
   private syncTopBar(): void {
@@ -324,32 +353,50 @@ export class TacticalShell {
 
   private updatePeekMeta(): void {
     const activeCount = this.state.radars.filter((r) => r.enabled).length;
+    const pctPart = this.state.stats
+      ? ` · ${this.state.stats.coverageVsBrochurePct.toFixed(1)}%`
+      : '';
     this.mobilePeekTitle.textContent = this.state.hotspot.name;
     this.mobilePeekMeta.textContent =
-      `${activeCount} sites · ${this.state.target.altitudeMeters.toLocaleString()}m ${this.state.target.altitudeReference.toUpperCase()} · ${this.state.target.rcsM2} m²`;
+      `${activeCount} sites · ${this.state.target.altitudeMeters.toLocaleString()}m ${this.state.target.altitudeReference.toUpperCase()}${pctPart}`;
   }
 
-  updateState(next: TacticalShellState, options?: { readonly skipRebuild?: boolean }): void {
-    const prevHotspotId = this.state.hotspot.id;
+  updateState(next: ScenarioState, options?: { readonly forceRebuild?: boolean }): void {
     this.state = next;
     this.syncTopBar();
     this.updatePeekMeta();
 
-    const canPatchTarget =
-      this.activeTab === 'target' &&
-      prevHotspotId === next.hotspot.id &&
-      this.desktopTargetRefs !== null &&
-      this.mobileTargetRefs !== null;
-
-    if (options?.skipRebuild && canPatchTarget) {
-      this.patchTargetRefs(this.desktopTargetRefs!);
-      this.patchTargetRefs(this.mobileTargetRefs!);
+    if (this.activeTab === 'radars') {
+      const panelState = {
+        radars: next.radars,
+        target: next.target,
+        selectedRadarId: next.selectedRadarId,
+        interactionMode: next.interactionMode,
+        stats: next.stats,
+      };
+      this.desktopRadarPanel.renderOrPatch(
+        this.desktopContent,
+        this.buildTheaterHeader(),
+        panelState,
+        options?.forceRebuild ?? false,
+      );
+      this.mobileRadarPanel.renderOrPatch(
+        this.mobileContent,
+        this.buildTheaterHeader(),
+        panelState,
+        options?.forceRebuild ?? false,
+      );
       return;
     }
 
-    if (canPatchTarget) {
-      this.patchTargetRefs(this.desktopTargetRefs!);
-      this.patchTargetRefs(this.mobileTargetRefs!);
+    if (
+      this.activeTab === 'target' &&
+      !options?.forceRebuild &&
+      this.desktopTargetRefs !== null &&
+      this.mobileTargetRefs !== null
+    ) {
+      this.patchTargetRefs(this.desktopTargetRefs);
+      this.patchTargetRefs(this.mobileTargetRefs);
       return;
     }
 
@@ -379,6 +426,29 @@ export class TacticalShell {
     this.desktopTargetRefs = null;
     this.mobileTargetRefs = null;
 
+    if (this.activeTab === 'radars') {
+      const panelState = {
+        radars: this.state.radars,
+        target: this.state.target,
+        selectedRadarId: this.state.selectedRadarId,
+        interactionMode: this.state.interactionMode,
+        stats: this.state.stats,
+      };
+      this.desktopRadarPanel.renderOrPatch(
+        this.desktopContent,
+        this.buildTheaterHeader(),
+        panelState,
+        true,
+      );
+      this.mobileRadarPanel.renderOrPatch(
+        this.mobileContent,
+        this.buildTheaterHeader(),
+        panelState,
+        true,
+      );
+      return;
+    }
+
     if (this.activeTab === 'target') {
       const desktopBuilt = this.buildTargetPanel('desktop');
       const mobileBuilt = this.buildTargetPanel('mobile');
@@ -391,8 +461,8 @@ export class TacticalShell {
       return;
     }
 
-    this.desktopContent.replaceChildren(this.buildStaticTabContent());
-    this.mobileContent.replaceChildren(this.buildStaticTabContent());
+    this.desktopContent.replaceChildren(this.buildAttackTabContent());
+    this.mobileContent.replaceChildren(this.buildAttackTabContent());
   }
 
   private buildTheaterHeader(): HTMLElement {
@@ -416,165 +486,11 @@ export class TacticalShell {
     return theater;
   }
 
-  private buildLegendStrip(): HTMLElement {
-    const strip = document.createElement('div');
-    strip.className =
-      'flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl bg-slate-900/55 border border-slate-700/40 px-3 py-2 text-[10px] text-slate-300';
-
-    const items: readonly { readonly label: string; readonly color: string; readonly dashed?: boolean }[] = [
-      { label: '1 Radar', color: '#10b981' },
-      { label: '2 Overlap', color: '#22d3ee' },
-      { label: '3+ Overlap', color: '#f59e0b' },
-      { label: 'Brochure', color: '#ef4444', dashed: true },
-    ];
-
-    for (const item of items) {
-      const chip = document.createElement('span');
-      chip.className = 'inline-flex items-center gap-1.5';
-      const swatch = document.createElement('span');
-      if (item.dashed) {
-        swatch.className = 'w-3 h-0 border-t-2 border-dashed';
-        swatch.style.borderColor = item.color;
-      } else {
-        swatch.className = 'w-2.5 h-2.5 rounded-sm';
-        swatch.style.backgroundColor = item.color;
-      }
-      const text = document.createElement('span');
-      text.textContent = item.label;
-      chip.append(swatch, text);
-      strip.append(chip);
-    }
-
-    return strip;
-  }
-
-  private buildStaticTabContent(): DocumentFragment {
+  private buildAttackTabContent(): DocumentFragment {
     const frag = document.createDocumentFragment();
     frag.append(this.buildTheaterHeader());
 
-    const { radars, target, stats, selectedRadarId, hotspot } = this.state;
-
-    if (this.activeTab === 'radars') {
-      const section = document.createElement('section');
-      section.className = 'space-y-2.5';
-
-      section.append(this.buildLegendStrip());
-
-      if (stats) {
-        const areaGrid = document.createElement('div');
-        areaGrid.className = 'grid grid-cols-2 gap-2';
-        areaGrid.append(
-          this.createStatBox(
-            'TERRAIN COVERAGE',
-            `${stats.coverageAreaKm2.toLocaleString()} km²`,
-            `DEM z${stats.demZoom} · ${stats.computeTimeMs}ms`,
-          ),
-          this.createStatBox(
-            'MULTI-RADAR OVERLAP',
-            `${stats.overlapAreaKm2.toLocaleString()} km²`,
-            stats.tileErrors > 0 ? `${stats.tileErrors} TILE ERR` : `${stats.tilesCached + stats.tilesFetched} TILES`,
-          ),
-        );
-        section.append(areaGrid);
-      }
-
-      const heading = document.createElement('div');
-      heading.className = 'flex items-center justify-between pt-1';
-      const title = document.createElement('span');
-      title.className = 'text-[11px] font-semibold uppercase tracking-wider text-slate-300';
-      title.textContent = 'Deployed Sites';
-      const count = document.createElement('span');
-      count.className = 'font-mono-tabular text-[11px] text-emerald-400';
-      count.textContent = `${radars.filter((r) => r.enabled).length} ACTIVE`;
-      heading.append(title, count);
-
-      const list = document.createElement('div');
-      list.className = 'space-y-2';
-
-      for (const radar of radars) {
-        const preset = RADAR_PRESETS[radar.presetId];
-        const effRangeKm = Math.round(
-          effectiveRangeKmForRcs(radar.refRangeKm, target.rcsM2, radar.maxInstrumentalRangeKm),
-        );
-        const isSelected = radar.id === selectedRadarId;
-        const groundElev = stats?.siteGroundElevationsM[radar.id];
-
-        const card = document.createElement('button');
-        card.type = 'button';
-        card.className = isSelected
-          ? 'w-full text-left rounded-xl bg-slate-900/80 border border-cyan-500/60 p-3 space-y-2 transition-colors cursor-pointer'
-          : 'w-full text-left rounded-xl bg-slate-900/65 border border-slate-700/40 hover:border-slate-500/60 p-3 space-y-2 transition-colors cursor-pointer';
-        card.addEventListener('click', () => {
-          this.callbacks.onSelectRadar(radar.id);
-        });
-
-        const top = document.createElement('div');
-        top.className = 'flex items-start justify-between gap-2';
-
-        const nameBlock = document.createElement('div');
-        nameBlock.className = 'min-w-0';
-        const siteLabel = document.createElement('div');
-        siteLabel.className = 'text-xs font-semibold text-slate-100 truncate';
-        siteLabel.textContent = radar.label;
-        const presetName = document.createElement('div');
-        presetName.className = 'text-[11px] text-slate-400 truncate';
-        presetName.textContent = preset.name;
-        nameBlock.append(siteLabel, presetName);
-
-        const rangeBadge = document.createElement('span');
-        rangeBadge.className =
-          'font-mono-tabular text-[11px] font-medium text-emerald-300 bg-emerald-500/12 px-2 py-0.5 rounded-md shrink-0';
-        rangeBadge.textContent = `${effRangeKm} km eff`;
-        top.append(nameBlock, rangeBadge);
-
-        const meta = document.createElement('div');
-        meta.className =
-          'flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono-tabular text-slate-400';
-
-        const coords = document.createElement('span');
-        coords.textContent = `${formatCoord(radar.position.lat, 'N', 'S')} ${formatCoord(radar.position.lng, 'E', 'W')}`;
-        meta.append(coords);
-
-        const elevEl = document.createElement('span');
-        elevEl.className = radar.mountReference === 'msl' ? 'text-amber-300' : 'text-emerald-300';
-        elevEl.textContent =
-          radar.mountReference === 'msl'
-            ? `${radar.mountHeightMeters.toLocaleString()}m MSL`
-            : groundElev !== undefined
-              ? `${groundElev.toLocaleString()}m DEM`
-              : 'DEM …';
-        meta.append(elevEl);
-
-        if (radar.mastExtended40V6M) {
-          const mast = document.createElement('span');
-          mast.className = 'text-amber-300';
-          mast.textContent = '40V6M 40m';
-          meta.append(mast);
-        }
-
-        if (radar.sectorEnabled && radar.sectorWidthDeg < 360) {
-          const sector = document.createElement('span');
-          sector.className = 'text-cyan-300';
-          sector.textContent = `${radar.sectorWidthDeg}° @ ${radar.sectorAzimuthDeg}°`;
-          meta.append(sector);
-        }
-
-        card.append(top, meta);
-        list.append(card);
-      }
-
-      const note = document.createElement('p');
-      note.className = 'text-[11px] text-slate-500 leading-relaxed pt-1';
-      note.textContent =
-        'Drag any marker on the map to recompute terrain shadows in real time. Full radar CRUD, 40V6M mast & sector controls arrive in Milestone 4.';
-
-      section.append(heading, list, note);
-      frag.append(section);
-      return frag;
-    }
-
-    // Attack tab (Milestone 5 preview)
-    const threat = THREAT_PRESETS[hotspot.defaultThreatId];
+    const threat = THREAT_PRESETS[this.state.hotspot.defaultThreatId];
     const section = document.createElement('section');
     section.className = 'space-y-3';
 
@@ -582,7 +498,7 @@ export class TacticalShell {
     grid.className = 'grid grid-cols-2 gap-2.5';
     grid.append(
       this.createStatBox('THREAT PROFILE', threat.shortName, `${threat.speedKmh} km/h`),
-      this.createStatBox('SAMPLE ROUTE', `${hotspot.sampleWaypoints.length} WPT`, 'READY'),
+      this.createStatBox('SAMPLE ROUTE', `${this.state.hotspot.sampleWaypoints.length} WPT`, 'READY'),
     );
 
     const descEl = document.createElement('p');
@@ -609,6 +525,35 @@ export class TacticalShell {
     const section = document.createElement('section');
     section.className = 'space-y-4';
 
+    // Myth vs. Reality compact banner
+    const mythCard = document.createElement('div');
+    mythCard.className = 'rounded-xl bg-slate-900/75 border border-slate-700/50 px-3 py-2 flex items-center justify-between gap-2';
+    const mythLabel = document.createElement('span');
+    mythLabel.className = 'text-[10px] font-semibold uppercase tracking-wider text-slate-400';
+    mythLabel.textContent = 'Reality vs. Brochure';
+    const mythHeadlineEl = document.createElement('span');
+    mythHeadlineEl.id = `${scope}-target-myth-metric`;
+    mythHeadlineEl.className = 'font-mono-tabular text-xs font-semibold text-emerald-300';
+    mythCard.append(mythLabel, mythHeadlineEl);
+
+    // Underground MSL hint banner
+    const mslHintWrapEl = document.createElement('div');
+    mslHintWrapEl.id = `${scope}-target-msl-hint`;
+    mslHintWrapEl.hidden = true;
+    mslHintWrapEl.className = 'rounded-xl bg-amber-500/12 border border-amber-500/45 p-3 space-y-2';
+    const mslHintTextEl = document.createElement('p');
+    mslHintTextEl.className = 'text-[11px] leading-relaxed text-amber-200';
+    const switchAglBtn = document.createElement('button');
+    switchAglBtn.id = `${scope}-target-switch-agl-btn`;
+    switchAglBtn.type = 'button';
+    switchAglBtn.textContent = 'Switch to AGL';
+    switchAglBtn.className =
+      'w-full min-h-[40px] rounded-lg text-xs font-semibold bg-amber-500/20 text-amber-100 border border-amber-400/50 hover:bg-amber-500/30 cursor-pointer';
+    switchAglBtn.addEventListener('click', () => {
+      this.callbacks.onSwitchToAgl();
+    });
+    mslHintWrapEl.append(mslHintTextEl, switchAglBtn);
+
     // Altitude slider header
     const altHeader = document.createElement('div');
     altHeader.className = 'flex items-baseline justify-between';
@@ -621,7 +566,6 @@ export class TacticalShell {
     altValueEl.className = 'font-mono-tabular text-sm font-semibold text-emerald-300';
     altHeader.append(altLabel, altValueEl);
 
-    // Slider (logarithmic mapping for precision below 500 m)
     const altSliderEl = document.createElement('input');
     altSliderEl.id = `${scope}-alt-slider`;
     altSliderEl.type = 'range';
@@ -633,13 +577,12 @@ export class TacticalShell {
     altSliderEl.addEventListener('input', () => {
       const nextAlt = sliderPosToAltitude(Number(altSliderEl.value));
       const now = performance.now();
-      const shouldEmit = now - this.lastSliderEmitMs >= 85;
-      if (shouldEmit) {
+      if (now - this.lastSliderEmitMs >= 80) {
         this.lastSliderEmitMs = now;
       }
       this.callbacks.onTargetChange(
         { ...this.state.target, altitudeMeters: nextAlt },
-        shouldEmit ? 'preview' : 'preview',
+        'preview',
       );
     });
 
@@ -651,7 +594,6 @@ export class TacticalShell {
       );
     });
 
-    // Quick altitude presets
     const quickRow = document.createElement('div');
     quickRow.className = 'grid grid-cols-5 gap-1.5';
     const quickAltBtns = new Map<number, HTMLButtonElement>();
@@ -743,7 +685,6 @@ export class TacticalShell {
     }
     rcsBlock.append(rcsHeader, rcsGrid);
 
-    // Brochure ring toggle synced with top controls bar
     const brochureToggleBtn = document.createElement('button');
     brochureToggleBtn.id = `${scope}-brochure-toggle`;
     brochureToggleBtn.type = 'button';
@@ -751,7 +692,6 @@ export class TacticalShell {
       this.callbacks.onToggleBrochure();
     });
 
-    // Live coverage stats
     const statsGrid = document.createElement('div');
     statsGrid.className = 'grid grid-cols-2 gap-2';
     const covBox = this.createStatBox('COVERAGE AREA', '—', 'TERRAIN MASKED');
@@ -760,7 +700,15 @@ export class TacticalShell {
     const overlapStatEl = ovBox.querySelector('.stat-val') as HTMLElement;
     statsGrid.append(covBox, ovBox);
 
-    section.append(altBlock, refBlock, rcsBlock, brochureToggleBtn, statsGrid);
+    section.append(
+      mythCard,
+      mslHintWrapEl,
+      altBlock,
+      refBlock,
+      rcsBlock,
+      brochureToggleBtn,
+      statsGrid,
+    );
     frag.append(section);
 
     return {
@@ -774,6 +722,9 @@ export class TacticalShell {
         rcsMultEl,
         rcsBtns,
         brochureToggleBtn,
+        mythHeadlineEl,
+        mslHintWrapEl,
+        mslHintTextEl,
         coverageStatEl,
         overlapStatEl,
       },
@@ -781,7 +732,21 @@ export class TacticalShell {
   }
 
   private patchTargetRefs(refs: TargetControlRefs): void {
-    const { target, showBrochure, stats } = this.state;
+    const { radars, target, showBrochure, stats } = this.state;
+
+    refs.mythHeadlineEl.textContent = stats
+      ? `${stats.coverageAreaKm2.toLocaleString()} km² · ${stats.coverageVsBrochurePct.toFixed(1)}%`
+      : '—';
+
+    const hint = evaluateUndergroundMslHint(target, radars, stats);
+    refs.mslHintWrapEl.hidden = !hint.triggered;
+    if (hint.triggered) {
+      const elevSuffix =
+        hint.minSiteGroundElevM !== null
+          ? ` (sites ≥ ${hint.minSiteGroundElevM.toLocaleString()} m)`
+          : '';
+      refs.mslHintTextEl.textContent = `Target MSL (${hint.targetAltitudeMsl.toLocaleString()} m) is below local terrain elevation${elevSuffix} — switch to AGL for terrain-following flight.`;
+    }
 
     refs.altValueEl.textContent = `${target.altitudeMeters.toLocaleString()} m ${target.altitudeReference.toUpperCase()}`;
     const desiredPos = String(altitudeToSliderPos(target.altitudeMeters));

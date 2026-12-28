@@ -12,6 +12,7 @@ interface MarkerRecord {
   readonly labelEl: HTMLElement;
   readonly elevEl: HTMLElement;
   readonly dotEl: HTMLElement;
+  readonly tickEl: HTMLElement;
   wasDragged: boolean;
   lastDragEmitMs: number;
 }
@@ -27,7 +28,8 @@ function formatElevationBadge(radar: RadarSite, groundElevM: number | undefined)
 }
 
 /**
- * Renders draggable, clickable tactical radar site markers with live DEM elevation badges.
+ * Renders draggable, clickable tactical radar site markers with live DEM elevation badges
+ * and directional boresight ticks for sector radars.
  */
 export class MarkerLayer {
   private readonly map: MapLibreMap;
@@ -71,9 +73,17 @@ export class MarkerLayer {
       const isSelected = radar.id === this.selectedRadarId;
       record.root.dataset['selected'] = isSelected ? 'true' : 'false';
       record.root.dataset['enabled'] = radar.enabled ? 'true' : 'false';
+      record.root.setAttribute('aria-label', `${radar.label} radar site`);
       record.labelEl.textContent = radar.label;
       record.elevEl.textContent = formatElevationBadge(radar, this.elevations[radar.id]);
       record.dotEl.dataset['category'] = radar.presetId === 'awacs' ? 'airborne' : 'ground';
+
+      if (radar.sectorEnabled && radar.sectorWidthDeg < 360) {
+        record.tickEl.style.display = 'block';
+        record.tickEl.style.transform = `rotate(${radar.sectorAzimuthDeg}deg)`;
+      } else {
+        record.tickEl.style.display = 'none';
+      }
     }
   }
 
@@ -103,11 +113,14 @@ export class MarkerLayer {
     const ringEl = document.createElement('span');
     ringEl.className = 'radar-marker-ring';
 
+    const tickEl = document.createElement('span');
+    tickEl.className = 'radar-marker-tick';
+
     const dotEl = document.createElement('span');
     dotEl.className = 'radar-marker-dot';
     dotEl.dataset['category'] = radar.presetId === 'awacs' ? 'airborne' : 'ground';
 
-    hitTarget.append(ringEl, dotEl);
+    hitTarget.append(ringEl, tickEl, dotEl);
     root.append(pill, hitTarget);
 
     const marker = new Marker({
@@ -124,6 +137,7 @@ export class MarkerLayer {
       labelEl,
       elevEl,
       dotEl,
+      tickEl,
       wasDragged: false,
       lastDragEmitMs: 0,
     };

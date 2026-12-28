@@ -22,6 +22,7 @@ export class TopBar {
     hotspots: readonly HotspotPreset[],
     initialHotspotId: HotspotId,
     callbacks: TopBarCallbacks,
+    searchToggleBtn?: HTMLButtonElement,
   ) {
     this.element = document.createElement('header');
     this.element.id = 'top-bar';
@@ -156,7 +157,11 @@ export class TopBar {
       'tactical-surface pointer-events-auto font-mono-tabular flex items-center h-9 px-2.5 rounded-lg text-[10px] text-slate-300 shadow-lg shadow-black/40 whitespace-nowrap';
     this.statusPill.textContent = 'DEM READY';
 
-    this.controlsBar.append(this.brochureBtn, this.terrain3dBtn, this.statusPill);
+    if (searchToggleBtn) {
+      this.controlsBar.append(this.brochureBtn, this.terrain3dBtn, searchToggleBtn, this.statusPill);
+    } else {
+      this.controlsBar.append(this.brochureBtn, this.terrain3dBtn, this.statusPill);
+    }
 
     this.setActiveHotspot(initialHotspotId);
     this.setBrochureActive(true);

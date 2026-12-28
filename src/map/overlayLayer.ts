@@ -1,9 +1,12 @@
-import type { ImageSource, GeoJSONSource, Map as MapLibreMap, MapSourceDataEvent } from 'maplibre-gl';
-import { generateBrochureEnvelope } from '../physics';
+import type { GeoJSONSource, ImageSource, Map as MapLibreMap, MapSourceDataEvent } from 'maplibre-gl';
+import { destinationPoint, effectiveRangeKmForRcs, generateBrochureEnvelope } from '../physics';
 import type { OverlayCorners, RadarSite } from '../types';
 
 const VIEWSHED_SOURCE_ID = 'blindspot-viewshed-source';
 const VIEWSHED_LAYER_ID = 'blindspot-viewshed-layer';
+const SECTOR_PREVIEW_SOURCE_ID = 'blindspot-sector-preview-source';
+const SECTOR_PREVIEW_FILL_LAYER_ID = 'blindspot-sector-preview-fill';
+const SECTOR_PREVIEW_LINE_LAYER_ID = 'blindspot-sector-preview-line';
 const BROCHURE_SOURCE_ID = 'blindspot-brochure-source';
 const BROCHURE_LAYER_ID = 'blindspot-brochure-layer';
 
@@ -19,6 +22,12 @@ interface PendingBrochure {
   readonly targetRcsM2: number;
 }
 
+interface PendingSectorPreview {
+  readonly radars: readonly RadarSite[];
+  readonly targetRcsM2: number;
+  readonly selectedRadarId: string | null;
+}
+
 interface LineFeature {
   readonly type: 'Feature';
   readonly properties: { readonly radarId: string; readonly isSector: boolean };
@@ -31,6 +40,29 @@ interface LineFeature {
 interface LineFeatureCollection {
   readonly type: 'FeatureCollection';
   readonly features: LineFeature[];
+}
+
+interface SectorFeature {
+  readonly type: 'Feature';
+  readonly properties: {
+    readonly radarId: string;
+    readonly selected: boolean;
+    readonly role: 'wedge' | 'boresight';
+  };
+  readonly geometry:
+    | {
+        readonly type: 'Polygon';
+        readonly coordinates: [number, number][][];
+      }
+    | {
+        readonly type: 'LineString';
+        readonly coordinates: [number, number][];
+      };
+}
+
+interface SectorFeatureCollection {
+  readonly type: 'FeatureCollection';
+  readonly features: SectorFeature[];
 }
 
 function buildBrochureGeoJson(
@@ -61,8 +93,56 @@ function buildBrochureGeoJson(
   return { type: 'FeatureCollection', features };
 }
 
+function buildSectorPreviewGeoJson(
+  radars: readonly RadarSite[],
+  targetRcsM2: number,
+  selectedRadarId: string | null,
+): SectorFeatureCollection {
+  const features: SectorFeature[] = [];
+  for (const radar of radars) {
+    if (!radar.enabled || !radar.sectorEnabled || radar.sectorWidthDeg >= 360) {
+      continue;
+    }
+    const envelope = generateBrochureEnvelope(radar, targetRcsM2, 96);
+    if (envelope.ring.length < 4) {
+      continue;
+    }
+    const selected = radar.id === selectedRadarId;
+    features.push({
+      type: 'Feature',
+      properties: { radarId: radar.id, selected, role: 'wedge' },
+      geometry: {
+        type: 'Polygon',
+        coordinates: [envelope.ring.map((pt) => [pt.lng, pt.lat])],
+      },
+    });
+
+    const effKm = effectiveRangeKmForRcs(
+      radar.refRangeKm,
+      targetRcsM2,
+      radar.maxInstrumentalRangeKm,
+    );
+    if (effKm > 0) {
+      const tip = destinationPoint(radar.position, radar.sectorAzimuthDeg, effKm * 1000);
+      features.push({
+        type: 'Feature',
+        properties: { radarId: radar.id, selected, role: 'boresight' },
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [radar.position.lng, radar.position.lat],
+            [tip.lng, tip.lat],
+          ],
+        },
+      });
+    }
+  }
+  return { type: 'FeatureCollection', features };
+}
+
 /**
- * Manages the MapLibre viewshed image overlay and dashed red Brochure Range rings.
+ * Manages the MapLibre viewshed image overlay, live directional sector wedge previews,
+ * and dashed red Brochure Range rings.
  *
  * iOS Safari memory-leak protection:
  * Encodes each composited RGBA buffer to a PNG Blob Object URL on a single reusable
@@ -81,6 +161,7 @@ export class OverlayLayer {
   private brochureVisible = true;
   private pendingViewshed: PendingViewshed | null = null;
   private pendingBrochure: PendingBrochure | null = null;
+  private pendingSectorPreview: PendingSectorPreview | null = null;
   private destroyed = false;
 
   private readonly handleSourceData = (event: MapSourceDataEvent): void => {
@@ -114,7 +195,14 @@ export class OverlayLayer {
       return;
     }
     this.styleReady = true;
+    this.ensureSectorPreviewLayers();
     this.ensureBrochureLayer();
+
+    if (this.pendingSectorPreview) {
+      const next = this.pendingSectorPreview;
+      this.pendingSectorPreview = null;
+      this.applySectorPreview(next.radars, next.targetRcsM2, next.selectedRadarId);
+    }
 
     if (this.pendingBrochure) {
       const next = this.pendingBrochure;
@@ -132,6 +220,48 @@ export class OverlayLayer {
   private firstSymbolLayerId(): string | undefined {
     const style = this.map.getStyle();
     return style.layers.find((layer) => layer.type === 'symbol')?.id;
+  }
+
+  private ensureSectorPreviewLayers(): void {
+    const beforeId = this.firstSymbolLayerId();
+    if (!this.map.getSource(SECTOR_PREVIEW_SOURCE_ID)) {
+      this.map.addSource(SECTOR_PREVIEW_SOURCE_ID, {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      });
+    }
+    if (!this.map.getLayer(SECTOR_PREVIEW_FILL_LAYER_ID)) {
+      this.map.addLayer(
+        {
+          id: SECTOR_PREVIEW_FILL_LAYER_ID,
+          type: 'fill',
+          source: SECTOR_PREVIEW_SOURCE_ID,
+          filter: ['==', ['get', 'role'], 'wedge'],
+          paint: {
+            'fill-color': '#22d3ee',
+            'fill-opacity': ['case', ['boolean', ['get', 'selected'], false], 0.1, 0.04],
+          },
+        },
+        beforeId,
+      );
+    }
+    if (!this.map.getLayer(SECTOR_PREVIEW_LINE_LAYER_ID)) {
+      this.map.addLayer(
+        {
+          id: SECTOR_PREVIEW_LINE_LAYER_ID,
+          type: 'line',
+          source: SECTOR_PREVIEW_SOURCE_ID,
+          filter: ['==', ['get', 'role'], 'boresight'],
+          paint: {
+            'line-color': '#22d3ee',
+            'line-width': ['case', ['boolean', ['get', 'selected'], false], 2, 1.2],
+            'line-opacity': ['case', ['boolean', ['get', 'selected'], false], 0.85, 0.35],
+            'line-dasharray': [2, 2],
+          },
+        },
+        beforeId,
+      );
+    }
   }
 
   private ensureBrochureLayer(): void {
@@ -168,10 +298,12 @@ export class OverlayLayer {
     if (!this.map.getLayer(VIEWSHED_LAYER_ID)) {
       return;
     }
-    // Keep dashed red brochure rings directly above the viewshed raster.
-    const beforeId = this.map.getLayer(BROCHURE_LAYER_ID)
-      ? BROCHURE_LAYER_ID
-      : this.firstSymbolLayerId();
+    // Keep viewshed below sector previews, brochure rings, and symbol labels.
+    const beforeId = this.map.getLayer(SECTOR_PREVIEW_FILL_LAYER_ID)
+      ? SECTOR_PREVIEW_FILL_LAYER_ID
+      : this.map.getLayer(BROCHURE_LAYER_ID)
+        ? BROCHURE_LAYER_ID
+        : this.firstSymbolLayerId();
     if (beforeId) {
       this.map.moveLayer(VIEWSHED_LAYER_ID, beforeId);
     }
@@ -283,9 +415,11 @@ export class OverlayLayer {
               'raster-resampling': 'linear',
             },
           },
-          this.map.getLayer(BROCHURE_LAYER_ID)
-            ? BROCHURE_LAYER_ID
-            : this.firstSymbolLayerId(),
+          this.map.getLayer(SECTOR_PREVIEW_FILL_LAYER_ID)
+            ? SECTOR_PREVIEW_FILL_LAYER_ID
+            : this.map.getLayer(BROCHURE_LAYER_ID)
+              ? BROCHURE_LAYER_ID
+              : this.firstSymbolLayerId(),
         );
         this.ensureViewshedLayerOrder();
       }
@@ -306,6 +440,34 @@ export class OverlayLayer {
       }
     }
     this.revokeAllUrls();
+  }
+
+  updateSectorPreview(
+    radars: readonly RadarSite[],
+    targetRcsM2: number,
+    selectedRadarId: string | null,
+  ): void {
+    if (this.destroyed) {
+      return;
+    }
+    if (!this.styleReady) {
+      this.pendingSectorPreview = { radars, targetRcsM2, selectedRadarId };
+      return;
+    }
+    this.applySectorPreview(radars, targetRcsM2, selectedRadarId);
+  }
+
+  private applySectorPreview(
+    radars: readonly RadarSite[],
+    targetRcsM2: number,
+    selectedRadarId: string | null,
+  ): void {
+    this.ensureSectorPreviewLayers();
+    const source = this.map.getSource<GeoJSONSource>(SECTOR_PREVIEW_SOURCE_ID);
+    if (!source) {
+      return;
+    }
+    source.setData(buildSectorPreviewGeoJson(radars, targetRcsM2, selectedRadarId));
   }
 
   updateBrochureRings(radars: readonly RadarSite[], targetRcsM2: number): void {
@@ -345,6 +507,7 @@ export class OverlayLayer {
     this.map.off('sourcedata', this.handleSourceData);
     this.pendingViewshed = null;
     this.pendingBrochure = null;
+    this.pendingSectorPreview = null;
     this.revokeAllUrls();
   }
 }
