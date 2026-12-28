@@ -6,6 +6,7 @@ import type {
   PathSampleState,
 } from '../types/analysis';
 import type { GeoPoint, RadarSite, TargetProfile, ThreatProfile } from '../types/domain';
+import { runDeterministicEngagement } from './engagementEngine';
 import {
   destinationPoint,
   earthCurvatureDropMeters,
@@ -33,6 +34,7 @@ export interface PathAnalysisOptions {
   readonly rayStepMeters?: number;
   readonly maxRaySteps?: number;
   readonly networkedIaccs?: boolean;
+  readonly engagementMode?: 'active' | 'fast_screening';
   readonly shouldCancel?: () => boolean;
 }
 
@@ -324,6 +326,9 @@ export function analyzeAttackPath(
       totalDurationSec: 0,
       samples: [],
       verdict: emptyVerdict,
+      interceptorFlights: [],
+      threatDestroyedTimeSec: null,
+      firstFirmTrackTimeSec: null,
       computeTimeMs: 0,
     };
   }
@@ -637,8 +642,75 @@ export function analyzeAttackPath(
   const exposedDistancePct =
     samples.length > 0 ? (exposedSamples / samples.length) * 100 : 0;
 
+  const engagementMode = options?.engagementMode ?? 'active';
+  const activeRun =
+    engagementMode === 'active'
+      ? runDeterministicEngagement(samples, radars, target, threat, sampleElevation, {
+          networkedIaccs,
+          dtSec: 0.5,
+        })
+      : null;
+
   let verdict: InterceptVerdict;
-  if (interceptSampleIndex !== null && interceptingRadarLabel !== null) {
+
+  if (activeRun && activeRun.winningFlight && activeRun.threatDestroyedTimeSec !== null) {
+    const wf = activeRun.winningFlight;
+    const fl = wf.flight;
+    const hitTime = fl.endTimeSec;
+    // Find nearest sample index for compatibility with markers and 2D profile pins
+    let hitSampleIdx = 0;
+    let bestDt = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < samples.length; i++) {
+      const d = Math.abs((samples[i]?.timeSec ?? 0) - hitTime);
+      if (d < bestDt) {
+        bestDt = d;
+        hitSampleIdx = i;
+      }
+    }
+    const hitSample = samples[hitSampleIdx];
+    const hitPos = wf.interceptPosition ?? hitSample?.position ?? null;
+    const hitDistKm = wf.interceptDistanceKm ?? hitSample?.distanceKm ?? 0;
+    const batteryObj = radarById.get(fl.batteryId);
+    const slantKm =
+      batteryObj && hitPos
+        ? Math.hypot(
+            haversineDistanceMeters(batteryObj.radar.position, hitPos),
+            (wf.interceptAltitudeMsl ?? hitSample?.targetAltitudeMsl ?? 0) - batteryObj.antennaAltMsl,
+          ) / 1000
+        : 0;
+    const pitbullNote =
+      fl.pitbullTimeSec !== null ? ` · Pitbull T+${fl.pitbullTimeSec.toFixed(0)}s` : '';
+    const pkNote = ` · Pk ${Math.round(fl.terminalPk * 100)}%`;
+    const cueSuffix =
+      fl.engagedViaDatalink && fl.cueingSensorLabel
+        ? ` · IACCS via ${fl.cueingSensorLabel}`
+        : '';
+
+    verdict = {
+      level: 'intercepted',
+      label: 'INTERCEPTED',
+      summary: `${fl.batteryLabel} intercepts at ${hitDistKm.toFixed(1)} km (Launch T+${fl.launchTimeSec.toFixed(0)}s → Hit T+${hitTime.toFixed(0)}s${pitbullNote}${pkNote}${cueSuffix}).`,
+      totalExposureSec,
+      totalLockSec,
+      longestContinuousLockSec,
+      exposedDistancePct,
+      firstDetectionSampleIndex,
+      firstDetectionKm,
+      firstDetectionTimeSec,
+      firstDetectionPosition,
+      firstDetectingRadarLabel,
+      interceptSampleIndex: hitSampleIdx,
+      interceptKm: hitDistKm,
+      interceptTimeSec: hitTime,
+      interceptPosition: hitPos,
+      interceptingRadarId: fl.batteryId,
+      interceptingRadarLabel: fl.batteryLabel,
+      interceptSlantRangeKm: slantKm,
+      engagedViaDatalink: fl.engagedViaDatalink,
+      cueingSensorLabel: fl.cueingSensorLabel,
+      peakSimultaneousLocks,
+    };
+  } else if (engagementMode === 'fast_screening' && interceptSampleIndex !== null && interceptingRadarLabel !== null) {
     const tti = interceptTimeSec ?? 0;
     const dist = interceptKm ?? 0;
     const slant = interceptSlantRangeKm ?? 0;
@@ -668,6 +740,44 @@ export function analyzeAttackPath(
       interceptSlantRangeKm,
       engagedViaDatalink: interceptEngagedViaDatalink,
       cueingSensorLabel: interceptCueingSensorLabel,
+      peakSimultaneousLocks,
+    };
+  } else if (activeRun && activeRun.interceptorFlights.length > 0) {
+    const lastFlight = activeRun.interceptorFlights[activeRun.interceptorFlights.length - 1]!;
+    const nearMiss =
+      lastFlight.outcome !== 'lost_lock' &&
+      (lastFlight.cpaMeters <= 2500 ||
+        (closestMarginalBatteryLabel !== null &&
+          closestMarginalMarginSec >= -MARGINAL_THRESHOLD_SEC));
+    const summary =
+      lastFlight.outcome === 'lost_lock'
+        ? `${lastFlight.batteryLabel} launched at T+${lastFlight.launchTimeSec.toFixed(0)}s — lost illumination behind terrain (missile went ballistic).`
+        : lastFlight.outcome === 'fuel_exhausted'
+          ? `${lastFlight.batteryLabel} launched at T+${lastFlight.launchTimeSec.toFixed(0)}s — interceptor energy exhausted before CPA (${Math.round(lastFlight.cpaMeters)} m).`
+          : `${lastFlight.batteryLabel} launched at T+${lastFlight.launchTimeSec.toFixed(0)}s — missed target (CPA ${Math.round(lastFlight.cpaMeters)} m).`;
+
+    verdict = {
+      level: nearMiss ? 'marginal' : 'evaded',
+      label: nearMiss ? 'MARGINAL' : 'LEAKER — MASKED BY TERRAIN',
+      summary,
+      totalExposureSec,
+      totalLockSec,
+      longestContinuousLockSec,
+      exposedDistancePct,
+      firstDetectionSampleIndex,
+      firstDetectionKm,
+      firstDetectionTimeSec,
+      firstDetectionPosition,
+      firstDetectingRadarLabel,
+      interceptSampleIndex: null,
+      interceptKm: null,
+      interceptTimeSec: null,
+      interceptPosition: null,
+      interceptingRadarId: null,
+      interceptingRadarLabel: lastFlight.batteryLabel,
+      interceptSlantRangeKm: null,
+      engagedViaDatalink: lastFlight.engagedViaDatalink,
+      cueingSensorLabel: lastFlight.cueingSensorLabel,
       peakSimultaneousLocks,
     };
   } else if (
@@ -748,6 +858,9 @@ export function analyzeAttackPath(
     totalDurationSec,
     samples,
     verdict,
+    interceptorFlights: activeRun?.interceptorFlights ?? [],
+    threatDestroyedTimeSec: activeRun?.threatDestroyedTimeSec ?? null,
+    firstFirmTrackTimeSec: activeRun?.firstFirmTrackTimeSec ?? null,
     computeTimeMs,
   };
 }

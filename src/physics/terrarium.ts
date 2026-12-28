@@ -249,7 +249,7 @@ function readWorldPixel(
 
   const pxX = wrappedX - tileX * tileSize;
   const pxY = clampedY - tileY * tileSize;
-  return sampleTileBilinear(tile, pxX, pxY, tileSize);
+  return tile[pxY * tileSize + pxX] ?? 0;
 }
 
 /**

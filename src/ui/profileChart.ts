@@ -255,19 +255,43 @@ export class ProfileChart {
     const plotW = Math.max(20, cssW - PAD_LEFT - PAD_RIGHT);
     const plotH = Math.max(20, cssH - PAD_TOP - PAD_BOTTOM);
 
-    // Determine Y elevation range (meters MSL)
+    // Determine Y elevation range primarily from terrain + threat altitude so extreme 20 km
+    // loft arcs never compress ridges or low-altitude cruise missiles into the bottom pixels.
     let minElev = Number.POSITIVE_INFINITY;
-    let maxElev = Number.NEGATIVE_INFINITY;
+    let threatAndTerrainMax = Number.NEGATIVE_INFINITY;
     for (const s of samples) {
       if (s.terrainElevationM < minElev) minElev = s.terrainElevationM;
-      if (s.terrainElevationM > maxElev) maxElev = s.terrainElevationM;
+      if (s.terrainElevationM > threatAndTerrainMax) threatAndTerrainMax = s.terrainElevationM;
       if (s.targetAltitudeMsl < minElev) minElev = s.targetAltitudeMsl;
-      if (s.targetAltitudeMsl > maxElev) maxElev = s.targetAltitudeMsl;
+      if (s.targetAltitudeMsl > threatAndTerrainMax) threatAndTerrainMax = s.targetAltitudeMsl;
     }
+
+    const flights = this.analysis.interceptorFlights ?? [];
+    let maxLoftApex = threatAndTerrainMax;
+    for (const fl of flights) {
+      for (const pt of fl.track) {
+        if (pt.altitudeMsl > maxLoftApex) {
+          maxLoftApex = pt.altitudeMsl;
+        }
+      }
+    }
+
     const yMin = Math.min(0, Math.floor((minElev - 150) / 500) * 500);
-    const yMaxRaw = Math.max(yMin + 1000, maxElev + Math.max(300, (maxElev - yMin) * 0.16));
-    const yMax = Math.ceil(yMaxRaw / 500) * 500;
+    const baseYMax = Math.max(
+      yMin + 1000,
+      threatAndTerrainMax + Math.max(300, (threatAndTerrainMax - yMin) * 0.18),
+    );
+    const yMaxWithLoftCap =
+      maxLoftApex > baseYMax
+        ? Math.min(
+            maxLoftApex + 400,
+            Math.max(baseYMax * 1.6, threatAndTerrainMax + 6000),
+          )
+        : baseYMax;
+    const yMax = Math.ceil(yMaxWithLoftCap / 500) * 500;
     const totalDistKm = Math.max(0.001, this.analysis.totalDistanceKm);
+    const currentTimeSec =
+      Math.min(1, Math.max(0, this.progress)) * this.analysis.totalDurationSec;
 
     const xOf = (distKm: number): number => PAD_LEFT + (distKm / totalDistKm) * plotW;
     const yOf = (elevM: number): number =>
@@ -331,7 +355,7 @@ export class ProfileChart {
     ctx.lineWidth = 1.25;
     ctx.stroke();
 
-    // Subtle radar LOS floor line (minimum visible altitude above terrain)
+    // Clipped plot region for radar LOS floor, threat track, and lofted interceptor arcs
     ctx.save();
     ctx.beginPath();
     ctx.rect(PAD_LEFT, PAD_TOP, plotW, plotH);
@@ -360,16 +384,18 @@ export class ProfileChart {
     ctx.setLineDash([]);
 
     // Color-coded threat altitude track (undetected / detected / locked)
+    const destroyedTime = this.analysis.threatDestroyedTimeSec;
     for (let i = 0; i < samples.length - 1; i++) {
       const a = samples[i];
       const b = samples[i + 1];
       if (!a || !b) continue;
+      const afterKill = destroyedTime !== null && a.timeSec > destroyedTime;
       ctx.beginPath();
       ctx.moveTo(xOf(a.distanceKm), yOf(a.targetAltitudeMsl));
       ctx.lineTo(xOf(b.distanceKm), yOf(b.targetAltitudeMsl));
-      ctx.strokeStyle = colorForState(a.state);
-      ctx.lineWidth = a.state === 'locked' ? 2.8 : 2.2;
-      if (a.state === 'undetected') {
+      ctx.strokeStyle = afterKill ? 'rgba(148, 163, 184, 0.28)' : colorForState(a.state);
+      ctx.lineWidth = afterKill ? 1.4 : a.state === 'locked' ? 2.8 : 2.2;
+      if (a.state === 'undetected' || afterKill) {
         ctx.setLineDash([4, 3]);
       } else {
         ctx.setLineDash([]);
@@ -377,9 +403,130 @@ export class ProfileChart {
       ctx.stroke();
     }
     ctx.setLineDash([]);
+
+    // Lofted SAM Interceptor trajectories overlaid directly onto the 2D cross-section
+    const loftCallouts: { readonly x: number; readonly altKm: number }[] = [];
+    for (const fl of flights) {
+      const pts = fl.track;
+      if (pts.length < 2) continue;
+
+      let peakAltM = -Infinity;
+      let peakDistKm = pts[0]?.routeDistanceKm ?? 0;
+
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        if (!a || !b) continue;
+        if (a.altitudeMsl > peakAltM) {
+          peakAltM = a.altitudeMsl;
+          peakDistKm = a.routeDistanceKm;
+        }
+        const phaseColor =
+          b.phase === 'terminal_active' || b.phase === 'impact'
+            ? '#fb923c'
+            : b.phase === 'ballistic_lost'
+              ? 'rgba(148, 163, 184, 0.65)'
+              : '#38bdf8';
+
+        ctx.beginPath();
+        ctx.moveTo(xOf(a.routeDistanceKm), yOf(a.altitudeMsl));
+        ctx.lineTo(xOf(b.routeDistanceKm), yOf(b.altitudeMsl));
+        ctx.strokeStyle = phaseColor;
+        ctx.lineWidth = b.phase === 'terminal_active' ? 2.3 : 1.7;
+        if (b.phase === 'ballistic_lost') {
+          ctx.setLineDash([3, 3]);
+        } else {
+          ctx.setLineDash([]);
+        }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+
+      if (peakAltM > yMax) {
+        loftCallouts.push({ x: xOf(peakDistKm), altKm: peakAltM / 1000 });
+      }
+
+      // LAUNCH dot
+      const launchPt = pts[0];
+      if (launchPt) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(xOf(launchPt.routeDistanceKm), yOf(launchPt.altitudeMsl), 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // PITBULL handover dot
+      if (fl.pitbullTimeSec !== null) {
+        const pbPt = pts.find((p) => p.phase === 'terminal_active');
+        if (pbPt) {
+          const px = xOf(pbPt.routeDistanceKm);
+          const py = Math.max(PAD_TOP + 6, yOf(pbPt.altitudeMsl));
+          ctx.fillStyle = '#fb923c';
+          ctx.beginPath();
+          ctx.arc(px, py, 3.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#0b0f14';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+
+      // Live airborne interceptor position dot synchronized with playback scrubber
+      if (currentTimeSec >= fl.launchTimeSec && currentTimeSec <= fl.endTimeSec) {
+        let mIdx = 0;
+        for (let i = 0; i < pts.length - 1; i++) {
+          if ((pts[i + 1]?.timeSec ?? 0) >= currentTimeSec) {
+            mIdx = i;
+            break;
+          }
+          mIdx = i;
+        }
+        const p0 = pts[mIdx];
+        const p1 = pts[Math.min(pts.length - 1, mIdx + 1)];
+        if (p0 && p1) {
+          const span = Math.max(1e-5, p1.timeSec - p0.timeSec);
+          const frac = Math.min(1, Math.max(0, (currentTimeSec - p0.timeSec) / span));
+          const mDist = p0.routeDistanceKm + (p1.routeDistanceKm - p0.routeDistanceKm) * frac;
+          const mAlt = p0.altitudeMsl + (p1.altitudeMsl - p0.altitudeMsl) * frac;
+          const mx = xOf(mDist);
+          const my = Math.max(PAD_TOP + 4, yOf(mAlt));
+          ctx.fillStyle =
+            p1.phase === 'terminal_active' ? '#fb923c' : p1.phase === 'ballistic_lost' ? '#94a3b8' : '#7dd3fc';
+          ctx.beginPath();
+          ctx.arc(mx, my, 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#0b0f14';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        }
+      }
+    }
+
     ctx.restore();
 
-    // Vertical callout pins for First Detection & Intercept
+    // Clipped extreme-loft peak badges pinned cleanly at top border (LOFT XX.X km)
+    for (const loft of loftCallouts.slice(0, 2)) {
+      ctx.save();
+      const label = `▲ LOFT ${loft.altKm.toFixed(1)} km`;
+      ctx.font = '600 9px "JetBrains Mono", monospace';
+      const w = ctx.measureText(label).width + 8;
+      const bx = Math.min(PAD_LEFT + plotW - w - 2, Math.max(PAD_LEFT + 2, loft.x - w / 2));
+      const by = PAD_TOP + 2;
+      ctx.fillStyle = 'rgba(12, 74, 110, 0.9)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.7)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, w, 14, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#bae6fd';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, bx + 4, by + 7);
+      ctx.restore();
+    }
+
+    // Vertical callout pins for First Detection, Pitbull & Intercept
     const drawPin = (distKm: number, color: string, label: string, alignRightOffset: number): void => {
       const x = xOf(distKm);
       ctx.save();
@@ -405,10 +552,15 @@ export class ProfileChart {
     if (verdict.firstDetectionKm !== null) {
       drawPin(verdict.firstDetectionKm, '#f59e0b', `1ST DETECT ${verdict.firstDetectionKm.toFixed(0)}km`, 0);
     }
+    const primaryPitbullFlight = flights.find((f) => f.pitbullTimeSec !== null);
+    const pitbullPt = primaryPitbullFlight?.track.find((p) => p.phase === 'terminal_active');
+    if (pitbullPt) {
+      drawPin(pitbullPt.routeDistanceKm, '#fb923c', `PITBULL`, 12);
+    }
     if (verdict.interceptKm !== null) {
       const yOffset =
         verdict.firstDetectionKm !== null && Math.abs(verdict.interceptKm - verdict.firstDetectionKm) < totalDistKm * 0.2
-          ? 12
+          ? 24
           : 0;
       drawPin(verdict.interceptKm, '#ef4444', `INTERCEPT ${verdict.interceptKm.toFixed(0)}km`, yOffset);
     }

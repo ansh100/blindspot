@@ -612,6 +612,7 @@ function bootstrap(): void {
     onSimulationResult: (msg) => {
       store.patchState({
         simResult: msg.result,
+        simStale: false,
         simRunning: false,
         simProgressText: null,
       });
@@ -685,6 +686,10 @@ function bootstrap(): void {
     {
       onSelectHotspot: (hotspotId) => {
         stopPlaybackLoop();
+        terrainClient.cancelChannel('path');
+        terrainClient.cancelChannel('simulation');
+        terrainClient.cancelChannel('rose');
+        terrainClient.cancelChannel('optimizer');
         clearLocationHash();
         lastWrittenHash = '';
         const hotspot = HOTSPOT_MAP[hotspotId];
@@ -745,6 +750,12 @@ function bootstrap(): void {
       ) => {
         const next = updateRadarInState(store.getState(), radarId, patch);
         store.setState(next);
+        const keys = Object.keys(patch) as (keyof RadarPatch)[];
+        const labelOnly = keys.length > 0 && keys.every((k) => k === 'label');
+        if (labelOnly) {
+          markerLayer.sync(next.radars, next.stats?.siteGroundElevationsM ?? {}, next.selectedRadarId);
+          return;
+        }
         syncMapVectors();
         scheduleViewshed(quality);
       },
@@ -807,13 +818,20 @@ function bootstrap(): void {
       },
       onResetRoute: () => {
         stopPlaybackLoop();
+        terrainClient.cancelChannel('simulation');
         store.setState(resetWaypointsToHotspotDefault(store.getState()));
         syncMapVectors();
         schedulePathAnalysis(true);
       },
       onClearRoute: () => {
         stopPlaybackLoop();
-        store.setState(clearWaypointsInState(store.getState()));
+        terrainClient.cancelChannel('path');
+        terrainClient.cancelChannel('simulation');
+        store.setState({
+          ...clearWaypointsInState(store.getState()),
+          simRunning: false,
+          simProgressText: null,
+        });
         syncMapVectors();
       },
       onToggleProfile: () => {
@@ -824,7 +842,18 @@ function bootstrap(): void {
         }
       },
       onSelectDefendedTarget: (targetId: string | null) => {
-        store.setState(selectDefendedTargetInState(store.getState(), targetId));
+        terrainClient.cancelChannel('simulation');
+        terrainClient.cancelChannel('rose');
+        terrainClient.cancelChannel('optimizer');
+        store.setState({
+          ...selectDefendedTargetInState(store.getState(), targetId),
+          simRunning: false,
+          simProgressText: null,
+          roseRunning: false,
+          roseProgressText: null,
+          optimizerRunning: false,
+          optimizerProgressText: null,
+        });
         syncDefendedTargetLayer();
         const selected = resolveDefendedTarget(targetId);
         if (selected) {

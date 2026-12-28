@@ -1,5 +1,13 @@
 import { Marker, type GeoJSONSource, type Map as MapLibreMap } from 'maplibre-gl';
-import type { GeoPoint, PathAnalysisResult, PathSample, PathSampleState } from '../types';
+import { initialBearingDeg } from '../physics';
+import type {
+  GeoPoint,
+  InterceptorPhase,
+  LaunchedInterceptor,
+  PathAnalysisResult,
+  PathSample,
+  PathSampleState,
+} from '../types';
 
 const ROUTE_SEGMENTS_SOURCE_ID = 'blindspot-route-segments-source';
 const ROUTE_UNDETECTED_LAYER_ID = 'blindspot-route-undetected';
@@ -9,6 +17,91 @@ const ROUTE_LOCKED_LAYER_ID = 'blindspot-route-locked';
 const WAYPOINTS_SOURCE_ID = 'blindspot-waypoints-source';
 const WAYPOINTS_CIRCLE_LAYER_ID = 'blindspot-waypoints-circles';
 const WAYPOINTS_LABEL_LAYER_ID = 'blindspot-waypoints-labels';
+const INTERCEPTOR_TRAILS_SOURCE_ID = 'blindspot-interceptor-trails-source';
+const INTERCEPTOR_MIDCOURSE_LAYER_ID = 'blindspot-interceptor-midcourse';
+const INTERCEPTOR_PITBULL_LAYER_ID = 'blindspot-interceptor-pitbull';
+const INTERCEPTOR_LOST_LAYER_ID = 'blindspot-interceptor-lost';
+
+interface InterceptorTrailFeature {
+  readonly type: 'Feature';
+  readonly properties: { readonly phase: 'midcourse' | 'pitbull' | 'lost' };
+  readonly geometry: {
+    readonly type: 'LineString';
+    readonly coordinates: [number, number][];
+  };
+}
+
+interface InterceptorTrailCollection {
+  readonly type: 'FeatureCollection';
+  readonly features: InterceptorTrailFeature[];
+}
+
+function phaseBucket(phase: InterceptorPhase): 'midcourse' | 'pitbull' | 'lost' {
+  if (phase === 'terminal_active' || phase === 'impact') return 'pitbull';
+  if (phase === 'ballistic_lost') return 'lost';
+  return 'midcourse';
+}
+
+function buildInterceptorTrailsGeoJson(
+  flights: readonly LaunchedInterceptor[],
+  currentTimeSec: number,
+  showFullPreview: boolean,
+): InterceptorTrailCollection {
+  const features: InterceptorTrailFeature[] = [];
+  for (const fl of flights) {
+    if (fl.track.length < 2) continue;
+    if (!showFullPreview && currentTimeSec < fl.launchTimeSec) continue;
+
+    let currentBucket: 'midcourse' | 'pitbull' | 'lost' = phaseBucket(fl.track[0]!.phase);
+    let coords: [number, number][] = [[fl.track[0]!.position.lng, fl.track[0]!.position.lat]];
+
+    const flush = (): void => {
+      if (coords.length >= 2) {
+        features.push({
+          type: 'Feature',
+          properties: { phase: currentBucket },
+          geometry: { type: 'LineString', coordinates: coords },
+        });
+      }
+    };
+
+    for (let i = 1; i < fl.track.length; i++) {
+      const prev = fl.track[i - 1]!;
+      const curr = fl.track[i]!;
+      const bucket = phaseBucket(curr.phase);
+
+      if (!showFullPreview && curr.timeSec > currentTimeSec) {
+        const span = Math.max(1e-5, curr.timeSec - prev.timeSec);
+        const frac = Math.min(1, Math.max(0, (currentTimeSec - prev.timeSec) / span));
+        const headCoord: [number, number] = [
+          prev.position.lng + (curr.position.lng - prev.position.lng) * frac,
+          prev.position.lat + (curr.position.lat - prev.position.lat) * frac,
+        ];
+        if (bucket !== currentBucket) {
+          coords.push([prev.position.lng, prev.position.lat]);
+          flush();
+          currentBucket = bucket;
+          coords = [[prev.position.lng, prev.position.lat], headCoord];
+        } else {
+          coords.push(headCoord);
+        }
+        break;
+      }
+
+      const coord: [number, number] = [curr.position.lng, curr.position.lat];
+      if (bucket !== currentBucket) {
+        coords.push(coord);
+        flush();
+        currentBucket = bucket;
+        coords = [coord];
+      } else {
+        coords.push(coord);
+      }
+    }
+    flush();
+  }
+  return { type: 'FeatureCollection', features };
+}
 
 interface RouteLineFeature {
   readonly type: 'Feature';
@@ -195,6 +288,16 @@ export class PathLayer {
 
   private firstDetectMarker: Marker | null = null;
   private interceptMarker: Marker | null = null;
+  private interceptFlashMarker: Marker | null = null;
+  private interceptorMarkers = new Map<
+    string,
+    {
+      readonly marker: Marker;
+      readonly root: HTMLElement;
+      readonly iconWrap: HTMLElement;
+      readonly badge: HTMLElement;
+    }
+  >();
   private threatMarker: Marker | null = null;
   private threatIconWrap: HTMLElement | null = null;
   private threatRoot: HTMLElement | null = null;
@@ -220,6 +323,7 @@ export class PathLayer {
     this.applyRouteData();
     this.syncEventPins();
     this.updateThreatCursor();
+    this.updateActiveInterceptors();
   }
 
   private firstSymbolLayerId(): string | undefined {
@@ -354,6 +458,68 @@ export class PathLayer {
         },
       });
     }
+
+    if (!this.map.getSource(INTERCEPTOR_TRAILS_SOURCE_ID)) {
+      this.map.addSource(INTERCEPTOR_TRAILS_SOURCE_ID, {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      });
+    }
+
+    if (!this.map.getLayer(INTERCEPTOR_MIDCOURSE_LAYER_ID)) {
+      this.map.addLayer(
+        {
+          id: INTERCEPTOR_MIDCOURSE_LAYER_ID,
+          type: 'line',
+          source: INTERCEPTOR_TRAILS_SOURCE_ID,
+          filter: ['==', ['get', 'phase'], 'midcourse'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#38bdf8',
+            'line-width': 2.5,
+            'line-opacity': 0.88,
+          },
+        },
+        beforeId,
+      );
+    }
+
+    if (!this.map.getLayer(INTERCEPTOR_PITBULL_LAYER_ID)) {
+      this.map.addLayer(
+        {
+          id: INTERCEPTOR_PITBULL_LAYER_ID,
+          type: 'line',
+          source: INTERCEPTOR_TRAILS_SOURCE_ID,
+          filter: ['==', ['get', 'phase'], 'pitbull'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#fb923c',
+            'line-width': 3.2,
+            'line-opacity': 0.96,
+          },
+        },
+        beforeId,
+      );
+    }
+
+    if (!this.map.getLayer(INTERCEPTOR_LOST_LAYER_ID)) {
+      this.map.addLayer(
+        {
+          id: INTERCEPTOR_LOST_LAYER_ID,
+          type: 'line',
+          source: INTERCEPTOR_TRAILS_SOURCE_ID,
+          filter: ['==', ['get', 'phase'], 'lost'],
+          layout: { 'line-join': 'round', 'line-cap': 'round' },
+          paint: {
+            'line-color': '#94a3b8',
+            'line-width': 2,
+            'line-opacity': 0.65,
+            'line-dasharray': [2, 2],
+          },
+        },
+        beforeId,
+      );
+    }
   }
 
   private resolveStyleFont(): string[] {
@@ -384,6 +550,7 @@ export class PathLayer {
     this.applyRouteData();
     this.syncEventPins();
     this.updateThreatCursor();
+    this.updateActiveInterceptors();
   }
 
   setProgress(progress01: number): void {
@@ -392,6 +559,7 @@ export class PathLayer {
       return;
     }
     this.updateThreatCursor();
+    this.updateActiveInterceptors();
   }
 
   private applyRouteData(): void {
@@ -401,6 +569,17 @@ export class PathLayer {
 
     const wpSource = this.map.getSource<GeoJSONSource>(WAYPOINTS_SOURCE_ID);
     wpSource?.setData(buildWaypointsGeoJson(this.waypoints));
+  }
+
+  private clearInterceptorMarkers(): void {
+    for (const entry of this.interceptorMarkers.values()) {
+      entry.marker.remove();
+    }
+    this.interceptorMarkers.clear();
+    if (this.interceptFlashMarker) {
+      this.interceptFlashMarker.remove();
+      this.interceptFlashMarker = null;
+    }
   }
 
   private syncEventPins(): void {
@@ -414,6 +593,7 @@ export class PathLayer {
     }
 
     if (!this.analysis) {
+      this.clearInterceptorMarkers();
       return;
     }
 
@@ -471,7 +651,14 @@ export class PathLayer {
 
   private updateThreatCursor(): void {
     const samples = this.analysis?.samples ?? [];
-    const interp = interpolateSampleAtProgress(samples, this.progress);
+    const totalDur = this.analysis?.totalDurationSec ?? 0;
+    const destroyedAt = this.analysis?.threatDestroyedTimeSec ?? null;
+    const currentTimeSec = this.progress * totalDur;
+    const isDestroyedNow = destroyedAt !== null && totalDur > 0 && currentTimeSec >= destroyedAt;
+    const effectiveProgress =
+      isDestroyedNow && totalDur > 0 ? Math.min(1, destroyedAt / totalDur) : this.progress;
+
+    const interp = interpolateSampleAtProgress(samples, effectiveProgress);
     if (!interp) {
       if (this.threatMarker) {
         this.threatMarker.remove();
@@ -489,20 +676,145 @@ export class PathLayer {
     }
 
     this.threatMarker.setLngLat([interp.position.lng, interp.position.lat]);
-    this.threatRoot.dataset['state'] = interp.sample.state;
     this.threatIconWrap.style.transform = `rotate(${interp.headingDeg.toFixed(1)}deg)`;
 
-    const stateTag =
-      interp.sample.state === 'locked'
-        ? 'LOCKED'
-        : interp.sample.state === 'detected'
-          ? 'DETECT'
-          : 'MASKED';
-    this.threatBadgeEl.textContent = `${stateTag} · ${Math.round(interp.altitudeMsl).toLocaleString()}m`;
+    if (isDestroyedNow) {
+      this.threatRoot.dataset['state'] = 'destroyed';
+      this.threatBadgeEl.textContent = `SPLASH · T+${destroyedAt.toFixed(0)}s`;
+    } else {
+      this.threatRoot.dataset['state'] = interp.sample.state;
+      const stateTag =
+        interp.sample.state === 'locked'
+          ? 'LOCKED'
+          : interp.sample.state === 'detected'
+            ? 'DETECT'
+            : 'MASKED';
+      this.threatBadgeEl.textContent = `${stateTag} · ${Math.round(interp.altitudeMsl).toLocaleString()}m`;
+    }
+  }
+
+  private updateActiveInterceptors(): void {
+    const trailSource = this.map.getSource<GeoJSONSource>(INTERCEPTOR_TRAILS_SOURCE_ID);
+    const analysis = this.analysis;
+    const flights = analysis?.interceptorFlights ?? [];
+
+    if (!analysis || flights.length === 0) {
+      trailSource?.setData({ type: 'FeatureCollection', features: [] });
+      this.clearInterceptorMarkers();
+      return;
+    }
+
+    const totalDur = analysis.totalDurationSec;
+    const currentTimeSec = Math.min(1, Math.max(0, this.progress)) * totalDur;
+    const showFullPreview = this.progress <= 0.001;
+
+    trailSource?.setData(buildInterceptorTrailsGeoJson(flights, currentTimeSec, showFullPreview));
+
+    const activeIds = new Set<string>();
+    for (const fl of flights) {
+      if (showFullPreview || currentTimeSec < fl.launchTimeSec || currentTimeSec > fl.endTimeSec) {
+        continue;
+      }
+      const pts = fl.track;
+      if (pts.length < 2) continue;
+
+      let idx = 0;
+      for (let i = 0; i < pts.length - 1; i++) {
+        if ((pts[i + 1]?.timeSec ?? 0) >= currentTimeSec) {
+          idx = i;
+          break;
+        }
+        idx = i;
+      }
+      const p0 = pts[idx]!;
+      const p1 = pts[Math.min(pts.length - 1, idx + 1)]!;
+      const span = Math.max(1e-5, p1.timeSec - p0.timeSec);
+      const frac = Math.min(1, Math.max(0, (currentTimeSec - p0.timeSec) / span));
+      const pos: GeoPoint = {
+        lat: p0.position.lat + (p1.position.lat - p0.position.lat) * frac,
+        lng: p0.position.lng + (p1.position.lng - p0.position.lng) * frac,
+      };
+      const heading =
+        p0.position.lat === p1.position.lat && p0.position.lng === p1.position.lng
+          ? 0
+          : initialBearingDeg(p0.position, p1.position);
+      const phase = p1.phase;
+      const altM = Math.round(p0.altitudeMsl + (p1.altitudeMsl - p0.altitudeMsl) * frac);
+
+      activeIds.add(fl.id);
+      let entry = this.interceptorMarkers.get(fl.id);
+      if (!entry) {
+        const root = document.createElement('div');
+        root.className = 'interceptor-marker';
+        const ring = document.createElement('div');
+        ring.className = 'interceptor-pitbull-ring';
+        const badge = document.createElement('div');
+        badge.className = 'interceptor-marker-badge font-mono-tabular';
+        const iconWrap = document.createElement('div');
+        iconWrap.className = 'interceptor-marker-icon';
+        iconWrap.innerHTML =
+          '<svg viewBox="0 0 24 24" class="w-3.5 h-3.5" fill="currentColor">' +
+          '<path d="M12 2L17 20L12 16.5L7 20L12 2Z"/>' +
+          '</svg>';
+        root.append(ring, badge, iconWrap);
+        const marker = new Marker({ element: root, anchor: 'center' })
+          .setLngLat([pos.lng, pos.lat])
+          .addTo(this.map);
+        entry = { marker, root, iconWrap, badge };
+        this.interceptorMarkers.set(fl.id, entry);
+      }
+
+      entry.marker.setLngLat([pos.lng, pos.lat]);
+      entry.root.dataset['phase'] = phase;
+      entry.iconWrap.style.transform = `rotate(${heading.toFixed(1)}deg)`;
+      entry.badge.textContent =
+        phase === 'terminal_active'
+          ? `PITBULL · ${(altM / 1000).toFixed(1)}km`
+          : phase === 'ballistic_lost'
+            ? 'LOST LOCK'
+            : `${fl.batteryLabel.slice(0, 10)} · ${(altM / 1000).toFixed(1)}km`;
+    }
+
+    for (const [id, entry] of this.interceptorMarkers.entries()) {
+      if (!activeIds.has(id)) {
+        entry.marker.remove();
+        this.interceptorMarkers.delete(id);
+      }
+    }
+
+    // Intercept Flash blast marker when threat is destroyed at or before current playback time
+    const destroyedAt = analysis.threatDestroyedTimeSec;
+    const hitPos = analysis.verdict.interceptPosition;
+    const showFlash =
+      !showFullPreview && destroyedAt !== null && hitPos !== null && currentTimeSec >= destroyedAt;
+
+    if (showFlash && hitPos) {
+      if (!this.interceptFlashMarker) {
+        const root = document.createElement('div');
+        root.className = 'intercept-flash-marker';
+        const ring = document.createElement('div');
+        ring.className = 'intercept-flash-ring';
+        const core = document.createElement('div');
+        core.className = 'intercept-flash-core';
+        const lbl = document.createElement('div');
+        lbl.className = 'intercept-flash-label font-mono-tabular';
+        lbl.textContent = 'INTERCEPT';
+        root.append(ring, core, lbl);
+        this.interceptFlashMarker = new Marker({ element: root, anchor: 'center' })
+          .setLngLat([hitPos.lng, hitPos.lat])
+          .addTo(this.map);
+      } else {
+        this.interceptFlashMarker.setLngLat([hitPos.lng, hitPos.lat]);
+      }
+    } else if (this.interceptFlashMarker) {
+      this.interceptFlashMarker.remove();
+      this.interceptFlashMarker = null;
+    }
   }
 
   destroy(): void {
     this.destroyed = true;
+    this.clearInterceptorMarkers();
     this.firstDetectMarker?.remove();
     this.interceptMarker?.remove();
     this.threatMarker?.remove();

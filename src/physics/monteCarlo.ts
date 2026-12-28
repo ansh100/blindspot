@@ -15,6 +15,15 @@ import type {
   WilsonInterval,
 } from '../types';
 import {
+  BDA_DELAY_SEC,
+  BDA_ERROR_RATE,
+  computeScanPd,
+  type FlyoutSimulationResult,
+  precomputeRouteKinematics,
+  SCAN_REVISIT_SEC,
+  simulateInterceptorFlyout,
+} from './engagementEngine';
+import {
   analyzeAttackPath,
   IACCS_HANDOFF_LATENCY_SEC,
   IACCS_PK_MODIFIER,
@@ -52,6 +61,7 @@ interface ActiveSamBattery {
   readonly radar: RadarSite;
   readonly effectiveRangeM: number;
   readonly engagementRangeM: number;
+  readonly groundElevM: number;
   readonly antennaAltMsl: number;
 }
 
@@ -61,7 +71,6 @@ interface RaidEntity {
 }
 
 const WILSON_Z_95 = 1.96;
-const SLS_ASSESS_SEC = 2.0;
 const CHANNEL_RESET_BUFFER_SEC = 0.5;
 const REACTION_JITTER_HALF_SEC = 1.5;
 
@@ -295,19 +304,26 @@ export function runMonteCarloSimulation(
   const raidSize = Math.max(1, Math.min(24, Math.floor(config.raidSize)));
   const decoyCount = Math.max(0, Math.min(12, Math.floor(config.decoyCount)));
   const staggerSec = Math.max(1, config.staggerIntervalSec);
-  const speedMps = Math.max(1, (threat.speedKmh * 1000) / 3600);
   const missionKillThreshold = Math.max(1, defendedTarget?.leakersToNeutralize ?? 1);
+
+  const keepOutM =
+    config.enforceKeepOut && defendedTarget && defendedTarget.keepOutRadiusKm > 0
+      ? defendedTarget.keepOutRadiusKm * 1000
+      : 0;
 
   const pathAnalysis =
     options?.precomputedPath ??
     analyzeAttackPath(waypoints, radars, target, threat, sampleElevation, {
       sampleCount: 300,
       networkedIaccs,
+      engagementMode: 'fast_screening',
       shouldCancel,
     });
   if (!pathAnalysis) {
     return null;
   }
+
+  const kin = precomputeRouteKinematics(pathAnalysis.samples);
 
   const batteries: ActiveSamBattery[] = [];
   for (const radar of radars) {
@@ -336,6 +352,7 @@ export function runMonteCarloSimulation(
       radar,
       effectiveRangeM,
       engagementRangeM,
+      groundElevM,
       antennaAltMsl,
     });
   }
@@ -346,6 +363,46 @@ export function runMonteCarloSimulation(
     defendedTarget,
     config.enforceKeepOut,
   );
+
+  // Cache exact 3D ENU flyout/Pitbull geometry per (battery, 1s launch bucket, remote flag)
+  // so 100–500 stochastic trials share deterministic kinematics and finish in < 200 ms on mobile.
+  const flyoutCache = new Map<string, FlyoutSimulationResult>();
+  const getCachedFlyout = (
+    batteryIdx: number,
+    launchRelSec: number,
+    isRemote: boolean,
+  ): FlyoutSimulationResult => {
+    const bucket = Math.max(0, Math.round(launchRelSec));
+    const key = `${batteryIdx}:${bucket}:${isRemote ? 1 : 0}`;
+    const existing = flyoutCache.get(key);
+    if (existing) {
+      return existing;
+    }
+    const battery = batteries[batteryIdx]!;
+    const result = simulateInterceptorFlyout({
+      interceptorId: key,
+      battery: battery.radar,
+      batteryGroundElevM: battery.groundElevM,
+      launchTimeSec: launchRelSec,
+      engagedViaDatalink: isRemote,
+      cueingSensorLabel: isRemote ? 'IACCS' : null,
+      networkedIaccs,
+      threat,
+      kin,
+      sampleElevation,
+      dtSec: 1.0,
+      recordTrack: false,
+    });
+    flyoutCache.set(key, result);
+    return result;
+  };
+
+  const isFlyoutInsideKeepOut = (res: FlyoutSimulationResult): boolean => {
+    if (keepOutM <= 0 || !defendedTarget || !res.interceptPosition) {
+      return false;
+    }
+    return haversineDistanceMeters(res.interceptPosition, defendedTarget.position) <= keepOutM;
+  };
 
   const rng = createMulberry32(config.seed);
 
@@ -430,40 +487,50 @@ export function runMonteCarloSimulation(
         const firstMetric = win.samples[0];
         if (!firstMetric) continue;
 
-        // Smooth Pd draw near outer RCS-scaled envelope (cooperative tracks have high track continuity).
-        const pd = firstMetric.isRemoteCued
-          ? 0.96
-          : computeDetectionProbability(firstMetric.rangeRatio);
-        if (rng() >= pd) {
+        // Scan-by-scan Pd (4.0 s revisit) with 2-of-3 firm track initiation across the lock window.
+        let firmTrackRelTime: number | null = null;
+        const scanHits: boolean[] = [];
+        for (let scanT = win.startTimeSec; scanT <= win.endTimeSec; scanT += SCAN_REVISIT_SEC) {
+          const scanMetric = findNearestSampleAtTime(win.samples, scanT) ?? firstMetric;
+          const scanPd = scanMetric.isRemoteCued
+            ? 0.96
+            : computeScanPd(scanMetric.rangeRatio);
+          scanHits.push(rng() < scanPd);
+          if (scanHits.length > 3) {
+            scanHits.shift();
+          }
+          const hitCount = (scanHits[0] ? 1 : 0) + (scanHits[1] ? 1 : 0) + (scanHits[2] ? 1 : 0);
+          if (hitCount >= 2 || (win.endTimeSec - win.startTimeSec < SCAN_REVISIT_SEC && hitCount >= 1)) {
+            firmTrackRelTime = scanT;
+            break;
+          }
+        }
+        if (firmTrackRelTime === null) {
           continue;
         }
 
         // Reaction-time jitter (+/- 1.5 s) + IACCS cooperative handoff (+2.0 s) when remotely cued.
         const reactionJitter = (rng() * 2 - 1) * REACTION_JITTER_HALF_SEC;
         const handoffLatency = firstMetric.isRemoteCued ? IACCS_HANDOFF_LATENCY_SEC : 0;
-        const effectiveReactionSec = Math.max(
-          2,
-          battery.radar.reactionTimeSec + handoffLatency + reactionJitter,
+        const effectiveWaitSec = Math.max(
+          2.0,
+          battery.radar.reactionTimeSec - SCAN_REVISIT_SEC + handoffLatency + reactionJitter,
         );
-        const launchRelTarget = win.startTimeSec + effectiveReactionSec;
+        const launchRelTarget = firmTrackRelTime + effectiveWaitSec;
 
         const launchSample = findSampleAtOrAfterTime(win.samples, launchRelTarget);
         if (!launchSample) {
           continue;
         }
 
-        const flyoutSec = launchSample.slantRangeM / battery.radar.missileSpeedMps;
-        const interceptRelSec = launchSample.timeSec + flyoutSec;
-        if (interceptRelSec > win.endTimeSec) {
+        const isRemoteShot = launchSample.isRemoteCued;
+        const flyout1 = getCachedFlyout(win.batteryIndex, launchSample.timeSec, isRemoteShot);
+        if (flyout1.flight.outcome !== 'hit') {
+          // Interceptor went ballistic (TVM lost lock) or missed kinematically
           continue;
         }
 
-        const interceptSample = findNearestSampleAtTime(win.samples, interceptRelSec);
-        if (!interceptSample) {
-          continue;
-        }
-
-        if (config.enforceKeepOut && interceptSample.insideKeepOut) {
+        if (isFlyoutInsideKeepOut(flyout1)) {
           sawInsideKeepOut = true;
           continue;
         }
@@ -474,23 +541,17 @@ export function runMonteCarloSimulation(
           continue;
         }
 
+        // Active ARH missiles release the ground fire-control channel early at Pitbull handover!
         const absLaunch = launchSample.timeSec + entity.offsetSec;
-        const absRelease = interceptRelSec + entity.offsetSec + CHANNEL_RESET_BUFFER_SEC;
-        const chIdx = reserveChannel(channels, absLaunch, absRelease);
+        const absChannelRelease = flyout1.channelReleaseTimeSec + entity.offsetSec + CHANNEL_RESET_BUFFER_SEC;
+        const chIdx = reserveChannel(channels, absLaunch, absChannelRelease);
         if (chIdx < 0) {
           sawChannelSaturation = true;
           continue;
         }
 
-        const isRemoteShot = launchSample.isRemoteCued || interceptSample.isRemoteCued;
-        const pk = computeDynamicPk(
-          battery.radar.basePk,
-          interceptSample.rangeRatio,
-          interceptSample.aglMeters,
-          speedMps,
-          isRemoteShot,
-        );
-
+        const pk = flyout1.flight.terminalPk;
+        const cmfRate = battery.radar.commonModeFailureRate;
         let roundsFired = 0;
         let hit = false;
 
@@ -498,9 +559,13 @@ export function runMonteCarloSimulation(
           if (ammoNow >= 2) {
             roundsFired = 2;
             remainingAmmo[win.batteryIndex] = ammoNow - 2;
-            const shot1 = rng() < pk;
-            const shot2 = rng() < pk;
-            hit = shot1 || shot2;
+            // Shared common-mode failure roll caps correlated salvo immunity realistically.
+            const commonModeFailed = rng() < cmfRate;
+            if (!commonModeFailed) {
+              const shot1 = rng() < pk;
+              const shot2 = rng() < pk;
+              hit = shot1 || shot2;
+            }
           } else {
             roundsFired = 1;
             remainingAmmo[win.batteryIndex] = ammoNow - 1;
@@ -511,27 +576,28 @@ export function runMonteCarloSimulation(
           remainingAmmo[win.batteryIndex] = ammoNow - 1;
           hit = rng() < pk;
 
-          if (!hit && (remainingAmmo[win.batteryIndex] ?? 0) >= 1) {
-            const secondLaunchRel = interceptRelSec + SLS_ASSESS_SEC;
+          // Imperfect BDA (8% mis-assessment error) after 2.5 s BDA delay
+          const perceivedKill = hit ? rng() >= BDA_ERROR_RATE : rng() < BDA_ERROR_RATE;
+
+          if (!perceivedKill && (remainingAmmo[win.batteryIndex] ?? 0) >= 1) {
+            const secondLaunchRel = flyout1.flight.endTimeSec + BDA_DELAY_SEC;
             const secondLaunchSample = findSampleAtOrAfterTime(win.samples, secondLaunchRel);
             if (secondLaunchSample) {
-              const flyout2 = secondLaunchSample.slantRangeM / battery.radar.missileSpeedMps;
-              const intercept2Rel = secondLaunchSample.timeSec + flyout2;
-              if (intercept2Rel <= win.endTimeSec) {
-                const intercept2Sample = findNearestSampleAtTime(win.samples, intercept2Rel);
-                if (intercept2Sample && !(config.enforceKeepOut && intercept2Sample.insideKeepOut)) {
+              const flyout2 = getCachedFlyout(
+                win.batteryIndex,
+                secondLaunchSample.timeSec,
+                secondLaunchSample.isRemoteCued,
+              );
+              if (flyout2.flight.outcome === 'hit') {
+                if (!isFlyoutInsideKeepOut(flyout2)) {
                   remainingAmmo[win.batteryIndex] = (remainingAmmo[win.batteryIndex] ?? 1) - 1;
                   roundsFired += 1;
-                  channels[chIdx] = intercept2Rel + entity.offsetSec + CHANNEL_RESET_BUFFER_SEC;
-                  const pk2 = computeDynamicPk(
-                    battery.radar.basePk,
-                    intercept2Sample.rangeRatio,
-                    intercept2Sample.aglMeters,
-                    speedMps,
-                    secondLaunchSample.isRemoteCued || intercept2Sample.isRemoteCued,
-                  );
-                  hit = rng() < pk2;
-                } else if (intercept2Sample?.insideKeepOut) {
+                  channels[chIdx] =
+                    flyout2.channelReleaseTimeSec + entity.offsetSec + CHANNEL_RESET_BUFFER_SEC;
+                  if (!hit) {
+                    hit = rng() < flyout2.flight.terminalPk;
+                  }
+                } else {
                   sawInsideKeepOut = true;
                 }
               }

@@ -109,6 +109,7 @@ export interface ScenarioState {
   readonly defendedTargetId: string | null;
   readonly simConfig: MonteCarloConfig;
   readonly simResult: MonteCarloResult | null;
+  readonly simStale: boolean;
   readonly simRunning: boolean;
   readonly simProgressText: string | null;
   readonly roseCorridorKm: number;
@@ -172,6 +173,7 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     defendedTargetId: hotspot.id === 'ladakh' ? 'leh_afs' : null,
     simConfig: { ...DEFAULT_SIM_CONFIG },
     simResult: null,
+    simStale: false,
     simRunning: false,
     simProgressText: null,
     roseCorridorKm: 160,
@@ -215,6 +217,7 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
     defendedTargetId: decoded.hotspotId === 'ladakh' ? 'leh_afs' : null,
     simConfig: { ...DEFAULT_SIM_CONFIG, networkedIaccs: decoded.networkedIaccs },
     simResult: null,
+    simStale: false,
     simRunning: false,
     simProgressText: null,
     roseCorridorKm: 160,
@@ -349,16 +352,17 @@ function nextUniqueLabel(radars: readonly RadarSite[], presetId: RadarPresetId):
 }
 
 /**
- * Stale-analysis guardrail: marks any displayed 360° Vulnerability Rose as outdated
- * and clears optimizer candidate pins from the map whenever scenario geometry changes.
+ * Stale-analysis guardrail: marks any displayed 360° Vulnerability Rose and Monte Carlo
+ * results as outdated and clears optimizer candidate pins whenever scenario geometry changes.
  */
 export function invalidateRoseAndOptimizer(state: ScenarioState): ScenarioState {
-  if (!state.roseResult && !state.optimizerResult && !state.roseStale) {
+  if (!state.roseResult && !state.optimizerResult && !state.roseStale && !state.simResult && !state.simStale) {
     return state;
   }
   return {
     ...state,
     roseStale: state.roseResult !== null,
+    simStale: state.simResult !== null,
     optimizerResult: null,
   };
 }
@@ -407,6 +411,16 @@ export function updateRadarInState(
 
   if (!changed) {
     return state;
+  }
+
+  // Label-only edits do not alter radar geometry, viewshed, rose, or simulation physics.
+  const keys = Object.keys(patch) as (keyof RadarPatch)[];
+  const labelOnly = keys.length > 0 && keys.every((k) => k === 'label');
+  if (labelOnly) {
+    return {
+      ...state,
+      radars: nextRadars,
+    };
   }
 
   return invalidateRoseAndOptimizer({
@@ -465,7 +479,7 @@ export function selectThreatPresetInState(
       altitudeMeters: threat.defaultAltitudeMeters,
       altitudeReference: threat.defaultAltitudeReference,
       rcsM2: threat.defaultRcsM2,
-      rcsPresetId: threatId,
+      rcsPresetId: threat.defaultRcsPresetId,
     },
     playbackProgress: 0,
     isPlaying: false,
@@ -481,6 +495,7 @@ export function addWaypointToState(state: ScenarioState, position: GeoPoint): Sc
     waypoints: [...state.waypoints, sanitizePosition(position)],
     playbackProgress: 0,
     isPlaying: false,
+    simStale: state.simResult !== null,
   };
 }
 
@@ -495,6 +510,7 @@ export function undoWaypointInState(state: ScenarioState): ScenarioState {
     pathAnalysis: nextWaypoints.length < 2 ? null : state.pathAnalysis,
     playbackProgress: 0,
     isPlaying: false,
+    simStale: state.simResult !== null,
   };
 }
 
@@ -506,6 +522,7 @@ export function clearWaypointsInState(state: ScenarioState): ScenarioState {
     pathComputing: false,
     playbackProgress: 0,
     isPlaying: false,
+    simStale: state.simResult !== null,
   };
 }
 
@@ -516,6 +533,7 @@ export function resetWaypointsToHotspotDefault(state: ScenarioState): ScenarioSt
     playbackProgress: 0,
     isPlaying: false,
     simResult: null,
+    simStale: false,
   };
 }
 
@@ -528,6 +546,7 @@ export function selectDefendedTargetInState(
     ...state,
     defendedTargetId: safeId,
     simResult: null,
+    simStale: false,
     roseResult: safeId === state.defendedTargetId ? state.roseResult : null,
     roseStale: false,
     optimizerResult: null,
@@ -549,7 +568,7 @@ export function toggleNetworkedIaccsInState(
       ...state.simConfig,
       networkedIaccs: nextVal,
     },
-    simResult: null,
+    simStale: state.simResult !== null,
   });
 }
 
@@ -576,6 +595,7 @@ export function updateSimConfigInState(
   const updated: ScenarioState = {
     ...state,
     networkedIaccs,
+    simStale: state.simResult !== null,
     simConfig: {
       trials,
       seed,
@@ -614,9 +634,12 @@ export function hasNearbyGroundSam(
   return false;
 }
 
+export const AUTO_DISABLE_FAR_RADAR_KM = 400;
+
 /**
  * Quick-deploys a selectable layered ground SAM template positioned around `target`
- * facing the nearest opposing launch origin:
+ * facing the nearest opposing launch origin, and auto-disables old radars farther
+ * than 400 km from the newly chosen target:
  * - `standard_2_tier`: 1 S-400 + 1 Akash-NG
  * - `indigenous_3_tier`: 1 Kusha-M2 + 1 Barak-8 + 1 QRSAM
  */
@@ -646,7 +669,13 @@ export function quickDeployDefenseForTarget(
           { presetId: 'akash_ng', distM: 6_000, bearingOffsetDeg: 75, prefix: 'Akash-NG' },
         ];
 
-  const baseRadars = [...state.radars];
+  const farThresholdM = AUTO_DISABLE_FAR_RADAR_KM * 1000;
+  const baseRadars: RadarSite[] = state.radars.map((radar) =>
+    radar.enabled && haversineDistanceMeters(radar.position, target.position) > farThresholdM
+      ? { ...radar, enabled: false }
+      : radar,
+  );
+
   while (baseRadars.length > MAX_RADARS - specs.length) {
     let farthestIdx = -1;
     let farthestDist = -1;
@@ -683,6 +712,7 @@ export function quickDeployDefenseForTarget(
     selectedRadarId: deployed[0]?.id ?? state.selectedRadarId,
     interactionMode: { kind: 'idle' },
     simResult: null,
+    simStale: false,
   });
 }
 

@@ -89,6 +89,7 @@ export class LocationSearchControl {
   private isOpen = false;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private activeController: AbortController | null = null;
+  private readonly handleDocumentKeydown: (event: KeyboardEvent) => void;
 
   constructor(callbacks: LocationSearchCallbacks) {
     this.callbacks = callbacks;
@@ -156,11 +157,12 @@ export class LocationSearchControl {
 
     this.popover.append(inputRow, this.statusEl, this.resultsEl);
 
-    document.addEventListener('keydown', (event) => {
+    this.handleDocumentKeydown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape' && this.isOpen) {
         this.setOpen(false);
       }
-    });
+    };
+    document.addEventListener('keydown', this.handleDocumentKeydown);
   }
 
   setOpen(open: boolean): void {
@@ -288,5 +290,6 @@ export class LocationSearchControl {
 
   destroy(): void {
     this.cancelPending();
+    document.removeEventListener('keydown', this.handleDocumentKeydown);
   }
 }

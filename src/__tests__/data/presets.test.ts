@@ -78,10 +78,10 @@ describe('RCS and threat presets', () => {
     expect(RCS_PRESET_MAP.reference_1m2.rcsM2).toBe(1.0);
   });
 
-  it('defines 4 unique threat profiles with valid speeds and defaults', () => {
-    expect(THREAT_PRESET_LIST).toHaveLength(4);
+  it('defines 5 unique threat profiles with valid speeds and defaults', () => {
+    expect(THREAT_PRESET_LIST).toHaveLength(5);
     const ids = new Set(THREAT_PRESET_LIST.map((t) => t.id));
-    expect(ids.size).toBe(4);
+    expect(ids.size).toBe(5);
     for (const threat of THREAT_PRESET_LIST) {
       expect(threat.speedKmh).toBeGreaterThan(0);
       expect(threat.defaultRcsM2).toBeGreaterThanOrEqual(MIN_RCS_M2);

@@ -41,6 +41,7 @@ export const HOTSPOTS: readonly HotspotPreset[] = [
       }),
       hotspotRadar('hq9b', { lat: 33.92, lng: 79.45 }, {
         label: 'HQ-9B East Ridge',
+        enabled: false,
         sectorAzimuthDeg: 270,
       }),
     ],
@@ -78,6 +79,7 @@ export const HOTSPOTS: readonly HotspotPreset[] = [
       }),
       hotspotRadar('hq9b', { lat: 24.92, lng: 118.88 }, {
         label: 'HQ-9B Fujian Coast',
+        enabled: false,
         sectorAzimuthDeg: 110,
       }),
       hotspotRadar('awacs', { lat: 23.62, lng: 121.95 }, {
@@ -121,6 +123,7 @@ export const HOTSPOTS: readonly HotspotPreset[] = [
       }),
       hotspotRadar('patriot_pac3', { lat: 44.22, lng: 28.62 }, {
         label: 'Patriot West Sector',
+        enabled: false,
         sectorEnabled: true,
         sectorWidthDeg: 120,
         sectorAzimuthDeg: 85,

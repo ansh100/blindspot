@@ -1,4 +1,4 @@
-import type { GeoPoint } from './domain';
+import type { GeoPoint, GuidanceType } from './domain';
 
 export interface ViewshedStats {
   readonly activeRadarCount: number;
@@ -30,6 +30,55 @@ export interface PathSample {
   readonly remoteLockingRadarIds: readonly string[];
   readonly cueingSensorLabels: readonly string[];
   readonly nearestDetectingRangeKm: number | null;
+}
+
+export type TrackState = 'none' | 'tentative' | 'firm' | 'coasting' | 'dropped';
+
+export interface TrackFile {
+  readonly state: TrackState;
+  readonly scanWindow: readonly boolean[];
+  readonly lastDetectedTimeSec: number | null;
+  readonly firmSinceSec: number | null;
+  readonly coastingSec: number;
+  readonly primarySensorId: string | null;
+  readonly primarySensorLabel: string | null;
+  readonly estimatedPosition: GeoPoint | null;
+  readonly estimatedAltMsl: number;
+}
+
+export type InterceptorPhase =
+  | 'boost'
+  | 'midcourse_loft'
+  | 'terminal_active'
+  | 'ballistic_lost'
+  | 'impact';
+
+export type InterceptorOutcome = 'hit' | 'missed' | 'lost_lock' | 'fuel_exhausted';
+
+export interface InterceptorTrackPoint {
+  readonly timeSec: number;
+  readonly position: GeoPoint;
+  readonly altitudeMsl: number;
+  readonly routeDistanceKm: number;
+  readonly speedMps: number;
+  readonly phase: InterceptorPhase;
+}
+
+export interface LaunchedInterceptor {
+  readonly id: string;
+  readonly batteryId: string;
+  readonly batteryLabel: string;
+  readonly guidanceType: GuidanceType;
+  readonly engagedViaDatalink: boolean;
+  readonly cueingSensorLabel: string | null;
+  readonly launchTimeSec: number;
+  readonly pitbullTimeSec: number | null;
+  readonly endTimeSec: number;
+  readonly cpaMeters: number;
+  readonly terminalSpeedMps: number;
+  readonly terminalPk: number;
+  readonly outcome: InterceptorOutcome;
+  readonly track: readonly InterceptorTrackPoint[];
 }
 
 export type InterceptVerdictLevel = 'evaded' | 'marginal' | 'intercepted';
@@ -64,5 +113,8 @@ export interface PathAnalysisResult {
   readonly totalDurationSec: number;
   readonly samples: readonly PathSample[];
   readonly verdict: InterceptVerdict;
+  readonly interceptorFlights: readonly LaunchedInterceptor[];
+  readonly threatDestroyedTimeSec: number | null;
+  readonly firstFirmTrackTimeSec: number | null;
   readonly computeTimeMs: number;
 }

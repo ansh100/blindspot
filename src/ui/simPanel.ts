@@ -128,6 +128,11 @@ export class SimPanel {
   ): void {
     this.latestState = state;
     const prevScrollTop = container.scrollTop;
+    const activeEl = document.activeElement;
+    const activeId =
+      activeEl instanceof HTMLElement && activeEl.id && container.contains(activeEl)
+        ? activeEl.id
+        : null;
 
     const frag = document.createDocumentFragment();
     if (headerEl) {
@@ -149,6 +154,13 @@ export class SimPanel {
     frag.append(wrap);
     container.replaceChildren(frag);
     container.scrollTop = prevScrollTop;
+
+    if (activeId) {
+      const nextActive = document.getElementById(activeId);
+      if (nextActive instanceof HTMLElement && container.contains(nextActive)) {
+        nextActive.focus({ preventScroll: true });
+      }
+    }
   }
 
   private buildTargetCatalogCard(state: ScenarioState): HTMLElement {
@@ -679,6 +691,29 @@ export class SimPanel {
     const raidBlock = document.createElement('div');
     raidBlock.className = 'grid grid-cols-2 gap-2.5';
 
+    let draftRaidSize = cfg.raidSize;
+    let draftDecoyCount = cfg.decoyCount;
+    const hasRoute = state.waypoints.length >= 2;
+
+    const formatRunLabel = (raidSz: number, decoys: number): string =>
+      state.simRunning
+        ? (state.simProgressText ?? 'Simulating…')
+        : !hasRoute
+          ? 'Plot or Auto-Plot a Route First'
+          : `Run ${cfg.trials.toLocaleString()} Trials (${raidSz}w${decoys > 0 ? ` + ${decoys}d` : ''})`;
+
+    // Run Simulation primary CTA (created early so slider input updates its label in-place without rebuilding DOM)
+    const runBtn = document.createElement('button');
+    runBtn.id = `${this.scope}-sim-run-btn`;
+    runBtn.type = 'button';
+    runBtn.disabled = state.simRunning || !hasRoute;
+    runBtn.textContent = formatRunLabel(draftRaidSize, draftDecoyCount);
+    runBtn.className =
+      'w-full min-h-[44px] rounded-xl text-xs font-semibold tracking-wide bg-emerald-500/22 text-emerald-100 border border-emerald-400/55 hover:bg-emerald-500/32 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors shadow-lg shadow-emerald-950/30';
+    runBtn.addEventListener('click', () => {
+      this.callbacks.onRunSimulation();
+    });
+
     const makeRangeControl = (
       id: string,
       title: string,
@@ -686,7 +721,8 @@ export class SimPanel {
       min: number,
       max: number,
       unit: string,
-      onChange: (val: number) => void,
+      onLiveInput: (val: number) => void,
+      onCommit: (val: number) => void,
     ): HTMLElement => {
       const box = document.createElement('div');
       box.className = 'space-y-1';
@@ -713,7 +749,10 @@ export class SimPanel {
       input.addEventListener('input', () => {
         const nextVal = Number(input.value);
         valEl.textContent = `${nextVal}${unit}`;
-        onChange(nextVal);
+        onLiveInput(nextVal);
+      });
+      input.addEventListener('change', () => {
+        onCommit(Number(input.value));
       });
       box.append(top, input);
       return box;
@@ -727,6 +766,10 @@ export class SimPanel {
         1,
         24,
         '',
+        (v) => {
+          draftRaidSize = v;
+          runBtn.textContent = formatRunLabel(draftRaidSize, draftDecoyCount);
+        },
         (v) => this.callbacks.onUpdateSimConfig({ raidSize: v }),
       ),
       makeRangeControl(
@@ -736,6 +779,10 @@ export class SimPanel {
         0,
         12,
         '',
+        (v) => {
+          draftDecoyCount = v;
+          runBtn.textContent = formatRunLabel(draftRaidSize, draftDecoyCount);
+        },
         (v) => this.callbacks.onUpdateSimConfig({ decoyCount: v }),
       ),
     );
@@ -797,23 +844,6 @@ export class SimPanel {
 
     seedRow.append(seedLabel, seedInput, randBtn);
 
-    // Run Simulation primary CTA
-    const hasRoute = state.waypoints.length >= 2;
-    const runBtn = document.createElement('button');
-    runBtn.id = `${this.scope}-sim-run-btn`;
-    runBtn.type = 'button';
-    runBtn.disabled = state.simRunning || !hasRoute;
-    runBtn.textContent = state.simRunning
-      ? (state.simProgressText ?? 'Simulating…')
-      : !hasRoute
-        ? 'Plot or Auto-Plot a Route First'
-        : `Run ${cfg.trials.toLocaleString()} Trials (${cfg.raidSize}w${cfg.decoyCount > 0 ? ` + ${cfg.decoyCount}d` : ''})`;
-    runBtn.className =
-      'w-full min-h-[44px] rounded-xl text-xs font-semibold tracking-wide bg-emerald-500/22 text-emerald-100 border border-emerald-400/55 hover:bg-emerald-500/32 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors shadow-lg shadow-emerald-950/30';
-    runBtn.addEventListener('click', () => {
-      this.callbacks.onRunSimulation();
-    });
-
     card.append(trialBlock, docBlock, raidBlock, arrivalRow, seedRow, runBtn);
     return card;
   }
@@ -834,16 +864,24 @@ export class SimPanel {
     }
 
     const top = document.createElement('div');
-    top.className = 'flex items-center justify-between gap-2';
+    top.className = 'flex items-center justify-between gap-2 flex-wrap';
     const title = document.createElement('span');
     title.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-300';
     title.textContent = `Simulation Results (${res.computeTimeMs}ms)`;
-    const seedBadge = document.createElement('span');
-    seedBadge.className = 'font-mono-tabular text-[10px] text-slate-400';
-    seedBadge.textContent = res.networkedIaccs
-      ? `IACCS ON · SEED ${res.seed}`
-      : `SEED ${res.seed}`;
-    top.append(title, seedBadge);
+
+    const rightTag = document.createElement('span');
+    if (state.simStale) {
+      rightTag.id = `${this.scope}-sim-stale-badge`;
+      rightTag.className =
+        'font-mono-tabular text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/45';
+      rightTag.textContent = 'Outdated — Re-run';
+    } else {
+      rightTag.className = 'font-mono-tabular text-[10px] text-slate-400';
+      rightTag.textContent = res.networkedIaccs
+        ? `IACCS ON · SEED ${res.seed}`
+        : `SEED ${res.seed}`;
+    }
+    top.append(title, rightTag);
 
     const penTone =
       res.penetrationRatePct >= 50

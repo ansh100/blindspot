@@ -162,17 +162,38 @@ function collectPathRequiredTiles(
     if (wp.lng > maxLng) maxLng = wp.lng;
   }
 
-  // Include enabled radars that could plausibly reach any waypoint along the route.
+  // Sample along route legs every ~20 km so mid-leg short-range SAMs (QRSAM/Akash-NG) always fetch DEM tiles.
+  const routeCheckPoints: GeoPoint[] = [];
+  for (let i = 0; i < waypoints.length; i++) {
+    const a = waypoints[i];
+    if (!a) continue;
+    routeCheckPoints.push(a);
+    const b = waypoints[i + 1];
+    if (!b) continue;
+    const legDistM = haversineDistanceMeters(a, b);
+    const steps = Math.max(1, Math.ceil(legDistM / 20_000));
+    for (let s = 1; s < steps; s++) {
+      const frac = s / steps;
+      routeCheckPoints.push({
+        lat: a.lat + (b.lat - a.lat) * frac,
+        lng: a.lng + (b.lng - a.lng) * frac,
+      });
+    }
+  }
+
+  // Include enabled radars that could plausibly reach any sampled point along the route.
   for (const radar of radars) {
     if (!radar.enabled) continue;
-    const rangeM =
+    const searchRangeM =
       effectiveRangeKmForRcs(radar.refRangeKm, targetRcsM2, radar.maxInstrumentalRangeKm) *
       1000;
+    const engageRangeM = radar.engagementRangeKm * 1000;
+    const rangeM = Math.max(searchRangeM, engageRangeM);
     if (rangeM <= 0) continue;
 
     let nearRoute = false;
-    for (const wp of waypoints) {
-      if (haversineDistanceMeters(radar.position, wp) <= rangeM * 1.25) {
+    for (const pt of routeCheckPoints) {
+      if (haversineDistanceMeters(radar.position, pt) <= rangeM * 1.25) {
         nearRoute = true;
         break;
       }

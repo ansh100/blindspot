@@ -307,7 +307,7 @@ describe('cardExporter helpers', () => {
     const summary = buildTacticalCardSummary(withStats);
     expect(summary.title).toBe('Ladakh Ridge Test');
     expect(summary.mythHeadline).toBe('1,384 km² · 4.1% of brochure');
-    expect(summary.sitesLine).toBe('3 ACTIVE SITES');
+    expect(summary.sitesLine).toBe('2/3 ACTIVE SITES');
     expect(summary.hasVerdict).toBe(false);
   });
 });

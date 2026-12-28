@@ -8,6 +8,7 @@ import type {
   ThreatProfile,
   ViewshedQuality,
   VulnerabilityRoseResult,
+  WorkerChannel,
   WorkerRequest,
   WorkerResponse,
 } from '../types';
@@ -306,6 +307,37 @@ export class TerrainClient {
     };
     this.worker.postMessage(request);
     return requestId;
+  }
+
+  cancelChannel(channel: WorkerChannel): void {
+    const requestId =
+      channel === 'viewshed'
+        ? this.latestViewshedRequestId
+        : channel === 'path'
+          ? this.latestPathRequestId
+          : channel === 'simulation'
+            ? this.latestSimRequestId
+            : channel === 'rose'
+              ? this.latestRoseRequestId
+              : this.latestOptimizerRequestId;
+
+    if (requestId > 0) {
+      const cancelMsg: WorkerRequest = {
+        type: 'CANCEL',
+        requestId,
+        channel,
+      };
+      this.worker.postMessage(cancelMsg);
+    }
+
+    // Advance the channel's expected requestId so any already-queued response is dropped.
+    const tombstone = this.nextRequestId;
+    this.nextRequestId += 1;
+    if (channel === 'viewshed') this.latestViewshedRequestId = tombstone;
+    else if (channel === 'path') this.latestPathRequestId = tombstone;
+    else if (channel === 'simulation') this.latestSimRequestId = tombstone;
+    else if (channel === 'rose') this.latestRoseRequestId = tombstone;
+    else this.latestOptimizerRequestId = tombstone;
   }
 
   clearCache(): void {

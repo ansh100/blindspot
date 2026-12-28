@@ -789,16 +789,33 @@ export class RadarPanel {
     return editor;
   }
 
+  private sliderFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
   private emitThrottledSlider(
     radarId: string,
     patch: RadarPatch,
     skipPreviewRebuild: boolean,
   ): void {
     const now = performance.now();
-    if (now - this.lastSliderEmitMs >= 80) {
+    const elapsed = now - this.lastSliderEmitMs;
+    if (elapsed >= 80) {
+      if (this.sliderFlushTimer !== null) {
+        clearTimeout(this.sliderFlushTimer);
+        this.sliderFlushTimer = null;
+      }
       this.lastSliderEmitMs = now;
+      this.callbacks.onUpdateRadar(radarId, patch, 'preview', skipPreviewRebuild);
+      return;
     }
-    this.callbacks.onUpdateRadar(radarId, patch, 'preview', skipPreviewRebuild);
+
+    if (this.sliderFlushTimer !== null) {
+      clearTimeout(this.sliderFlushTimer);
+    }
+    this.sliderFlushTimer = setTimeout(() => {
+      this.sliderFlushTimer = null;
+      this.lastSliderEmitMs = performance.now();
+      this.callbacks.onUpdateRadar(radarId, patch, 'preview', skipPreviewRebuild);
+    }, Math.max(10, 80 - elapsed));
   }
 
   private patch(state: RadarPanelState): void {

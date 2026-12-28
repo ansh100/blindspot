@@ -689,19 +689,42 @@ export class TacticalShell {
     altSliderEl.step = '1';
     altSliderEl.className = 'tactical-slider';
 
+    let altThrottleTimer: ReturnType<typeof setTimeout> | null = null;
     altSliderEl.addEventListener('input', () => {
       const nextAlt = sliderPosToAltitude(Number(altSliderEl.value));
+      altValueEl.textContent = `${nextAlt.toLocaleString()} m ${this.state.target.altitudeReference.toUpperCase()}`;
       const now = performance.now();
-      if (now - this.lastSliderEmitMs >= 80) {
+      const elapsed = now - this.lastSliderEmitMs;
+      if (elapsed >= 80) {
+        if (altThrottleTimer !== null) {
+          clearTimeout(altThrottleTimer);
+          altThrottleTimer = null;
+        }
         this.lastSliderEmitMs = now;
+        this.callbacks.onTargetChange(
+          { ...this.state.target, altitudeMeters: nextAlt },
+          'preview',
+        );
+        return;
       }
-      this.callbacks.onTargetChange(
-        { ...this.state.target, altitudeMeters: nextAlt },
-        'preview',
-      );
+      if (altThrottleTimer !== null) {
+        clearTimeout(altThrottleTimer);
+      }
+      altThrottleTimer = setTimeout(() => {
+        altThrottleTimer = null;
+        this.lastSliderEmitMs = performance.now();
+        this.callbacks.onTargetChange(
+          { ...this.state.target, altitudeMeters: nextAlt },
+          'preview',
+        );
+      }, Math.max(10, 80 - elapsed));
     });
 
     altSliderEl.addEventListener('change', () => {
+      if (altThrottleTimer !== null) {
+        clearTimeout(altThrottleTimer);
+        altThrottleTimer = null;
+      }
       const nextAlt = sliderPosToAltitude(Number(altSliderEl.value));
       this.callbacks.onTargetChange(
         { ...this.state.target, altitudeMeters: nextAlt },

@@ -27,6 +27,8 @@ export type RadarPresetId =
 
 export type RadarCategory = 'long_sam' | 'medium_sam' | 'shorad' | 'airborne' | 'custom';
 
+export type GuidanceType = 'active_arh' | 'tvm' | 'sarh' | 'command';
+
 export interface RadarPreset {
   readonly id: RadarPresetId;
   readonly name: string;
@@ -48,6 +50,10 @@ export interface RadarPreset {
   readonly magazineSize: number; // Ready-to-fire interceptors
   readonly maxChannels: number; // Max simultaneous fire-control engagements
   readonly interceptorCostUsdK: number; // Unclassified nominal cost per round ($k USD)
+  readonly guidanceType: GuidanceType; // ARH / TVM / SARH / Command guidance mode
+  readonly activeSeekerRangeKm: number; // Pitbull handover range (km) for active_arh, else 0
+  readonly dualPulse: boolean; // Dual-pulse motor reduces late-flight kinematic drag bleed
+  readonly commonModeFailureRate: number; // Correlated salvo failure floor (0.05..0.08)
 }
 
 export interface RadarSite {
@@ -71,6 +77,10 @@ export interface RadarSite {
   readonly magazineSize: number;
   readonly maxChannels: number;
   readonly interceptorCostUsdK: number;
+  readonly guidanceType: GuidanceType;
+  readonly activeSeekerRangeKm: number;
+  readonly dualPulse: boolean;
+  readonly commonModeFailureRate: number;
 }
 
 export type RcsPresetId =
@@ -96,7 +106,12 @@ export interface TargetProfile {
   readonly rcsPresetId: RcsPresetId;
 }
 
-export type ThreatPresetId = 'cruise_missile' | 'stealth_jet' | 'fighter_4_5' | 'owa_drone';
+export type ThreatPresetId =
+  | 'cruise_missile'
+  | 'supersonic_cruise'
+  | 'stealth_jet'
+  | 'fighter_4_5'
+  | 'owa_drone';
 
 export interface ThreatProfile {
   readonly id: ThreatPresetId;
@@ -104,6 +119,7 @@ export interface ThreatProfile {
   readonly shortName: string;
   readonly speedKmh: number;
   readonly defaultRcsM2: number;
+  readonly defaultRcsPresetId: RcsPresetId;
   readonly defaultAltitudeMeters: number;
   readonly defaultAltitudeReference: AltitudeReference;
   readonly unitCostUsdK: number;

@@ -143,9 +143,11 @@ export class DefendedTargetLayer {
   }
 
   sync(target: DefendedTarget | null, enforceKeepOut: boolean): void {
+    const unchanged =
+      this.currentTarget?.id === target?.id && this.enforceKeepOut === enforceKeepOut;
     this.currentTarget = target;
     this.enforceKeepOut = enforceKeepOut;
-    if (this.styleReady && !this.destroyed) {
+    if (this.styleReady && !this.destroyed && !unchanged) {
       this.applyState();
     }
   }

@@ -1,6 +1,7 @@
 export type {
   AltitudeReference,
   GeoPoint,
+  GuidanceType,
   HotspotId,
   HotspotPreset,
   LngLatTuple,
@@ -19,11 +20,17 @@ export type {
 } from './domain';
 
 export type {
+  InterceptorOutcome,
+  InterceptorPhase,
+  InterceptorTrackPoint,
   InterceptVerdict,
   InterceptVerdictLevel,
+  LaunchedInterceptor,
   PathAnalysisResult,
   PathSample,
   PathSampleState,
+  TrackFile,
+  TrackState,
   ViewshedStats,
 } from './analysis';
 
