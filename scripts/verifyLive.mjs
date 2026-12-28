@@ -600,7 +600,25 @@ async function main() {
         );
         await mobilePage.click('#library-close-btn');
 
-        return `390x844 overflow=0 (Target/Attack/Sim/Library 390px); Raid & SEAD sliders isConnected=true; export btns >=44px`;
+        // Physics Model modal on mobile: open, verify V2.0 content & zero horizontal overflow, close
+        await mobilePage.click('#info-modal-btn');
+        await mobilePage.waitForSelector('#info-modal', { state: 'visible', timeout: 10_000 });
+        const infoOverflow = await mobilePage.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          text: document.getElementById('info-modal')?.textContent || '',
+        }));
+        assert(
+          infoOverflow.scrollWidth <= infoOverflow.innerWidth,
+          `Mobile Physics modal horizontal overflow: ${infoOverflow.scrollWidth} > ${infoOverflow.innerWidth}`,
+        );
+        assert(
+          infoOverflow.text.includes('BLINDSPOT V2.0') && infoOverflow.text.includes('Bullington'),
+          'Expected V2.0 Physics modal sections on mobile',
+        );
+        await mobilePage.click('#info-modal-close-btn');
+
+        return `390x844 overflow=0 (Target/Attack/Sim/Library/Physics 390px); Raid & SEAD sliders isConnected=true; export btns >=44px`;
       } finally {
         await mobileContext.close();
       }
@@ -786,7 +804,23 @@ async function main() {
       await page.waitForSelector('#soj-jammer-marker', { state: 'visible', timeout: 15_000 });
       await page.waitForSelector('.radar-marker-dot[data-category="c2"]', { timeout: 15_000 });
 
-      return `2-Axis Pincer + C2 node (${routeCount} routes, c2_node+c2_datalink GeoJSON) | Library Save/Load/Del + Starter Study OK`;
+      // 5. Open V2.0 Physics & Methodology modal on desktop and verify all 5 V2.0 sections
+      await page.click('#info-modal-btn');
+      await page.waitForSelector('#info-modal', { state: 'visible', timeout: 10_000 });
+      const infoText = (await page.locator('#info-modal').textContent()) || '';
+      for (const kw of [
+        'BLINDSPOT V2.0',
+        'Bullington',
+        'Pulse-Doppler',
+        'Active 3D ENU Kill Chain',
+        'EMCON Ambush',
+        'Operations Research & Multi-Axis Workbench',
+      ]) {
+        assert(infoText.includes(kw), `V2.0 Physics modal missing section keyword "${kw}"`);
+      }
+      await page.click('#info-modal-close-btn');
+
+      return `2-Axis Pincer + C2 node (${routeCount} routes, c2_node+c2_datalink GeoJSON) | Library + Starter Study + V2.0 Physics Modal OK`;
     });
   } finally {
     if (desktopContext) {

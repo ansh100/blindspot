@@ -6,6 +6,21 @@ export default defineConfig(({ mode }) => {
   return {
     base: env['VITE_BASE_PATH'] ?? '/',
     plugins: [tailwindcss()],
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'maplibre-vendor',
+                test: /[\\/]node_modules[\\/]maplibre-gl[\\/]/,
+                priority: 20,
+              },
+            ],
+          },
+        },
+      },
+    },
     worker: {
       format: 'es',
     },

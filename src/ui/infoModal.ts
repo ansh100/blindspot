@@ -1,6 +1,7 @@
 /**
- * Modal explaining BlindSpot's open-source physics model, radar assumptions,
- * educational disclaimer, and map/DEM data attributions.
+ * Modal explaining BlindSpot V2.0's complete open-source physics, RF propagation,
+ * active 3D ENU kill chain, EW/SEAD/C2 survivability, and Operations Research model,
+ * plus unclassified educational disclaimer and open data attributions.
  */
 export class PhysicsInfoModal {
   readonly element: HTMLElement;
@@ -22,20 +23,20 @@ export class PhysicsInfoModal {
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', 'info-modal-title');
     dialog.className =
-      'tactical-surface tactical-scroll rounded-2xl max-w-lg w-full max-h-[84dvh] overflow-y-auto p-5 space-y-4 shadow-2xl shadow-black/70 border border-slate-600/40';
+      'tactical-surface tactical-scroll rounded-2xl max-w-xl w-full max-h-[86dvh] overflow-y-auto p-4 sm:p-5 space-y-3.5 shadow-2xl shadow-black/70 border border-slate-600/40';
 
     const header = document.createElement('div');
     header.className = 'flex items-start justify-between gap-3 pb-3 border-b panel-divider';
 
     const titleWrap = document.createElement('div');
-    titleWrap.className = 'space-y-0.5';
+    titleWrap.className = 'space-y-0.5 min-w-0';
     const kicker = document.createElement('div');
     kicker.className = 'text-[10px] font-semibold uppercase tracking-[0.16em] text-emerald-400';
-    kicker.textContent = 'BLINDSPOT V1 · OPEN PHYSICS';
+    kicker.textContent = 'BLINDSPOT V2.0 · OPEN PHYSICS & OR ENGINE';
     const title = document.createElement('h2');
     title.id = 'info-modal-title';
     title.className = 'text-base font-semibold text-slate-100';
-    title.textContent = 'Physics Model & Assumptions';
+    title.textContent = 'Physics Model & Methodology';
     titleWrap.append(kicker, title);
 
     this.closeBtn = document.createElement('button');
@@ -57,52 +58,64 @@ export class PhysicsInfoModal {
     const list = document.createElement('div');
     list.className = 'space-y-2.5';
 
-    const sections: readonly { readonly heading: string; readonly formula?: string; readonly body: string }[] = [
+    const sections: readonly {
+      readonly heading: string;
+      readonly formula?: string;
+      readonly body: string;
+      readonly accent: string;
+    }[] = [
       {
-        heading: '4/3-Earth Effective Radius (8,495 km)',
-        formula: 'd ≈ 4.12 · (√h_r + √h_t) km   |   Δh ≈ d² / (2 · R_eff)',
-        body: 'Models standard atmospheric refraction bending radar waves slightly over the geometric horizon using an effective Earth radius of 8,495 km.',
+        heading: '1. Terrain & RF Propagation',
+        formula:
+          'R_eff = 8,495 km (k=4/3) | 12,742 km (Duct k=2.0) | ν = h·√(2(d₁+d₂)/(λ·d₁d₂))',
+        body: 'Decodes AWS Open Data Terrarium DEM tiles off-thread in a Web Worker using adaptive z8–z10 polar viewsheds and a hybrid z11 (~75 m) 1D route strip. Applies Standard 4/3-Earth or Maritime Ducting (k=2.0) RF refraction, Monsoon Rain band attenuation (VHF 1.0×, S 0.97×, C 0.90×, X 0.78×), ITU-R P.526 Bullington knife-edge ridge diffraction, and ground-radar overhead Cone of Silence (75°–82°; 90° AWACS).',
+        accent: 'text-emerald-300',
       },
       {
-        heading: 'AWS Open Data Terrarium DEM',
-        formula: 'elev (m) = (R·256 + G + B/256) − 32768',
-        body: 'Elevation tiles are fetched via CORS and bilinearly interpolated inside a dedicated Web Worker (adaptive zoom z8–z10). 360° radial raycasting tracks maximum terrain elevation angle along every beam.',
+        heading: '2. Target Signature, Aspect RCS & Doppler Clutter',
+        formula: 'R_eff = R_ref · (σ(θ, band) / 1.0)^0.25   |   MDV = 25 m/s overland (<1.5 km AGL)',
+        body: 'Combines 4th-root RCS range scaling with C¹-smooth 3-zone aspect RCS (nose / beam / tail) and VHF stealth resonance (e.g. 25× on stealth jets), so flanking a radar or deploying VHF EWRs breaks head-on stealth. Overland low-altitude threats flying perpendicular near zero radial closing velocity (<25 m/s) incur smooth Pulse-Doppler ground-clutter notching (skipped by non-Doppler VHF EWRs).',
+        accent: 'text-cyan-300',
       },
       {
-        heading: 'Fourth-Root RCS Scaling (1.0 m² Ref)',
-        formula: 'R_eff = min(R_max, R_ref · (σ / 1.0)^0.25)',
-        body: 'Detection range shrinks or expands with the fourth root of target Radar Cross-Section relative to a 1.0 m² brochure reference. Ground clutter, jamming, and ducting are intentionally omitted.',
+        heading: '3. Active 3D ENU Kill Chain & Keep-Out',
+        formula: 'ρ(h) = e^(−h/8500)   |   a_cmd = N·(v_c × Ω) ≤ 30G   |   Keep-Out: 2.5 km / 15–30 km',
+        body: 'Runs 4.0 s scan updates with 2-of-3 firm track initiation and 12 s Kalman coasting behind narrow ridges. Interceptors fly 3D ENU boost-coast kinematics (with dual-pulse sustain and stratospheric lofting >35 km), Pure 3D Proportional Navigation (30 G clamp), and analytic sub-step CPA. Models ARH Pitbull handover vs. TVM/SARH ballistic_lost when ground illumination breaks, high-G fighter maneuvering NEZ penalties, and Threat-Aware Keep-Out (2.5 km terminal debris vs. 15–30 km manned standoff).',
+        accent: 'text-amber-300',
       },
       {
-        heading: 'AGL vs. MSL Altitude Modes',
-        body: 'AGL holds target height above local terrain (terrain-following flight). MSL holds constant altitude above sea level—so low MSL tracks can sit below mountain valleys.',
+        heading: '4. EW Jamming, EMCON Ambush, SEAD & IACCS C2',
+        formula: 'SOJ: Main ±12° (0.32–0.58×) · Side (0.70–0.88×)   |   EMCON ≤65% + 45s Blink',
+        body: 'Evaluates DEM terrain-shielded Standoff Jamming (SOJ) with monotonic S/J burn-through by power, range, and band ECCM plus manned-aircraft SPJ (~20% loss). Ground SAMs in Skynet-style EMCON Ambush remain RF-silent outside 65% engagement range when cued by EWR/AWACS, immune to SEAD ARM lock until pop-up (+3 s warm-up), and execute 45 s EMCON Blinks (0.35× ARM Pk). Explicit IACCS C2 nodes (280 km multi-hop datalink) enforce cooperative cueing graphs and force autonomous fallback if suppressed by TOT-synchronized SEAD waves.',
+        accent: 'text-fuchsia-300',
       },
       {
-        heading: 'Attack Vector & SAM Intercept Timing',
-        formula: 'lock_sec ≥ t_react + R_slant / v_missile',
-        body: 'Routes reuse the exact same curvature, DEM raycast, sector, and RCS math. Re-masking behind a ridge resets a battery’s continuous lock timer to zero. AWACS provides look-down detection only (never fire-control lock).',
+        heading: '5. Operations Research & Multi-Axis Workbench',
+        formula: 'Mulberry32 Seeded MC (100–1,000t) · 95% Wilson CI · 1–4 Axis TOT · CRN Sweeps',
+        body: 'Executes seeded Monte Carlo raids across 1–4 TOT-synchronized attack axes sharing SAM channels, magazines, and sector azimuths, with common-mode salvo failure caps and 8% BDA error. Includes a 360° Threat-Axis Vulnerability Rose, Terrain Gap-Filler Site Optimizer, Common Random Numbers (CRN) sensitivity sweeps (Altitude AGL, Salvo, RCS), same-seed A/B layout diffing, local Scenario Library, and CSV / JSON / RFC 7946 GeoJSON exports.',
+        accent: 'text-indigo-300',
       },
     ];
 
     for (const item of sections) {
       const card = document.createElement('div');
-      card.className = 'rounded-xl bg-slate-900/70 border border-slate-700/45 p-3 space-y-1';
+      card.className = 'rounded-xl bg-slate-900/75 border border-slate-700/45 p-3 space-y-1.5';
 
       const heading = document.createElement('h3');
-      heading.className = 'text-xs font-semibold text-slate-100';
+      heading.className = `text-xs font-semibold ${item.accent}`;
       heading.textContent = item.heading;
       card.append(heading);
 
       if (item.formula) {
         const eq = document.createElement('div');
         eq.className =
-          'font-mono-tabular text-[11px] text-cyan-300 bg-black/35 border border-cyan-500/20 rounded-md px-2 py-1 overflow-x-auto';
+          'font-mono-tabular text-[10px] sm:text-[11px] text-slate-200 bg-black/40 border border-slate-700/50 rounded-md px-2 py-1 overflow-x-auto whitespace-nowrap';
         eq.textContent = item.formula;
         card.append(eq);
       }
 
       const body = document.createElement('p');
-      body.className = 'text-[11px] leading-relaxed text-slate-400';
+      body.className = 'text-[11px] leading-relaxed text-slate-300';
       body.textContent = item.body;
       card.append(body);
 
@@ -113,18 +126,19 @@ export class PhysicsInfoModal {
     disclaimer.className = 'rounded-xl bg-amber-500/12 border border-amber-500/45 p-3 space-y-1';
     const dTitle = document.createElement('div');
     dTitle.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-300';
-    dTitle.textContent = 'Educational Disclaimer';
+    dTitle.textContent = 'Educational & Open-Source Disclaimer';
     const dText = document.createElement('p');
     dText.className = 'text-[11px] leading-relaxed text-amber-100';
     dText.textContent =
-      'Unclassified educational physics model using open terrain data. Not for operational use.';
+      'Unclassified educational physics & operations research model using nominal open-source parameters and public elevation data. Intended strictly for brochure-vs.-terrain intuition and methodology demonstration—not for operational planning.';
     disclaimer.append(dTitle, dText);
 
     const attrib = document.createElement('div');
-    attrib.className = 'pt-2 border-t panel-divider flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400';
+    attrib.className =
+      'pt-2 border-t panel-divider flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400';
     attrib.innerHTML =
-      '<span>Data: <strong class="text-slate-300 font-medium">OpenFreeMap</strong> · <strong class="text-slate-300 font-medium">OpenStreetMap</strong> · <strong class="text-slate-300 font-medium">AWS Open Data Terrain Tiles</strong></span>' +
-      '<span class="font-mono-tabular text-slate-500">100% Client-Side</span>';
+      '<span>Data: <strong class="text-slate-300 font-medium">OpenFreeMap</strong> · <strong class="text-slate-300 font-medium">OpenStreetMap</strong> · <strong class="text-slate-300 font-medium">AWS Terrarium DEM</strong> · <strong class="text-slate-300 font-medium">Nominatim</strong></span>' +
+      '<span class="font-mono-tabular text-slate-500">v2.0.0 · 100% Client-Side</span>';
 
     dialog.append(header, list, disclaimer, attrib);
     this.element.append(dialog);

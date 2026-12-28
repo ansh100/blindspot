@@ -71,34 +71,15 @@ import type {
   ThreatPresetId,
   ViewshedQuality,
 } from './types';
-import { exportTacticalCard } from './ui/cardExporter';
-import { PhysicsInfoModal } from './ui/infoModal';
-import { ScenarioLibraryModal } from './ui/libraryModal';
+import type { PhysicsInfoModal } from './ui/infoModal';
+import type { ScenarioLibraryModal } from './ui/libraryModal';
 import { LocationSearchControl } from './ui/locationSearch';
 import { PlacementBanner } from './ui/placementBanner';
 import { ProfileChart } from './ui/profileChart';
 import { TacticalShell } from './ui/shell';
 import type { OriginPlotChoice } from './ui/simPanel';
 import { ToastBanner } from './ui/toast';
-import {
-  buildScenarioGeoJson,
-  buildStudyReportJson,
-  buildSweepCsv,
-  buildTrialsCsv,
-  downloadTextBlob,
-} from './utils/dataExporter';
-import {
-  buildStarterStudies,
-  createLibraryRecordFromState,
-  deleteLibraryRecord,
-  duplicateLibraryRecord,
-  exportLibraryJson,
-  importLibraryJson,
-  loadUserLibrary,
-  renameLibraryRecord,
-  type SavedScenarioRecord,
-  saveUserLibrary,
-} from './utils/scenarioLibrary';
+import type { SavedScenarioRecord } from './utils/scenarioLibrary';
 import { decodeCompactScenario, decodeScenarioFromHash, encodeScenarioToHash } from './utils/urlState';
 import { TerrainClient } from './workers/terrainClient';
 
@@ -175,7 +156,16 @@ function bootstrap(): void {
     },
   });
   const toast = new ToastBanner();
-  const infoModal = new PhysicsInfoModal();
+  let infoModal: PhysicsInfoModal | null = null;
+  let libraryModal: ScenarioLibraryModal | null = null;
+
+  const ensureInfoModal = async (): Promise<PhysicsInfoModal> => {
+    if (infoModal) return infoModal;
+    const { PhysicsInfoModal: ModalCtor } = await import('./ui/infoModal');
+    infoModal = new ModalCtor();
+    appRoot.append(infoModal.element);
+    return infoModal;
+  };
 
   let lastWrittenHash = window.location.hash;
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
@@ -599,6 +589,7 @@ function bootstrap(): void {
   const handleExportCard = async (): Promise<void> => {
     shell.setExportingCard(true);
     try {
+      const { exportTacticalCard } = await import('./ui/cardExporter');
       const result = await exportTacticalCard(map, store.getState());
       const isCoarseTouch = window.matchMedia('(pointer: coarse)').matches;
       const canShareFile =
@@ -828,8 +819,9 @@ function bootstrap(): void {
     },
   });
 
-  const starterStudies = buildStarterStudies();
-  let userLibraryRecords: readonly SavedScenarioRecord[] = loadUserLibrary();
+  let starterStudies: readonly SavedScenarioRecord[] = [];
+  let userLibraryRecords: readonly SavedScenarioRecord[] = [];
+  let libraryInitialized = false;
 
   const applyLibraryRecord = (record: SavedScenarioRecord): void => {
     const decodedRes = decodeCompactScenario(record.compact);
@@ -862,85 +854,102 @@ function bootstrap(): void {
     toast.show(`Loaded "${record.title}"`, { tone: 'success', durationMs: 3400 });
   };
 
-  const libraryModal = new ScenarioLibraryModal({
-    onSaveCurrent: (title, notes) => {
-      const rec = createLibraryRecordFromState(
-        store.getState(),
-        mapController.getFullCameraState(),
-        title,
-        notes,
-      );
-      const next = [rec, ...userLibraryRecords];
-      const res = saveUserLibrary(next);
-      if (!res.ok) {
-        toast.show(res.error ?? 'Failed to save scenario', { tone: 'warning' });
-        return;
-      }
-      userLibraryRecords = next;
-      libraryModal.renderLists(userLibraryRecords, starterStudies);
-      toast.show(`Saved "${rec.title}" to local library`, { tone: 'success', durationMs: 3200 });
-    },
-    onLoadRecord: (rec) => {
-      applyLibraryRecord(rec);
-    },
-    onRenameRecord: (id, newTitle) => {
-      const next = renameLibraryRecord(userLibraryRecords, id, newTitle);
-      const res = saveUserLibrary(next);
-      if (!res.ok) {
-        toast.show(res.error ?? 'Failed to rename scenario', { tone: 'warning' });
-        return;
-      }
-      userLibraryRecords = next;
-      libraryModal.renderLists(userLibraryRecords, starterStudies);
-    },
-    onDuplicateRecord: (id) => {
-      const next = duplicateLibraryRecord(userLibraryRecords, id);
-      const res = saveUserLibrary(next);
-      if (!res.ok) {
-        toast.show(res.error ?? 'Failed to duplicate scenario', { tone: 'warning' });
-        return;
-      }
-      userLibraryRecords = next;
-      libraryModal.renderLists(userLibraryRecords, starterStudies);
-    },
-    onDeleteRecord: (id) => {
-      const next = deleteLibraryRecord(userLibraryRecords, id);
-      saveUserLibrary(next);
-      userLibraryRecords = next;
-      libraryModal.renderLists(userLibraryRecords, starterStudies);
-      toast.show('Removed scenario from library', { tone: 'info', durationMs: 2600 });
-    },
-    onExportLibrary: () => {
-      downloadTextBlob(
-        exportLibraryJson(userLibraryRecords),
-        'blindspot-library.json',
-        'application/json;charset=utf-8',
-      );
-      toast.show(`Exported ${userLibraryRecords.length} saved scenarios`, {
-        tone: 'success',
-        durationMs: 3000,
-      });
-    },
-    onImportLibrary: (jsonText) => {
-      const imp = importLibraryJson(userLibraryRecords, jsonText);
-      if (!imp.ok) {
-        toast.show(imp.error ?? 'Invalid library JSON', { tone: 'warning' });
-        return;
-      }
-      const res = saveUserLibrary(imp.records);
-      if (!res.ok) {
-        toast.show(res.error ?? 'Storage quota exceeded on import', { tone: 'warning' });
-        return;
-      }
-      userLibraryRecords = imp.records;
-      libraryModal.renderLists(userLibraryRecords, starterStudies);
-      toast.show(`Imported ${imp.importedCount} scenario${imp.importedCount === 1 ? '' : 's'}`, {
-        tone: 'success',
-        durationMs: 3400,
-      });
-    },
-  });
-  libraryModal.renderLists(userLibraryRecords, starterStudies);
+  const ensureLibraryModal = async (): Promise<ScenarioLibraryModal> => {
+    if (libraryModal && libraryInitialized) {
+      return libraryModal;
+    }
+    const [modalMod, libMod, exportMod] = await Promise.all([
+      import('./ui/libraryModal'),
+      import('./utils/scenarioLibrary'),
+      import('./utils/dataExporter'),
+    ]);
+    starterStudies = libMod.buildStarterStudies();
+    userLibraryRecords = libMod.loadUserLibrary();
+    libraryInitialized = true;
+
+    const modal = new modalMod.ScenarioLibraryModal({
+      onSaveCurrent: (title, notes) => {
+        const rec = libMod.createLibraryRecordFromState(
+          store.getState(),
+          mapController.getFullCameraState(),
+          title,
+          notes,
+        );
+        const next = [rec, ...userLibraryRecords];
+        const res = libMod.saveUserLibrary(next);
+        if (!res.ok) {
+          toast.show(res.error ?? 'Failed to save scenario', { tone: 'warning' });
+          return;
+        }
+        userLibraryRecords = next;
+        modal.renderLists(userLibraryRecords, starterStudies);
+        toast.show(`Saved "${rec.title}" to local library`, { tone: 'success', durationMs: 3200 });
+      },
+      onLoadRecord: (rec) => {
+        applyLibraryRecord(rec);
+      },
+      onRenameRecord: (id, newTitle) => {
+        const next = libMod.renameLibraryRecord(userLibraryRecords, id, newTitle);
+        const res = libMod.saveUserLibrary(next);
+        if (!res.ok) {
+          toast.show(res.error ?? 'Failed to rename scenario', { tone: 'warning' });
+          return;
+        }
+        userLibraryRecords = next;
+        modal.renderLists(userLibraryRecords, starterStudies);
+      },
+      onDuplicateRecord: (id) => {
+        const next = libMod.duplicateLibraryRecord(userLibraryRecords, id);
+        const res = libMod.saveUserLibrary(next);
+        if (!res.ok) {
+          toast.show(res.error ?? 'Failed to duplicate scenario', { tone: 'warning' });
+          return;
+        }
+        userLibraryRecords = next;
+        modal.renderLists(userLibraryRecords, starterStudies);
+      },
+      onDeleteRecord: (id) => {
+        const next = libMod.deleteLibraryRecord(userLibraryRecords, id);
+        libMod.saveUserLibrary(next);
+        userLibraryRecords = next;
+        modal.renderLists(userLibraryRecords, starterStudies);
+        toast.show('Removed scenario from library', { tone: 'info', durationMs: 2600 });
+      },
+      onExportLibrary: () => {
+        exportMod.downloadTextBlob(
+          libMod.exportLibraryJson(userLibraryRecords),
+          'blindspot-library.json',
+          'application/json;charset=utf-8',
+        );
+        toast.show(`Exported ${userLibraryRecords.length} saved scenarios`, {
+          tone: 'success',
+          durationMs: 3000,
+        });
+      },
+      onImportLibrary: (jsonText) => {
+        const imp = libMod.importLibraryJson(userLibraryRecords, jsonText);
+        if (!imp.ok) {
+          toast.show(imp.error ?? 'Invalid library JSON', { tone: 'warning' });
+          return;
+        }
+        const res = libMod.saveUserLibrary(imp.records);
+        if (!res.ok) {
+          toast.show(res.error ?? 'Storage quota exceeded on import', { tone: 'warning' });
+          return;
+        }
+        userLibraryRecords = imp.records;
+        modal.renderLists(userLibraryRecords, starterStudies);
+        toast.show(`Imported ${imp.importedCount} scenario${imp.importedCount === 1 ? '' : 's'}`, {
+          tone: 'success',
+          durationMs: 3400,
+        });
+      },
+    });
+    modal.renderLists(userLibraryRecords, starterStudies);
+    appRoot.append(modal.element);
+    libraryModal = modal;
+    return modal;
+  };
 
   const shell = new TacticalShell(
     appRoot,
@@ -1351,41 +1360,47 @@ function bootstrap(): void {
         dispatchSensitivitySweep();
       },
       onExportCsv: () => {
-        const s = store.getState();
-        if (s.sweepResult) {
-          downloadTextBlob(buildSweepCsv(s), 'blindspot-sweep.csv', 'text/csv;charset=utf-8');
-          toast.show(`Exported blindspot-sweep.csv (${s.sweepResult.points.length} pts)`, {
+        void import('./utils/dataExporter').then((exp) => {
+          const s = store.getState();
+          if (s.sweepResult) {
+            exp.downloadTextBlob(exp.buildSweepCsv(s), 'blindspot-sweep.csv', 'text/csv;charset=utf-8');
+            toast.show(`Exported blindspot-sweep.csv (${s.sweepResult.points.length} pts)`, {
+              tone: 'success',
+              durationMs: 3000,
+            });
+          } else {
+            exp.downloadTextBlob(exp.buildTrialsCsv(s), 'blindspot-trials.csv', 'text/csv;charset=utf-8');
+            toast.show(
+              `Exported blindspot-trials.csv (${s.simResult?.trialRecords?.length ?? 0} trials)`,
+              { tone: 'success', durationMs: 3000 },
+            );
+          }
+        });
+      },
+      onExportJson: () => {
+        void import('./utils/dataExporter').then((exp) => {
+          const s = store.getState();
+          exp.downloadTextBlob(
+            exp.buildStudyReportJson(s),
+            'blindspot-report.json',
+            'application/json;charset=utf-8',
+          );
+          toast.show('Exported blindspot-report.json', { tone: 'success', durationMs: 3000 });
+        });
+      },
+      onExportGeoJson: () => {
+        void import('./utils/dataExporter').then((exp) => {
+          const s = store.getState();
+          const fc = exp.buildScenarioGeoJson(s);
+          exp.downloadTextBlob(
+            `${JSON.stringify(fc, null, 2)}\n`,
+            'blindspot-layers.geojson',
+            'application/geo+json;charset=utf-8',
+          );
+          toast.show(`Exported blindspot-layers.geojson (${fc.features.length} features)`, {
             tone: 'success',
             durationMs: 3000,
           });
-        } else {
-          downloadTextBlob(buildTrialsCsv(s), 'blindspot-trials.csv', 'text/csv;charset=utf-8');
-          toast.show(
-            `Exported blindspot-trials.csv (${s.simResult?.trialRecords?.length ?? 0} trials)`,
-            { tone: 'success', durationMs: 3000 },
-          );
-        }
-      },
-      onExportJson: () => {
-        const s = store.getState();
-        downloadTextBlob(
-          buildStudyReportJson(s),
-          'blindspot-report.json',
-          'application/json;charset=utf-8',
-        );
-        toast.show('Exported blindspot-report.json', { tone: 'success', durationMs: 3000 });
-      },
-      onExportGeoJson: () => {
-        const s = store.getState();
-        const fc = buildScenarioGeoJson(s);
-        downloadTextBlob(
-          `${JSON.stringify(fc, null, 2)}\n`,
-          'blindspot-layers.geojson',
-          'application/geo+json;charset=utf-8',
-        );
-        toast.show(`Exported blindspot-layers.geojson (${fc.features.length} features)`, {
-          tone: 'success',
-          durationMs: 3000,
         });
       },
       onShare: () => {
@@ -1395,12 +1410,16 @@ function bootstrap(): void {
         void handleExportCard();
       },
       onOpenLibrary: () => {
-        const s = store.getState();
-        libraryModal.renderLists(userLibraryRecords, starterStudies);
-        libraryModal.open(s.customTitle ?? s.hotspot.name);
+        void ensureLibraryModal().then((modal) => {
+          const s = store.getState();
+          modal.renderLists(userLibraryRecords, starterStudies);
+          modal.open(s.customTitle ?? s.hotspot.name);
+        });
       },
       onOpenInfo: () => {
-        infoModal.open();
+        void ensureInfoModal().then((modal) => {
+          modal.open();
+        });
       },
       onDesktopSidebarChange: (expanded) => {
         profileChart.setDesktopSidebarExpanded(expanded);
@@ -1415,8 +1434,6 @@ function bootstrap(): void {
     profileChart.togglePillEl,
     profileChart.drawerEl,
     toast.element,
-    libraryModal.element,
-    infoModal.element,
   );
 
   let prevPlayingProgressOnly = -1;
@@ -1458,11 +1475,11 @@ function bootstrap(): void {
 
   const handleKeydown = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') {
-      if (libraryModal.isOpen()) {
+      if (libraryModal?.isOpen()) {
         libraryModal.close();
         return;
       }
-      if (infoModal.isOpen()) {
+      if (infoModal?.isOpen()) {
         infoModal.close();
         return;
       }
@@ -1537,7 +1554,7 @@ function bootstrap(): void {
       unsubscribeMapClick();
       unsubscribeView();
       toast.destroy();
-      infoModal.destroy();
+      infoModal?.destroy();
       profileChart.destroy();
       locationSearch.destroy();
       targetLayer.destroy();
