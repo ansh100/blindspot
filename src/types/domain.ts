@@ -124,6 +124,7 @@ export interface ThreatProfile {
   readonly defaultAltitudeReference: AltitudeReference;
   readonly unitCostUsdK: number;
   readonly isExpendable: boolean;
+  readonly maxManeuverG: number;
   readonly description: string;
 }
 

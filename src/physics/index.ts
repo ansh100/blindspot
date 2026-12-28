@@ -81,7 +81,10 @@ export {
   evaluateRadarPointLos,
   IACCS_HANDOFF_LATENCY_SEC,
   IACCS_PK_MODIFIER,
+  resolveEffectiveKeepOutKm,
+  resolveKeepOutMode,
   sampleRouteWaypoints,
+  TERMINAL_DEBRIS_KEEPOUT_KM,
 } from './intercept';
 export type { PathAnalysisOptions, RouteSamplePoint } from './intercept';
 
@@ -119,6 +122,7 @@ export {
   BDA_DELAY_SEC,
   BDA_ERROR_RATE,
   BOOST_DURATION_SEC,
+  computeManeuverNezFactor,
   computePure3dPnAccel,
   computeRadarRangeRatio,
   computeScanPd,

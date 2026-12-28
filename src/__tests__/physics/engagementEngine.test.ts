@@ -10,8 +10,11 @@ import {
 } from '../../data';
 import {
   analyzeAttackPath,
+  computeDynamicPk,
+  computeManeuverNezFactor,
   computePure3dPnAccel,
   computeSegmentCpa,
+  computeTerminalPk,
   createEnuOrigin,
   destinationPoint,
   enuToGeo,
@@ -19,14 +22,18 @@ import {
   haversineDistanceMeters,
   initialBearingDeg,
   precomputeRouteKinematics,
+  resolveEffectiveKeepOutKm,
+  resolveKeepOutMode,
   runMonteCarloSimulation,
   simulateInterceptorFlyout,
+  TERMINAL_DEBRIS_KEEPOUT_KM,
 } from '../../physics';
 import {
   createInitialScenarioState,
   quickDeployDefenseForTarget,
   selectThreatPresetInState,
   updateRadarInState,
+  updateSimConfigInState,
 } from '../../state/store';
 import type { GeoPoint, MonteCarloConfig, TargetProfile } from '../../types';
 
@@ -359,5 +366,229 @@ describe('Milestone 9 Part B — Pure 3D PN, Analytic Sub-Step CPA & Active Kill
     expect(RADAR_PRESETS.s400.activeSeekerRangeKm).toBe(0);
     expect(RADAR_PRESETS.pantsir_shorad.guidanceType).toBe('command');
     expect(RADAR_PRESETS.pantsir_shorad.commonModeFailureRate).toBe(0.08);
+  });
+});
+
+describe('Patch 9.5 — Threat-Aware Keep-Out, Verdict Parity & Maneuvering NEZ', () => {
+  it('resolves effective keep-out radius accurately across threat_aware, strict_standoff, and off modes', () => {
+    const chabua = DEFENDED_TARGET_MAP['chabua_afs']!;
+    const leh = DEFENDED_TARGET_MAP['leh_afs']!;
+    const delhi = DEFENDED_TARGET_MAP['hq_wac_delhi']!;
+
+    expect(TERMINAL_DEBRIS_KEEPOUT_KM).toBe(2.5);
+    expect(chabua.keepOutRadiusKm).toBe(20);
+    expect(leh.keepOutRadiusKm).toBeGreaterThanOrEqual(15);
+    expect(delhi.keepOutRadiusKm).toBe(30);
+
+    // Expendable missiles/drones -> 2.5 km terminal debris radius under threat_aware
+    expect(resolveEffectiveKeepOutKm(chabua, THREAT_PRESETS.supersonic_cruise, 'threat_aware')).toBe(2.5);
+    expect(resolveEffectiveKeepOutKm(chabua, THREAT_PRESETS.cruise_missile, 'threat_aware')).toBe(2.5);
+    expect(resolveEffectiveKeepOutKm(chabua, THREAT_PRESETS.owa_drone, 'threat_aware')).toBe(2.5);
+
+    // Manned strike aircraft -> full 15–30 km standoff radius under threat_aware
+    expect(resolveEffectiveKeepOutKm(chabua, THREAT_PRESETS.stealth_jet, 'threat_aware')).toBe(20);
+    expect(resolveEffectiveKeepOutKm(chabua, THREAT_PRESETS.fighter_4_5, 'threat_aware')).toBe(20);
+    expect(resolveEffectiveKeepOutKm(delhi, THREAT_PRESETS.stealth_jet, 'threat_aware')).toBe(30);
+
+    // strict_standoff -> full target keep-out for ALL threats
+    expect(resolveEffectiveKeepOutKm(chabua, THREAT_PRESETS.supersonic_cruise, 'strict_standoff')).toBe(20);
+    expect(resolveEffectiveKeepOutKm(delhi, THREAT_PRESETS.owa_drone, 'strict_standoff')).toBe(30);
+
+    // off or null target -> 0 km
+    expect(resolveEffectiveKeepOutKm(chabua, THREAT_PRESETS.stealth_jet, 'off')).toBe(0);
+    expect(resolveEffectiveKeepOutKm(null, THREAT_PRESETS.stealth_jet, 'threat_aware')).toBe(0);
+
+    // Legacy enforceKeepOut fallback
+    expect(resolveKeepOutMode(undefined, true)).toBe('threat_aware');
+    expect(resolveKeepOutMode(undefined, false)).toBe('off');
+    expect(resolveKeepOutMode('strict_standoff', true)).toBe('strict_standoff');
+  });
+
+  it('counts a 12-18 km Barak-8/QRSAM intercept on Supersonic Cruise as a valid kill under threat_aware while rejecting a 12 km Stealth Jet hit as inside_keepout in both Attack & Sim', () => {
+    const chabua = DEFENDED_TARGET_MAP['chabua_afs']!;
+    const targetPos = chabua.position;
+
+    // Place a Barak-8 battery right at Chabua AFS defending an inbound corridor where intercept
+    // happens ~12-18 km from Chabua (outside 2.5 km terminal ring, inside 20 km aircraft standoff ring).
+    const barak8 = createRadarFromPreset('barak_8', targetPos, 'barak8-chabua', {
+      label: 'Barak-8 Chabua',
+      reactionTimeSec: 6,
+    });
+
+    // Supersonic Cruise approaching from 34 km NE -> intercepts ~12–18 km from Chabua
+    const supersonicStart = destinationPoint(targetPos, 45, 34_000);
+    const supersonicRoute: readonly GeoPoint[] = [supersonicStart, targetPos];
+    const supersonicTarget: TargetProfile = {
+      altitudeMeters: 200,
+      altitudeReference: 'agl',
+      rcsM2: 0.15,
+      rcsPresetId: 'custom',
+    };
+
+    const effSupersonicKm = resolveEffectiveKeepOutKm(
+      chabua,
+      THREAT_PRESETS.supersonic_cruise,
+      'threat_aware',
+    );
+    expect(effSupersonicKm).toBe(2.5);
+
+    const supersonicAttack = analyzeAttackPath(
+      supersonicRoute,
+      [barak8],
+      supersonicTarget,
+      THREAT_PRESETS.supersonic_cruise,
+      () => 110,
+      {
+        sampleCount: 160,
+        engagementMode: 'active',
+        defendedTarget: chabua,
+        effectiveKeepOutKm: effSupersonicKm,
+      },
+    );
+    expect(supersonicAttack).not.toBeNull();
+    expect(supersonicAttack?.verdict.level).toBe('intercepted');
+    expect(supersonicAttack?.verdict.label).toBe('INTERCEPTED');
+    expect(supersonicAttack?.verdict.interceptInsideKeepOut).toBe(false);
+    expect(supersonicAttack?.verdict.interceptDistToTargetKm).not.toBeNull();
+    expect(supersonicAttack!.verdict.interceptDistToTargetKm!).toBeGreaterThan(2.5);
+    expect(supersonicAttack!.verdict.interceptDistToTargetKm!).toBeLessThan(20);
+
+    const supersonicMc = runMonteCarloSimulation(
+      supersonicRoute,
+      [barak8],
+      supersonicTarget,
+      THREAT_PRESETS.supersonic_cruise,
+      chabua,
+      {
+        ...SIM_BASE,
+        trials: 100,
+        doctrine: 'shoot_shoot_look',
+        enforceKeepOut: true,
+        keepOutMode: 'threat_aware',
+      },
+      () => 110,
+    );
+    expect(supersonicMc).not.toBeNull();
+    expect(supersonicMc!.effectiveKeepOutKm).toBe(2.5);
+    expect(supersonicMc!.failureBreakdown.inside_keepout).toBe(0);
+    expect(supersonicMc!.totalKills).toBeGreaterThan(50);
+
+    // Stealth Jet (non-expendable, 20 km standoff keep-out) intercepted at ~10–16 km from Chabua
+    // (e.g., short-range QRSAM whose 30 km search/engage triggers inside Chabua's 20 km ring)
+    const qrsam = createRadarFromPreset('qrsam', targetPos, 'qrsam-chabua', {
+      label: 'QRSAM Chabua',
+    });
+    const stealthStart = destinationPoint(targetPos, 45, 24_000);
+    const stealthRoute: readonly GeoPoint[] = [stealthStart, targetPos];
+    const stealthTarget: TargetProfile = {
+      altitudeMeters: 5000,
+      altitudeReference: 'msl',
+      rcsM2: 0.05,
+      rcsPresetId: 'custom',
+    };
+
+    const effStealthKm = resolveEffectiveKeepOutKm(
+      chabua,
+      THREAT_PRESETS.stealth_jet,
+      'threat_aware',
+    );
+    expect(effStealthKm).toBe(20);
+
+    const stealthAttack = analyzeAttackPath(
+      stealthRoute,
+      [qrsam],
+      stealthTarget,
+      THREAT_PRESETS.stealth_jet,
+      () => 110,
+      {
+        sampleCount: 160,
+        engagementMode: 'active',
+        defendedTarget: chabua,
+        effectiveKeepOutKm: effStealthKm,
+      },
+    );
+    expect(stealthAttack).not.toBeNull();
+    expect(stealthAttack?.verdict.level).toBe('marginal');
+    expect(stealthAttack?.verdict.label).toBe('LATE HIT — INSIDE KEEP-OUT');
+    expect(stealthAttack?.verdict.interceptInsideKeepOut).toBe(true);
+    expect(stealthAttack?.verdict.interceptDistToTargetKm).not.toBeNull();
+    expect(stealthAttack!.verdict.interceptDistToTargetKm!).toBeLessThanOrEqual(20);
+
+    const stealthMc = runMonteCarloSimulation(
+      stealthRoute,
+      [qrsam],
+      stealthTarget,
+      THREAT_PRESETS.stealth_jet,
+      chabua,
+      {
+        ...SIM_BASE,
+        trials: 100,
+        doctrine: 'shoot_shoot_look',
+        enforceKeepOut: true,
+        keepOutMode: 'threat_aware',
+      },
+      () => 110,
+    );
+    expect(stealthMc).not.toBeNull();
+    expect(stealthMc!.effectiveKeepOutKm).toBe(20);
+    expect(stealthMc!.penetrationRatePct).toBe(100);
+    expect(stealthMc!.failureBreakdown.inside_keepout).toBeGreaterThanOrEqual(90);
+  });
+
+  it('applies maneuvering NEZ penalty to 9 G fighters at outer-range low terminal energy while preserving cruise missile Pk', () => {
+    expect(THREAT_PRESETS.fighter_4_5.maxManeuverG).toBe(9.0);
+    expect(THREAT_PRESETS.stealth_jet.maxManeuverG).toBe(7.5);
+    expect(THREAT_PRESETS.supersonic_cruise.maxManeuverG).toBe(2.5);
+    expect(THREAT_PRESETS.cruise_missile.maxManeuverG).toBe(1.5);
+    expect(THREAT_PRESETS.owa_drone.maxManeuverG).toBe(1.5);
+
+    const sam = createRadarFromPreset('kusha_m2', ORIGIN, 'sam-nez', {
+      basePk: 0.9,
+      missileSpeedMps: 1600,
+      commonModeFailureRate: 0.05,
+    });
+
+    // Low-G missiles/drones (<= 2.5 G) remain completely unaffected (factor == 1.0)
+    expect(computeManeuverNezFactor(1.5, 550, 1600, 1.0)).toBe(1.0);
+    expect(computeManeuverNezFactor(2.5, 550, 1600, 1.0)).toBe(1.0);
+
+    // High-G fighter (9 G) at outer-range low terminal speed (560 m/s = 35% of 1600 m/s peak):
+    // Head-on factor in [0.65, 0.85], tail-chase factor in [0.55, 0.65]
+    const headOnFighterNez = computeManeuverNezFactor(9.0, 560, 1600, -1.0);
+    const tailChaseFighterNez = computeManeuverNezFactor(9.0, 560, 1600, 1.0);
+    expect(headOnFighterNez).toBeGreaterThanOrEqual(0.55);
+    expect(headOnFighterNez).toBeLessThanOrEqual(0.85);
+    expect(tailChaseFighterNez).toBeGreaterThanOrEqual(0.55);
+    expect(tailChaseFighterNez).toBeLessThan(headOnFighterNez);
+
+    // Identical outer-range low terminal speed (560 m/s), same altitude & speed -> 9G fighter Pk drops meaningfully vs 1.5G cruise missile!
+    const cruiseTerminalPk = computeTerminalPk(sam, 560, 500, 1450, false, 1.5, -0.5);
+    const fighterTerminalPk = computeTerminalPk(sam, 560, 500, 1450, false, 9.0, -0.5);
+    const tailFighterPk = computeTerminalPk(sam, 560, 500, 1450, false, 9.0, 0.9);
+    expect(fighterTerminalPk).toBeLessThan(cruiseTerminalPk * 0.8);
+    expect(tailFighterPk).toBeLessThan(fighterTerminalPk);
+
+    // Also verify computeDynamicPk preserves cruise missiles while penalizing 9G fighters at outer range
+    const dynCruise = computeDynamicPk(0.85, 0.95, 500, 300, false, 1.5, 0.0);
+    const dynFighter = computeDynamicPk(0.85, 0.95, 500, 300, false, 9.0, 0.0);
+    expect(dynFighter).toBeLessThan(dynCruise * 0.8);
+  });
+
+  it('keeps keepOutMode and enforceKeepOut synchronized in store updates', () => {
+    const initial = createInitialScenarioState(DEFAULT_HOTSPOT);
+    expect(initial.simConfig.keepOutMode).toBe('threat_aware');
+    expect(initial.simConfig.enforceKeepOut).toBe(true);
+
+    const strict = updateSimConfigInState(initial, { keepOutMode: 'strict_standoff' });
+    expect(strict.simConfig.keepOutMode).toBe('strict_standoff');
+    expect(strict.simConfig.enforceKeepOut).toBe(true);
+
+    const off = updateSimConfigInState(strict, { keepOutMode: 'off' });
+    expect(off.simConfig.keepOutMode).toBe('off');
+    expect(off.simConfig.enforceKeepOut).toBe(false);
+
+    const reEnabledLegacy = updateSimConfigInState(off, { enforceKeepOut: true });
+    expect(reEnabledLegacy.simConfig.keepOutMode).toBe('threat_aware');
+    expect(reEnabledLegacy.simConfig.enforceKeepOut).toBe(true);
   });
 });

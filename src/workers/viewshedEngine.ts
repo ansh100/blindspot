@@ -18,6 +18,7 @@ import {
 import type {
   DefendedTarget,
   GeoPoint,
+  KeepOutMode,
   MonteCarloConfig,
   OverlayCorners,
   RadarSite,
@@ -383,6 +384,8 @@ export class ViewshedWorkerEngine {
         request.threat,
         request.waypoints,
         request.networkedIaccs ?? false,
+        request.defendedTarget ?? null,
+        request.effectiveKeepOutKm ?? 0,
       );
       return;
     }
@@ -409,6 +412,7 @@ export class ViewshedWorkerEngine {
         request.defendedTarget,
         request.corridorLengthKm,
         request.enforceKeepOut,
+        request.keepOutMode,
         request.networkedIaccs,
       );
       return;
@@ -443,6 +447,7 @@ export class ViewshedWorkerEngine {
     defendedTarget: DefendedTarget,
     corridorLengthKm: number,
     enforceKeepOut: boolean,
+    keepOutMode: KeepOutMode | undefined,
     networkedIaccs: boolean,
   ): Promise<void> {
     if (requestId < this.latestRoseRequestId || this.cancelledRoseIds.has(requestId)) {
@@ -481,6 +486,7 @@ export class ViewshedWorkerEngine {
         {
           corridorLengthKm,
           enforceKeepOut,
+          keepOutMode,
           networkedIaccs,
           shouldCancel: () => this.isRoseStale(requestId),
           onProgress: (completed, total) => {
@@ -712,6 +718,8 @@ export class ViewshedWorkerEngine {
     threat: ThreatProfile,
     waypoints: readonly GeoPoint[],
     networkedIaccs: boolean,
+    defendedTarget: DefendedTarget | null,
+    effectiveKeepOutKm: number,
   ): Promise<void> {
     if (requestId < this.latestPathRequestId || this.cancelledPathIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'path' });
@@ -750,6 +758,8 @@ export class ViewshedWorkerEngine {
       const analysis = analyzeAttackPath(waypoints, radars, target, threat, sampler, {
         sampleCount: 300,
         networkedIaccs,
+        defendedTarget,
+        effectiveKeepOutKm,
         shouldCancel: () => this.isPathStale(requestId),
       });
 

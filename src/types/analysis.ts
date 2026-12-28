@@ -106,6 +106,9 @@ export interface InterceptVerdict {
   readonly engagedViaDatalink: boolean;
   readonly cueingSensorLabel: string | null;
   readonly peakSimultaneousLocks: number;
+  readonly interceptInsideKeepOut?: boolean;
+  readonly interceptDistToTargetKm?: number | null;
+  readonly effectiveKeepOutKm?: number;
 }
 
 export interface PathAnalysisResult {

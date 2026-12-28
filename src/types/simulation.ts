@@ -38,6 +38,8 @@ export type RaidArrivalMode = 'simultaneous_salvo' | 'staggered';
 
 export type MonteCarloTrialCount = 100 | 250 | 500 | 1000;
 
+export type KeepOutMode = 'threat_aware' | 'strict_standoff' | 'off';
+
 export interface MonteCarloConfig {
   readonly trials: MonteCarloTrialCount;
   readonly seed: number;
@@ -47,6 +49,7 @@ export interface MonteCarloConfig {
   readonly staggerIntervalSec: number; // spacing in staggered mode
   readonly doctrine: FiringDoctrine;
   readonly enforceKeepOut: boolean;
+  readonly keepOutMode?: KeepOutMode;
   readonly networkedIaccs?: boolean;
 }
 
@@ -97,6 +100,7 @@ export interface MonteCarloResult {
   readonly costExchangeRatio: number | null;
   readonly networkedIaccs: boolean;
   readonly remoteCuedKills: number;
+  readonly effectiveKeepOutKm?: number;
   readonly computeTimeMs: number;
 }
 
@@ -120,6 +124,8 @@ export interface VulnerabilityRoseResult {
   readonly targetName: string;
   readonly corridorLengthKm: number;
   readonly enforceKeepOut: boolean;
+  readonly keepOutMode?: KeepOutMode;
+  readonly effectiveKeepOutKm?: number;
   readonly networkedIaccs: boolean;
   readonly bearings: readonly BearingVulnerability[];
   readonly defendedCount: number;
@@ -136,6 +142,7 @@ export interface SiteOptimizerConfig {
   readonly maxRadiusKm: number;
   readonly corridorLengthKm: number;
   readonly enforceKeepOut: boolean;
+  readonly keepOutMode?: KeepOutMode;
   readonly networkedIaccs: boolean;
 }
 

@@ -349,9 +349,40 @@ export function hasMissileSeekerLos(
 }
 
 /**
+ * Computes the maneuvering No-Escape Zone (NEZ) terminal Pk multiplier based on
+ * target sustained G capability, remaining missile speed vs. peak speed, and
+ * engagement aspect (`aspectCos = dot(vMslDir, vTgtDir)` in `[-1, 1]`, where
+ * `-1` is pure head-on and `+1` is pure tail-chase).
+ *
+ * - Low-G expendable missiles & drones (<= 2.5 G) incur no penalty (`1.0`).
+ * - High-G fighters (7.5–9.0 G) near outer kinematic range (low terminal speed)
+ *   or in tail-chase incur a realistic `0.55x–0.85x` NEZ maneuver penalty.
+ */
+export function computeManeuverNezFactor(
+  targetMaxManeuverG: number,
+  terminalSpeedMps: number,
+  peakSpeedMps: number,
+  aspectCos = -1.0,
+): number {
+  if (!Number.isFinite(targetMaxManeuverG) || targetMaxManeuverG <= 2.5) {
+    return 1.0;
+  }
+  const gNorm = clamp((targetMaxManeuverG - 2.5) / (9.0 - 2.5), 0, 1);
+  const energyRatio = clamp(terminalSpeedMps / Math.max(300, peakSpeedMps), 0.15, 1.0);
+  const energyBleed = clamp((0.75 - energyRatio) / (0.75 - 0.3), 0, 1);
+  const aspectSeverity = clamp((aspectCos + 1) / 2, 0, 1);
+
+  const baseEvasion = 0.06;
+  const energyPenalty = 0.24 * energyBleed;
+  const aspectPenalty = 0.15 * aspectSeverity;
+  const totalPenalty = gNorm * (baseEvasion + energyPenalty + aspectPenalty);
+  return clamp(1 - totalPenalty, 0.55, 1.0);
+}
+
+/**
  * Computes terminal single-shot kill probability factoring terminal kinematic energy,
- * low-altitude clutter, supersonic target speed, IACCS remote guidance modifier,
- * and common-mode failure floor.
+ * low-altitude clutter, supersonic target speed, target maneuvering NEZ penalty,
+ * IACCS remote guidance modifier, and common-mode failure floor.
  */
 export function computeTerminalPk(
   radar: RadarSite,
@@ -359,6 +390,8 @@ export function computeTerminalPk(
   targetAglMeters: number,
   threatSpeedKmh: number,
   engagedViaDatalink: boolean,
+  targetMaxManeuverG = 1.5,
+  aspectCos = -1.0,
 ): number {
   const peakSpeed = Math.max(300, radar.missileSpeedMps);
   const energyRatio = terminalSpeedMps / peakSpeed;
@@ -387,9 +420,19 @@ export function computeTerminalPk(
     speedFactor = 0.94;
   }
 
+  const nezFactor = computeManeuverNezFactor(
+    targetMaxManeuverG,
+    terminalSpeedMps,
+    peakSpeed,
+    aspectCos,
+  );
   const iaccsFactor = engagedViaDatalink ? ACTIVE_IACCS_PK_MOD : 1.0;
   const maxPk = Math.max(0.05, 1 - clamp(radar.commonModeFailureRate, 0, 0.25));
-  return clamp(radar.basePk * energyFactor * clutterFactor * speedFactor * iaccsFactor, 0.05, maxPk);
+  return clamp(
+    radar.basePk * energyFactor * clutterFactor * speedFactor * nezFactor * iaccsFactor,
+    0.05,
+    maxPk,
+  );
 }
 
 /**
@@ -526,9 +569,15 @@ export function simulateInterceptorFlyout(
     : initTgt.altitudeMsl + 600;
   const loftReleaseRangeM = Math.max(20_000, 0.35 * launchRangeM);
 
-  // Initial velocity vector aimed toward midway loft apex for long shots (>35 km) so the missile
-  // climbs steeply into thin, low-drag stratospheric air before diving into Pure 3D PN homing.
-  const initEstTgo = clamp(launchRangeM / (peakSpeed * 0.72), 0.5, 35);
+  // Initial velocity vector aimed toward intercept lead (accounting for target closing speed)
+  // or midway loft apex for long shots (>35 km) so the missile climbs into low-drag stratospheric air.
+  const initToTgt = vSub(initTgt.enuPos, pMsl);
+  const initRadialClosing = -vDot(initToTgt, initTgt.enuVel) / Math.max(1, launchRangeM);
+  const initClosingSpeed = Math.max(
+    peakSpeed * 0.55,
+    peakSpeed * 0.72 + Math.max(0, initRadialClosing),
+  );
+  const initEstTgo = clamp(launchRangeM / initClosingSpeed, 0.5, 35);
   const initLead = vAdd(initTgt.enuPos, vScale(initTgt.enuVel, initEstTgo));
   const initAim: EnuVec = shouldLoft
     ? {
@@ -720,7 +769,10 @@ export function simulateInterceptorFlyout(
 
       if (inLoftPhase) {
         // Steer smoothly toward elevated midway loft apex so missile climbs into thin low-drag air
-        const estTgo = clamp(curRangeM / Math.max(300, speed), 1, 30);
+        const loftRadialClosing =
+          -vDot(vSub(tgt0.enuPos, pMsl), tgt0.enuVel) / Math.max(1, curRangeM);
+        const loftEstClosing = Math.max(300, speed + Math.max(0, loftRadialClosing));
+        const estTgo = clamp(curRangeM / loftEstClosing, 1, 30);
         const predPos = vAdd(tgt0.enuPos, vScale(tgt0.enuVel, estTgo));
         const loftAim: EnuVec = {
           e: pMsl.e + (predPos.e - pMsl.e) * 0.45,
@@ -774,12 +826,19 @@ export function simulateInterceptorFlyout(
       finalSpeedMps = speed;
       const cpaTgt = sampleTargetAtTime(kin, segCpa.cpaTimeSec);
       const tgtAglM = Math.max(0, cpaTgt.altitudeMsl - cpaTgt.terrainElevationM);
+      const tgtSpeedMps = vLen(cpaTgt.enuVel);
+      const aspectCos =
+        tgtSpeedMps > 1
+          ? clamp(vDot(vDir, vScale(cpaTgt.enuVel, 1 / tgtSpeedMps)), -1, 1)
+          : -1;
       finalPk = computeTerminalPk(
         battery,
         speed,
         tgtAglM,
         threat.speedKmh,
         engagedViaDatalink,
+        threat.maxManeuverG,
+        aspectCos,
       );
       const hitEnu = vAdd(pMsl, vScale(vSub(pMslNext, pMsl), segCpa.uStar));
       const hitGeo = enuToGeo(kin.origin, hitEnu);
@@ -859,6 +918,8 @@ export interface DeterministicKillChainResult {
   readonly threatDestroyedTimeSec: number | null;
   readonly firstFirmTrackTimeSec: number | null;
   readonly winningFlight: FlyoutSimulationResult | null;
+  readonly lateKeepOutFlight: FlyoutSimulationResult | null;
+  readonly lateKeepOutDistKm: number | null;
   readonly finalTrackFile: TrackFile;
 }
 
@@ -870,8 +931,6 @@ function canBatteryLaunchAtTime(
   tgt: TargetKinematicState,
   sample: PathSample,
   networkedIaccs: boolean,
-  defendedTarget: DefendedTarget | null,
-  enforceKeepOut: boolean,
 ): { readonly eligible: boolean; readonly engagedViaDatalink: boolean; readonly cueingLabel: string | null } {
   const preset = RADAR_PRESETS[battery.presetId];
   if (!battery.enabled || preset.category === 'airborne' || battery.missileSpeedMps <= 0) {
@@ -887,12 +946,6 @@ function canBatteryLaunchAtTime(
   if (battery.sectorEnabled && horizM > 1) {
     const bearing = initialBearingDeg(battery.position, tgt.position);
     if (!isAzimuthInSector(bearing, battery.sectorAzimuthDeg, battery.sectorWidthDeg, true)) {
-      return { eligible: false, engagedViaDatalink: false, cueingLabel: null };
-    }
-  }
-  if (enforceKeepOut && defendedTarget && defendedTarget.keepOutRadiusKm > 0) {
-    const distToAssetM = haversineDistanceMeters(tgt.position, defendedTarget.position);
-    if (distToAssetM <= defendedTarget.keepOutRadiusKm * 1000) {
       return { eligible: false, engagedViaDatalink: false, cueingLabel: null };
     }
   }
@@ -916,6 +969,7 @@ function canBatteryLaunchAtTime(
  * - 4.0 s scan revisit, 2-of-3 firm track initiation, 12.0 s Kalman track coasting behind ridges
  * - TEWA battery selection respecting reaction time, IACCS +2 s handoff, channels & magazines
  * - Full 3D ENU interceptor launches (boost, loft, Pure 3D PN, ARH Pitbull handover, analytic CPA)
+ * - Enforces exact `effectiveKeepOutKm` boundary so late inside-keep-out hits are flagged explicitly
  * - If a missile loses lock or misses, inner/subsequent batteries launch automatically!
  */
 export function runDeterministicEngagement(
@@ -928,12 +982,19 @@ export function runDeterministicEngagement(
     readonly networkedIaccs?: boolean;
     readonly defendedTarget?: DefendedTarget | null;
     readonly enforceKeepOut?: boolean;
+    readonly effectiveKeepOutKm?: number;
     readonly dtSec?: number;
   },
 ): DeterministicKillChainResult {
   const networkedIaccs = options?.networkedIaccs ?? false;
   const defendedTarget = options?.defendedTarget ?? null;
-  const enforceKeepOut = options?.enforceKeepOut ?? false;
+  const effectiveKeepOutKm =
+    options?.effectiveKeepOutKm !== undefined
+      ? Math.max(0, options.effectiveKeepOutKm)
+      : options?.enforceKeepOut && defendedTarget
+        ? Math.max(0, defendedTarget.keepOutRadiusKm)
+        : 0;
+  const effectiveKeepOutM = effectiveKeepOutKm * 1000;
   const dtSec = options?.dtSec ?? 0.5;
 
   const emptyTrack: TrackFile = {
@@ -954,6 +1015,8 @@ export function runDeterministicEngagement(
       threatDestroyedTimeSec: null,
       firstFirmTrackTimeSec: null,
       winningFlight: null,
+      lateKeepOutFlight: null,
+      lateKeepOutDistKm: null,
       finalTrackFile: emptyTrack,
     };
   }
@@ -968,6 +1031,8 @@ export function runDeterministicEngagement(
       threatDestroyedTimeSec: null,
       firstFirmTrackTimeSec: null,
       winningFlight: null,
+      lateKeepOutFlight: null,
+      lateKeepOutDistKm: null,
       finalTrackFile: emptyTrack,
     };
   }
@@ -1005,7 +1070,10 @@ export function runDeterministicEngagement(
   // Deterministic scan-by-scan tracking + TEWA dispatch at 1.0 s decision cadence
   const flights: LaunchedInterceptor[] = [];
   let winningFlight: FlyoutSimulationResult | null = null;
+  let lateKeepOutFlight: FlyoutSimulationResult | null = null;
+  let lateKeepOutDistKm: number | null = null;
   let threatDestroyedTimeSec: number | null = null;
+  let physicalImpactTimeSec: number | null = null;
   let nextScanTimeSec = 0;
   let flightSeq = 1;
 
@@ -1017,7 +1085,7 @@ export function runDeterministicEngagement(
 
   const decisionStep = 1.0;
   for (let t = 0; t <= kin.totalDurationSec + 0.001; t += decisionStep) {
-    if (threatDestroyedTimeSec !== null && t >= threatDestroyedTimeSec) {
+    if (physicalImpactTimeSec !== null && t >= physicalImpactTimeSec) {
       break;
     }
 
@@ -1095,8 +1163,6 @@ export function runDeterministicEngagement(
         tgt,
         sample,
         networkedIaccs,
-        defendedTarget,
-        enforceKeepOut,
       );
       if (!check.eligible) {
         // Coasting tolerance: only reset battery readiness if track dropped or outside range
@@ -1151,7 +1217,7 @@ export function runDeterministicEngagement(
 
     // Avoid firing duplicate shots simultaneously if an earlier flight is already inbound and on track to hit
     const hasPendingHit =
-      threatDestroyedTimeSec !== null && t < threatDestroyedTimeSec;
+      physicalImpactTimeSec !== null && t < physicalImpactTimeSec;
     if (hasPendingHit) {
       continue;
     }
@@ -1187,13 +1253,21 @@ export function runDeterministicEngagement(
     flights.push(simRes.flight);
 
     if (simRes.flight.outcome === 'hit') {
+      const distToTargetM =
+        defendedTarget !== null && simRes.interceptPosition !== null
+          ? haversineDistanceMeters(simRes.interceptPosition, defendedTarget.position)
+          : null;
       const keepOutFail =
-        enforceKeepOut &&
-        defendedTarget !== null &&
-        defendedTarget.keepOutRadiusKm > 0 &&
-        simRes.interceptPosition !== null &&
-        haversineDistanceMeters(simRes.interceptPosition, defendedTarget.position) <=
-          defendedTarget.keepOutRadiusKm * 1000;
+        effectiveKeepOutM > 0 &&
+        distToTargetM !== null &&
+        distToTargetM <= effectiveKeepOutM;
+
+      if (
+        physicalImpactTimeSec === null ||
+        simRes.flight.endTimeSec < physicalImpactTimeSec
+      ) {
+        physicalImpactTimeSec = simRes.flight.endTimeSec;
+      }
 
       if (!keepOutFail) {
         if (
@@ -1203,15 +1277,23 @@ export function runDeterministicEngagement(
           threatDestroyedTimeSec = simRes.flight.endTimeSec;
           winningFlight = simRes;
         }
+      } else if (
+        lateKeepOutFlight === null ||
+        simRes.flight.endTimeSec < lateKeepOutFlight.flight.endTimeSec
+      ) {
+        lateKeepOutFlight = simRes;
+        lateKeepOutDistKm = distToTargetM !== null ? distToTargetM / 1000 : null;
       }
     }
   }
 
   return {
     interceptorFlights: flights,
-    threatDestroyedTimeSec,
+    threatDestroyedTimeSec: threatDestroyedTimeSec ?? lateKeepOutFlight?.flight.endTimeSec ?? null,
     firstFirmTrackTimeSec,
     winningFlight,
+    lateKeepOutFlight,
+    lateKeepOutDistKm,
     finalTrackFile: {
       state: trackState,
       scanWindow: [...scanWindow],

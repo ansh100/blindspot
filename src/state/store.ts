@@ -23,6 +23,7 @@ import type {
   DefenseTemplateId,
   GeoPoint,
   HotspotPreset,
+  KeepOutMode,
   MonteCarloConfig,
   MonteCarloResult,
   OptimizedSiteCandidate,
@@ -60,6 +61,7 @@ export const DEFAULT_SIM_CONFIG: MonteCarloConfig = {
   staggerIntervalSec: 12,
   doctrine: 'shoot_shoot_look',
   enforceKeepOut: true,
+  keepOutMode: 'threat_aware',
   networkedIaccs: false,
 };
 
@@ -587,9 +589,25 @@ export function updateSimConfigInState(
   const staggerIntervalSec = Math.round(
     clamp(patch.staggerIntervalSec ?? prev.staggerIntervalSec, 2, 60),
   );
-  const enforceKeepOut = patch.enforceKeepOut ?? prev.enforceKeepOut;
+  const prevMode: KeepOutMode =
+    prev.keepOutMode ?? (prev.enforceKeepOut ? 'threat_aware' : 'off');
+  let keepOutMode: KeepOutMode = prevMode;
+  let enforceKeepOut = prev.enforceKeepOut;
+
+  if (patch.keepOutMode !== undefined) {
+    keepOutMode = patch.keepOutMode;
+    enforceKeepOut = keepOutMode !== 'off';
+  } else if (patch.enforceKeepOut !== undefined) {
+    enforceKeepOut = patch.enforceKeepOut;
+    keepOutMode = enforceKeepOut
+      ? prevMode === 'off'
+        ? 'threat_aware'
+        : prevMode
+      : 'off';
+  }
+
   const networkedIaccs = patch.networkedIaccs ?? state.networkedIaccs;
-  const keepOutChanged = enforceKeepOut !== prev.enforceKeepOut;
+  const keepOutChanged = enforceKeepOut !== prev.enforceKeepOut || keepOutMode !== prevMode;
   const iaccsChanged = networkedIaccs !== state.networkedIaccs;
 
   const updated: ScenarioState = {
@@ -605,6 +623,7 @@ export function updateSimConfigInState(
       staggerIntervalSec,
       doctrine: patch.doctrine ?? prev.doctrine,
       enforceKeepOut,
+      keepOutMode,
       networkedIaccs,
     },
   };

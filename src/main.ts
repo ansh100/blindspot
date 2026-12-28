@@ -13,7 +13,11 @@ import { MarkerLayer } from './map/markerLayer';
 import { OverlayLayer } from './map/overlayLayer';
 import { PathLayer } from './map/pathLayer';
 import { DefendedTargetLayer } from './map/targetLayer';
-import { destinationPoint } from './physics';
+import {
+  destinationPoint,
+  resolveEffectiveKeepOutKm,
+  resolveKeepOutMode,
+} from './physics';
 import {
   addRadarToState,
   addWaypointToState,
@@ -181,7 +185,11 @@ function bootstrap(): void {
 
   const syncDefendedTargetLayer = (): void => {
     const s = store.getState();
-    targetLayer.sync(resolveDefendedTarget(s.defendedTargetId), s.simConfig.enforceKeepOut);
+    const defendedTarget = resolveDefendedTarget(s.defendedTargetId);
+    const threat = THREAT_PRESETS[s.threatId];
+    const mode = resolveKeepOutMode(s.simConfig.keepOutMode, s.simConfig.enforceKeepOut);
+    const effectiveKm = resolveEffectiveKeepOutKm(defendedTarget, threat, mode);
+    targetLayer.sync(defendedTarget, effectiveKm, mode, threat.isExpendable);
     targetLayer.syncCandidates(s.optimizerResult?.candidates ?? []);
   };
 
@@ -206,7 +214,18 @@ function bootstrap(): void {
 
     store.patchState({ pathComputing: true });
     const threat = THREAT_PRESETS[s.threatId];
-    terrainClient.analyzePath(s.radars, s.target, threat, s.waypoints, s.networkedIaccs);
+    const defendedTarget = resolveDefendedTarget(s.defendedTargetId);
+    const mode = resolveKeepOutMode(s.simConfig.keepOutMode, s.simConfig.enforceKeepOut);
+    const effectiveKeepOutKm = resolveEffectiveKeepOutKm(defendedTarget, threat, mode);
+    terrainClient.analyzePath(
+      s.radars,
+      s.target,
+      threat,
+      s.waypoints,
+      s.networkedIaccs,
+      defendedTarget,
+      effectiveKeepOutKm,
+    );
   };
 
   const schedulePathAnalysis = (immediate = false): void => {
@@ -296,14 +315,16 @@ function bootstrap(): void {
       roseRunning: true,
       roseProgressText: 'Scanning 0/36…',
     });
+    const mode = resolveKeepOutMode(s.simConfig.keepOutMode, s.simConfig.enforceKeepOut);
     terrainClient.computeVulnerabilityRose(
       s.radars,
       s.target,
       THREAT_PRESETS[s.threatId],
       defendedTarget,
       s.roseCorridorKm,
-      s.simConfig.enforceKeepOut,
+      mode !== 'off',
       s.networkedIaccs,
+      mode,
     );
   };
 
@@ -317,12 +338,13 @@ function bootstrap(): void {
       });
       return;
     }
+    const mode = resolveKeepOutMode(s.simConfig.keepOutMode, s.simConfig.enforceKeepOut);
     const freshBaseline =
       s.roseResult &&
       !s.roseStale &&
       s.roseResult.targetId === defendedTarget.id &&
       s.roseResult.corridorLengthKm === s.roseCorridorKm &&
-      s.roseResult.enforceKeepOut === s.simConfig.enforceKeepOut &&
+      (s.roseResult.keepOutMode ?? (s.roseResult.enforceKeepOut ? 'threat_aware' : 'off')) === mode &&
       s.roseResult.networkedIaccs === s.networkedIaccs
         ? s.roseResult
         : null;
@@ -341,7 +363,8 @@ function bootstrap(): void {
         minRadiusKm: s.optimizerMinRadiusKm,
         maxRadiusKm: s.optimizerMaxRadiusKm,
         corridorLengthKm: s.roseCorridorKm,
-        enforceKeepOut: s.simConfig.enforceKeepOut,
+        enforceKeepOut: mode !== 'off',
+        keepOutMode: mode,
         networkedIaccs: s.networkedIaccs,
       },
       freshBaseline,
@@ -855,6 +878,7 @@ function bootstrap(): void {
           optimizerProgressText: null,
         });
         syncDefendedTargetLayer();
+        schedulePathAnalysis(true);
         const selected = resolveDefendedTarget(targetId);
         if (selected) {
           mapController.flyToPoint(selected.position, 7.2);
@@ -967,10 +991,17 @@ function bootstrap(): void {
         handleDeployOptimizedCandidate(candidate);
       },
       onUpdateSimConfig: (patch: Partial<MonteCarloConfig>) => {
-        const prevKeepOut = store.getState().simConfig.enforceKeepOut;
-        store.setState(updateSimConfigInState(store.getState(), patch));
-        if (patch.enforceKeepOut !== undefined && patch.enforceKeepOut !== prevKeepOut) {
+        const prev = store.getState().simConfig;
+        const prevMode = resolveKeepOutMode(prev.keepOutMode, prev.enforceKeepOut);
+        const nextState = updateSimConfigInState(store.getState(), patch);
+        const nextMode = resolveKeepOutMode(
+          nextState.simConfig.keepOutMode,
+          nextState.simConfig.enforceKeepOut,
+        );
+        store.setState(nextState);
+        if (nextMode !== prevMode) {
           syncDefendedTargetLayer();
+          schedulePathAnalysis(true);
         }
       },
       onRandomizeSeed: () => {

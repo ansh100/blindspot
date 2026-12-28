@@ -6,6 +6,7 @@ import type {
   PathSampleState,
 } from '../types/analysis';
 import type { GeoPoint, RadarSite, TargetProfile, ThreatProfile } from '../types/domain';
+import type { DefendedTarget, KeepOutMode } from '../types/simulation';
 import { runDeterministicEngagement } from './engagementEngine';
 import {
   destinationPoint,
@@ -22,6 +23,48 @@ import type { ElevationSampler } from './terrarium';
 
 export const IACCS_HANDOFF_LATENCY_SEC = 2.0;
 export const IACCS_PK_MODIFIER = 0.94;
+export const TERMINAL_DEBRIS_KEEPOUT_KM = 2.5;
+
+/**
+ * Resolves the active Keep-Out mode from optional `keepOutMode` and legacy `enforceKeepOut`.
+ */
+export function resolveKeepOutMode(
+  keepOutMode?: KeepOutMode,
+  enforceKeepOut?: boolean,
+): KeepOutMode {
+  if (keepOutMode !== undefined) {
+    return keepOutMode;
+  }
+  return enforceKeepOut === false ? 'off' : 'threat_aware';
+}
+
+/**
+ * Computes the effective keep-out radius (km) around `defendedTarget` for a given threat:
+ * - `'off'` -> `0 km`
+ * - `'strict_standoff'` -> full `defendedTarget.keepOutRadiusKm` (15–30 km) for all threats
+ * - `'threat_aware'` -> full `defendedTarget.keepOutRadiusKm` for manned/non-expendable strike
+ *   aircraft (`!threat.isExpendable`), and `2.5 km` terminal debris radius (`TERMINAL_DEBRIS_KEEPOUT_KM`)
+ *   for expendable cruise missiles & OWA drones (`threat.isExpendable`).
+ */
+export function resolveEffectiveKeepOutKm(
+  defendedTarget: DefendedTarget | null,
+  threat: ThreatProfile,
+  mode: KeepOutMode = 'threat_aware',
+): number {
+  if (!defendedTarget || mode === 'off') {
+    return 0;
+  }
+  const targetRadiusKm = Math.max(0, defendedTarget.keepOutRadiusKm);
+  if (targetRadiusKm <= 0) {
+    return 0;
+  }
+  if (mode === 'strict_standoff') {
+    return targetRadiusKm;
+  }
+  return threat.isExpendable
+    ? Math.min(targetRadiusKm, TERMINAL_DEBRIS_KEEPOUT_KM)
+    : targetRadiusKm;
+}
 
 export interface RouteSamplePoint {
   readonly distanceKm: number;
@@ -35,6 +78,8 @@ export interface PathAnalysisOptions {
   readonly maxRaySteps?: number;
   readonly networkedIaccs?: boolean;
   readonly engagementMode?: 'active' | 'fast_screening';
+  readonly defendedTarget?: DefendedTarget | null;
+  readonly effectiveKeepOutKm?: number;
   readonly shouldCancel?: () => boolean;
 }
 
@@ -291,6 +336,9 @@ export function analyzeAttackPath(
   const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const shouldCancel = options?.shouldCancel;
   const networkedIaccs = options?.networkedIaccs ?? false;
+  const defendedTarget = options?.defendedTarget ?? null;
+  const effectiveKeepOutKm = Math.max(0, options?.effectiveKeepOutKm ?? 0);
+  const effectiveKeepOutM = effectiveKeepOutKm * 1000;
 
   const routePoints = sampleRouteWaypoints(
     waypoints,
@@ -414,6 +462,17 @@ export function analyzeAttackPath(
   let interceptCueingSensorLabel: string | null = null;
   let interceptReactionSec = 0;
   let interceptFlyoutSec = 0;
+
+  let lateSampleIndex: number | null = null;
+  let lateKm: number | null = null;
+  let lateTimeSec: number | null = null;
+  let latePosition: GeoPoint | null = null;
+  let lateRadarId: string | null = null;
+  let lateRadarLabel: string | null = null;
+  let lateSlantRangeKm: number | null = null;
+  let lateEngagedViaDatalink = false;
+  let lateCueingSensorLabel: string | null = null;
+  let lateDistToTargetKm: number | null = null;
 
   const dtSec = routePoints.length > 1 ? totalDurationSec / (routePoints.length - 1) : 0;
 
@@ -588,17 +647,37 @@ export function analyzeAttackPath(
       }
 
       if (marginSec >= 0 && interceptSampleIndex === null) {
-        interceptSampleIndex = idx;
-        interceptKm = pt.distanceKm;
-        interceptTimeSec = timeSec;
-        interceptPosition = pt.position;
-        interceptingRadarId = pr.radar.id;
-        interceptingRadarLabel = pr.radar.label;
-        interceptSlantRangeKm = slantRangeM / 1000;
-        interceptEngagedViaDatalink = isRemote;
-        interceptCueingSensorLabel = isRemote ? primaryCueingLabel : null;
-        interceptReactionSec = pr.radar.reactionTimeSec + handoffLatency;
-        interceptFlyoutSec = flyoutSec;
+        const distToAssetM =
+          defendedTarget !== null
+            ? haversineDistanceMeters(pt.position, defendedTarget.position)
+            : null;
+        const isInsideKeepOut =
+          effectiveKeepOutM > 0 && distToAssetM !== null && distToAssetM <= effectiveKeepOutM;
+
+        if (!isInsideKeepOut) {
+          interceptSampleIndex = idx;
+          interceptKm = pt.distanceKm;
+          interceptTimeSec = timeSec;
+          interceptPosition = pt.position;
+          interceptingRadarId = pr.radar.id;
+          interceptingRadarLabel = pr.radar.label;
+          interceptSlantRangeKm = slantRangeM / 1000;
+          interceptEngagedViaDatalink = isRemote;
+          interceptCueingSensorLabel = isRemote ? primaryCueingLabel : null;
+          interceptReactionSec = pr.radar.reactionTimeSec + handoffLatency;
+          interceptFlyoutSec = flyoutSec;
+        } else if (lateSampleIndex === null) {
+          lateSampleIndex = idx;
+          lateKm = pt.distanceKm;
+          lateTimeSec = timeSec;
+          latePosition = pt.position;
+          lateRadarId = pr.radar.id;
+          lateRadarLabel = pr.radar.label;
+          lateSlantRangeKm = slantRangeM / 1000;
+          lateEngagedViaDatalink = isRemote;
+          lateCueingSensorLabel = isRemote ? primaryCueingLabel : null;
+          lateDistToTargetKm = distToAssetM !== null ? distToAssetM / 1000 : null;
+        }
       }
     }
 
@@ -647,6 +726,8 @@ export function analyzeAttackPath(
     engagementMode === 'active'
       ? runDeterministicEngagement(samples, radars, target, threat, sampleElevation, {
           networkedIaccs,
+          defendedTarget,
+          effectiveKeepOutKm,
           dtSec: 0.5,
         })
       : null;
@@ -670,6 +751,10 @@ export function analyzeAttackPath(
     const hitSample = samples[hitSampleIdx];
     const hitPos = wf.interceptPosition ?? hitSample?.position ?? null;
     const hitDistKm = wf.interceptDistanceKm ?? hitSample?.distanceKm ?? 0;
+    const distToTargetKm =
+      defendedTarget !== null && hitPos !== null
+        ? Number((haversineDistanceMeters(hitPos, defendedTarget.position) / 1000).toFixed(1))
+        : null;
     const batteryObj = radarById.get(fl.batteryId);
     const slantKm =
       batteryObj && hitPos
@@ -709,11 +794,83 @@ export function analyzeAttackPath(
       engagedViaDatalink: fl.engagedViaDatalink,
       cueingSensorLabel: fl.cueingSensorLabel,
       peakSimultaneousLocks,
+      interceptInsideKeepOut: false,
+      interceptDistToTargetKm: distToTargetKm,
+      effectiveKeepOutKm,
+    };
+  } else if (activeRun && activeRun.lateKeepOutFlight) {
+    const lf = activeRun.lateKeepOutFlight;
+    const fl = lf.flight;
+    const hitTime = fl.endTimeSec;
+    let hitSampleIdx = 0;
+    let bestDt = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < samples.length; i++) {
+      const d = Math.abs((samples[i]?.timeSec ?? 0) - hitTime);
+      if (d < bestDt) {
+        bestDt = d;
+        hitSampleIdx = i;
+      }
+    }
+    const hitSample = samples[hitSampleIdx];
+    const hitPos = lf.interceptPosition ?? hitSample?.position ?? null;
+    const hitDistKm = lf.interceptDistanceKm ?? hitSample?.distanceKm ?? 0;
+    const distToTargetKm = Number(
+      (
+        activeRun.lateKeepOutDistKm ??
+        (defendedTarget && hitPos
+          ? haversineDistanceMeters(hitPos, defendedTarget.position) / 1000
+          : 0)
+      ).toFixed(1),
+    );
+    const batteryObj = radarById.get(fl.batteryId);
+    const slantKm =
+      batteryObj && hitPos
+        ? Math.hypot(
+            haversineDistanceMeters(batteryObj.radar.position, hitPos),
+            (lf.interceptAltitudeMsl ?? hitSample?.targetAltitudeMsl ?? 0) - batteryObj.antennaAltMsl,
+          ) / 1000
+        : 0;
+    const targetName = defendedTarget?.name ?? 'target';
+    const cueSuffix =
+      fl.engagedViaDatalink && fl.cueingSensorLabel
+        ? ` · IACCS via ${fl.cueingSensorLabel}`
+        : '';
+
+    verdict = {
+      level: 'marginal',
+      label: 'LATE HIT — INSIDE KEEP-OUT',
+      summary: `${fl.batteryLabel} intercepted ${distToTargetKm.toFixed(1)} km from ${targetName} — inside ${effectiveKeepOutKm} km keep-out ring (Launch T+${fl.launchTimeSec.toFixed(0)}s → Hit T+${hitTime.toFixed(0)}s · Pk ${Math.round(fl.terminalPk * 100)}%${cueSuffix}).`,
+      totalExposureSec,
+      totalLockSec,
+      longestContinuousLockSec,
+      exposedDistancePct,
+      firstDetectionSampleIndex,
+      firstDetectionKm,
+      firstDetectionTimeSec,
+      firstDetectionPosition,
+      firstDetectingRadarLabel,
+      interceptSampleIndex: hitSampleIdx,
+      interceptKm: hitDistKm,
+      interceptTimeSec: hitTime,
+      interceptPosition: hitPos,
+      interceptingRadarId: fl.batteryId,
+      interceptingRadarLabel: fl.batteryLabel,
+      interceptSlantRangeKm: slantKm,
+      engagedViaDatalink: fl.engagedViaDatalink,
+      cueingSensorLabel: fl.cueingSensorLabel,
+      peakSimultaneousLocks,
+      interceptInsideKeepOut: true,
+      interceptDistToTargetKm: distToTargetKm,
+      effectiveKeepOutKm,
     };
   } else if (engagementMode === 'fast_screening' && interceptSampleIndex !== null && interceptingRadarLabel !== null) {
     const tti = interceptTimeSec ?? 0;
     const dist = interceptKm ?? 0;
     const slant = interceptSlantRangeKm ?? 0;
+    const distToTargetKm =
+      defendedTarget !== null && interceptPosition !== null
+        ? Number((haversineDistanceMeters(interceptPosition, defendedTarget.position) / 1000).toFixed(1))
+        : null;
     const cueSuffix =
       interceptEngagedViaDatalink && interceptCueingSensorLabel
         ? ` · IACCS cued via ${interceptCueingSensorLabel}`
@@ -741,6 +898,39 @@ export function analyzeAttackPath(
       engagedViaDatalink: interceptEngagedViaDatalink,
       cueingSensorLabel: interceptCueingSensorLabel,
       peakSimultaneousLocks,
+      interceptInsideKeepOut: false,
+      interceptDistToTargetKm: distToTargetKm,
+      effectiveKeepOutKm,
+    };
+  } else if (engagementMode === 'fast_screening' && lateSampleIndex !== null && lateRadarLabel !== null) {
+    const distToTargetKm = Number((lateDistToTargetKm ?? 0).toFixed(1));
+    const targetName = defendedTarget?.name ?? 'target';
+    verdict = {
+      level: 'marginal',
+      label: 'LATE HIT — INSIDE KEEP-OUT',
+      summary: `${lateRadarLabel} intercepted ${distToTargetKm.toFixed(1)} km from ${targetName} — inside ${effectiveKeepOutKm} km keep-out ring.`,
+      totalExposureSec,
+      totalLockSec,
+      longestContinuousLockSec,
+      exposedDistancePct,
+      firstDetectionSampleIndex,
+      firstDetectionKm,
+      firstDetectionTimeSec,
+      firstDetectionPosition,
+      firstDetectingRadarLabel,
+      interceptSampleIndex: lateSampleIndex,
+      interceptKm: lateKm,
+      interceptTimeSec: lateTimeSec,
+      interceptPosition: latePosition,
+      interceptingRadarId: lateRadarId,
+      interceptingRadarLabel: lateRadarLabel,
+      interceptSlantRangeKm: lateSlantRangeKm,
+      engagedViaDatalink: lateEngagedViaDatalink,
+      cueingSensorLabel: lateCueingSensorLabel,
+      peakSimultaneousLocks,
+      interceptInsideKeepOut: true,
+      interceptDistToTargetKm: distToTargetKm,
+      effectiveKeepOutKm,
     };
   } else if (activeRun && activeRun.interceptorFlights.length > 0) {
     const lastFlight = activeRun.interceptorFlights[activeRun.interceptorFlights.length - 1]!;

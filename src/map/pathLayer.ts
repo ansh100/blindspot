@@ -610,10 +610,13 @@ export class PathLayer {
     }
 
     if (verdict.interceptPosition && verdict.interceptKm !== null) {
+      const isLate = verdict.interceptInsideKeepOut === true;
       const el = createPinMarker(
-        'intercept',
-        'INTERCEPT',
-        `${verdict.interceptKm.toFixed(0)} km · T+${(verdict.interceptTimeSec ?? 0).toFixed(0)}s`,
+        isLate ? 'detect' : 'intercept',
+        isLate ? 'LATE HIT' : 'INTERCEPT',
+        isLate
+          ? `${verdict.interceptDistToTargetKm?.toFixed(1) ?? verdict.interceptKm.toFixed(0)} km · INSIDE KO`
+          : `${verdict.interceptKm.toFixed(0)} km · T+${(verdict.interceptTimeSec ?? 0).toFixed(0)}s`,
       );
       this.interceptMarker = new Marker({ element: el, anchor: 'center' })
         .setLngLat([verdict.interceptPosition.lng, verdict.interceptPosition.lat])

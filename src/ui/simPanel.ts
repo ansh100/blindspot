@@ -5,7 +5,12 @@ import {
   RADAR_PRESETS,
   TARGET_SECTOR_LABELS,
   TARGET_SECTOR_ORDER,
+  THREAT_PRESETS,
 } from '../data';
+import {
+  resolveEffectiveKeepOutKm,
+  resolveKeepOutMode,
+} from '../physics';
 import {
   hasNearbyGroundSam,
   QUICK_DEFENSE_RADIUS_KM,
@@ -17,6 +22,7 @@ import type {
   DefenseTemplateId,
   FailureReasonKey,
   FiringDoctrine,
+  KeepOutMode,
   MonteCarloConfig,
   MonteCarloResult,
   MonteCarloTrialCount,
@@ -241,20 +247,52 @@ export class SimPanel {
       notes.className = 'text-[11px] leading-snug text-slate-400';
       notes.textContent = selected.notes;
 
-      // Keep-Out toggle
+      // Threat-Aware Keep-Out Mode cycler: threat_aware -> strict_standoff -> off
+      const activeThreat = THREAT_PRESETS[state.threatId];
+      const activeMode = resolveKeepOutMode(
+        state.simConfig.keepOutMode,
+        state.simConfig.enforceKeepOut,
+      );
+      const effectiveKm = resolveEffectiveKeepOutKm(selected, activeThreat, activeMode);
+
       const keepOutBtn = document.createElement('button');
       keepOutBtn.id = `${this.scope}-sim-keepout-toggle`;
       keepOutBtn.type = 'button';
-      keepOutBtn.setAttribute('aria-pressed', state.simConfig.enforceKeepOut ? 'true' : 'false');
-      keepOutBtn.textContent = state.simConfig.enforceKeepOut
-        ? `Keep-Out Ring (${selected.keepOutRadiusKm} km): ENFORCED`
-        : `Keep-Out Ring (${selected.keepOutRadiusKm} km): IGNORED`;
-      keepOutBtn.className = state.simConfig.enforceKeepOut
-        ? 'w-full min-h-[38px] px-2.5 rounded-lg text-[11px] font-semibold bg-amber-500/16 text-amber-200 border border-amber-500/45 cursor-pointer transition-colors'
-        : 'w-full min-h-[38px] px-2.5 rounded-lg text-[11px] font-medium bg-slate-800/80 text-slate-400 border border-slate-700/50 hover:text-slate-200 cursor-pointer transition-colors';
+      keepOutBtn.setAttribute('aria-pressed', activeMode !== 'off' ? 'true' : 'false');
+      keepOutBtn.dataset['keepoutMode'] = activeMode;
+
+      if (activeMode === 'threat_aware') {
+        const suffix = activeThreat.isExpendable
+          ? `${effectiveKm} km Terminal`
+          : `${effectiveKm} km Standoff`;
+        keepOutBtn.textContent = `Keep-Out: THREAT-AWARE (${suffix})`;
+        keepOutBtn.className =
+          'w-full min-h-[38px] px-2.5 rounded-lg text-[11px] font-semibold bg-amber-500/16 text-amber-200 border border-amber-500/45 hover:bg-amber-500/24 cursor-pointer transition-colors';
+      } else if (activeMode === 'strict_standoff') {
+        keepOutBtn.textContent = `Keep-Out: STRICT STANDOFF (${effectiveKm} km All)`;
+        keepOutBtn.className =
+          'w-full min-h-[38px] px-2.5 rounded-lg text-[11px] font-semibold bg-orange-500/20 text-orange-200 border border-orange-500/55 hover:bg-orange-500/28 cursor-pointer transition-colors';
+      } else {
+        keepOutBtn.textContent = `Keep-Out: OFF (${selected.keepOutRadiusKm} km Ignored)`;
+        keepOutBtn.className =
+          'w-full min-h-[38px] px-2.5 rounded-lg text-[11px] font-medium bg-slate-800/80 text-slate-400 border border-slate-700/50 hover:text-slate-200 cursor-pointer transition-colors';
+      }
+
       keepOutBtn.addEventListener('click', () => {
-        const current = this.latestState?.simConfig.enforceKeepOut ?? true;
-        this.callbacks.onUpdateSimConfig({ enforceKeepOut: !current });
+        const curMode = resolveKeepOutMode(
+          this.latestState?.simConfig.keepOutMode,
+          this.latestState?.simConfig.enforceKeepOut,
+        );
+        const nextMode: KeepOutMode =
+          curMode === 'threat_aware'
+            ? 'strict_standoff'
+            : curMode === 'strict_standoff'
+              ? 'off'
+              : 'threat_aware';
+        this.callbacks.onUpdateSimConfig({
+          keepOutMode: nextMode,
+          enforceKeepOut: nextMode !== 'off',
+        });
       });
 
       // Origin Selector dropdown + Plot Route button

@@ -50,6 +50,7 @@ const BASE_CONFIG: MonteCarloConfig = {
   staggerIntervalSec: 15,
   doctrine: '1_shot',
   enforceKeepOut: false,
+  keepOutMode: 'off',
 };
 
 describe('Indian Subcontinent Defended Target Catalog', () => {
@@ -368,8 +369,8 @@ describe('runMonteCarloSimulation', () => {
     expect(withDecoys.failureBreakdown.channel_saturation).toBeGreaterThan(0);
   });
 
-  it('counts intercepts occurring inside the Keep-Out Radius as failed defense when enforced', () => {
-    // Route starts 22 km west of ORIGIN; keep-out radius = 25 km -> entire corridor is inside keep-out!
+  it('counts intercepts occurring inside the Keep-Out Radius as failed defense when enforced in strict_standoff mode', () => {
+    // Route starts 22 km west of ORIGIN; keep-out radius = 25 km -> entire corridor is inside strict standoff keep-out!
     const defended: DefendedTarget = {
       ...DEFENDED_TARGET_MAP['ambala_afs']!,
       position: ORIGIN,
@@ -390,7 +391,7 @@ describe('runMonteCarloSimulation', () => {
       MEDIUM_AGL_TARGET,
       THREAT_PRESETS.cruise_missile,
       defended,
-      { ...BASE_CONFIG, trials: 100, enforceKeepOut: true },
+      { ...BASE_CONFIG, trials: 100, enforceKeepOut: true, keepOutMode: 'strict_standoff' },
       () => 200,
     );
     const ignored = runMonteCarloSimulation(
@@ -399,7 +400,7 @@ describe('runMonteCarloSimulation', () => {
       MEDIUM_AGL_TARGET,
       THREAT_PRESETS.cruise_missile,
       defended,
-      { ...BASE_CONFIG, trials: 100, enforceKeepOut: false },
+      { ...BASE_CONFIG, trials: 100, enforceKeepOut: false, keepOutMode: 'off' },
       () => 200,
     );
 

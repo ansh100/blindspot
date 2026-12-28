@@ -562,7 +562,15 @@ export class ProfileChart {
         verdict.firstDetectionKm !== null && Math.abs(verdict.interceptKm - verdict.firstDetectionKm) < totalDistKm * 0.2
           ? 24
           : 0;
-      drawPin(verdict.interceptKm, '#ef4444', `INTERCEPT ${verdict.interceptKm.toFixed(0)}km`, yOffset);
+      const isLate = verdict.interceptInsideKeepOut === true;
+      drawPin(
+        verdict.interceptKm,
+        isLate ? '#f59e0b' : '#ef4444',
+        isLate
+          ? `LATE HIT ${verdict.interceptDistToTargetKm?.toFixed(1) ?? verdict.interceptKm.toFixed(0)}km (KO)`
+          : `INTERCEPT ${verdict.interceptKm.toFixed(0)}km`,
+        yOffset,
+      );
     }
 
     // Live interactive scrubber cursor

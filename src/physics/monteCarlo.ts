@@ -17,6 +17,7 @@ import type {
 import {
   BDA_DELAY_SEC,
   BDA_ERROR_RATE,
+  computeManeuverNezFactor,
   computeScanPd,
   type FlyoutSimulationResult,
   precomputeRouteKinematics,
@@ -27,6 +28,8 @@ import {
   analyzeAttackPath,
   IACCS_HANDOFF_LATENCY_SEC,
   IACCS_PK_MODIFIER,
+  resolveEffectiveKeepOutKm,
+  resolveKeepOutMode,
 } from './intercept';
 import {
   effectiveRangeKmForRcs,
@@ -128,7 +131,8 @@ export function computeDetectionProbability(rangeRatio: number): number {
 /**
  * Dynamic single-shot kill probability (Pk) adjusted for outer slant range,
  * ultra-low-altitude ground clutter (< 150 m AGL), supersonic target speed (> 340 m/s),
- * and optional IACCS remote-cueing cooperative guidance modifier (0.94x).
+ * maneuvering NEZ penalty against high-G fighters (7.5–9.0 G), and optional IACCS
+ * remote-cueing cooperative guidance modifier (0.94x).
  */
 export function computeDynamicPk(
   basePk: number,
@@ -136,6 +140,8 @@ export function computeDynamicPk(
   aglMeters: number,
   speedMps: number,
   isRemoteCued = false,
+  targetMaxManeuverG = 1.5,
+  aspectCos = -1.0,
 ): number {
   if (basePk <= 0) {
     return 0;
@@ -146,9 +152,16 @@ export function computeDynamicPk(
     aglMeters >= 150 ? 1.0 : 0.75 + 0.25 * (Math.max(0, aglMeters) / 150);
   const fSpeed =
     speedMps <= 340 ? 1.0 : Math.max(0.75, 1 - 0.15 * ((speedMps - 340) / 340));
+  const estTerminalEnergyRatio = Math.min(1, Math.max(0.3, 1.0 - 0.65 * Math.max(0, rangeRatio)));
+  const fNez = computeManeuverNezFactor(
+    targetMaxManeuverG,
+    estTerminalEnergyRatio * 1000,
+    1000,
+    aspectCos,
+  );
   const fDatalink = isRemoteCued ? IACCS_PK_MODIFIER : 1.0;
 
-  return Math.min(0.95, Math.max(0.05, basePk * fRange * fClutter * fSpeed * fDatalink));
+  return Math.min(0.95, Math.max(0.05, basePk * fRange * fClutter * fSpeed * fNez * fDatalink));
 }
 
 function findSampleAtOrAfterTime(
@@ -186,10 +199,9 @@ function extractBatteryLockWindows(
   pathSamples: readonly PathSample[],
   batteries: readonly ActiveSamBattery[],
   defendedTarget: DefendedTarget | null,
-  enforceKeepOut: boolean,
+  effectiveKeepOutKm: number,
 ): readonly BatteryLockWindow[] {
-  const keepOutM =
-    enforceKeepOut && defendedTarget ? defendedTarget.keepOutRadiusKm * 1000 : 0;
+  const keepOutM = effectiveKeepOutKm > 0 && defendedTarget ? effectiveKeepOutKm * 1000 : 0;
   const windows: BatteryLockWindow[] = [];
 
   for (let bIdx = 0; bIdx < batteries.length; bIdx++) {
@@ -306,10 +318,9 @@ export function runMonteCarloSimulation(
   const staggerSec = Math.max(1, config.staggerIntervalSec);
   const missionKillThreshold = Math.max(1, defendedTarget?.leakersToNeutralize ?? 1);
 
-  const keepOutM =
-    config.enforceKeepOut && defendedTarget && defendedTarget.keepOutRadiusKm > 0
-      ? defendedTarget.keepOutRadiusKm * 1000
-      : 0;
+  const keepOutMode = resolveKeepOutMode(config.keepOutMode, config.enforceKeepOut);
+  const effectiveKeepOutKm = resolveEffectiveKeepOutKm(defendedTarget, threat, keepOutMode);
+  const keepOutM = effectiveKeepOutKm * 1000;
 
   const pathAnalysis =
     options?.precomputedPath ??
@@ -317,6 +328,8 @@ export function runMonteCarloSimulation(
       sampleCount: 300,
       networkedIaccs,
       engagementMode: 'fast_screening',
+      defendedTarget,
+      effectiveKeepOutKm,
       shouldCancel,
     });
   if (!pathAnalysis) {
@@ -361,7 +374,7 @@ export function runMonteCarloSimulation(
     pathAnalysis.samples,
     batteries,
     defendedTarget,
-    config.enforceKeepOut,
+    effectiveKeepOutKm,
   );
 
   // Cache exact 3D ENU flyout/Pitbull geometry per (battery, 1s launch bucket, remote flag)
@@ -743,6 +756,7 @@ export function runMonteCarloSimulation(
     costExchangeRatio,
     networkedIaccs,
     remoteCuedKills,
+    effectiveKeepOutKm,
     computeTimeMs,
   };
 }

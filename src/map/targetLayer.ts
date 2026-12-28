@@ -1,6 +1,6 @@
 import { Marker, type GeoJSONSource, type Map as MapLibreMap } from 'maplibre-gl';
 import { destinationPoint } from '../physics';
-import type { DefendedTarget, OptimizedSiteCandidate } from '../types';
+import type { DefendedTarget, KeepOutMode, OptimizedSiteCandidate } from '../types';
 
 const KEEPOUT_SOURCE_ID = 'blindspot-keepout-source';
 const KEEPOUT_FILL_LAYER_ID = 'blindspot-keepout-fill';
@@ -20,13 +20,19 @@ interface KeepOutFeatureCollection {
 
 function buildKeepOutGeoJson(
   target: DefendedTarget | null,
+  effectiveKeepOutKm: number,
   enforced: boolean,
 ): KeepOutFeatureCollection {
-  if (!target || target.keepOutRadiusKm <= 0) {
+  if (!target) {
     return { type: 'FeatureCollection', features: [] };
   }
 
-  const radiusM = target.keepOutRadiusKm * 1000;
+  const displayRadiusKm = enforced ? effectiveKeepOutKm : target.keepOutRadiusKm;
+  if (displayRadiusKm <= 0) {
+    return { type: 'FeatureCollection', features: [] };
+  }
+
+  const radiusM = displayRadiusKm * 1000;
   const ring: [number, number][] = [];
   const segments = 72;
   for (let i = 0; i <= segments; i++) {
@@ -60,7 +66,9 @@ export class DefendedTargetLayer {
   private styleReady = false;
   private destroyed = false;
   private currentTarget: DefendedTarget | null = null;
-  private enforceKeepOut = true;
+  private effectiveKeepOutKm = 0;
+  private keepOutMode: KeepOutMode = 'threat_aware';
+  private isExpendableThreat = true;
   private candidates: readonly OptimizedSiteCandidate[] = [];
   private marker: Marker | null = null;
   private candidateMarkers: Marker[] = [];
@@ -142,11 +150,21 @@ export class DefendedTargetLayer {
     }
   }
 
-  sync(target: DefendedTarget | null, enforceKeepOut: boolean): void {
+  sync(
+    target: DefendedTarget | null,
+    effectiveKeepOutKm: number,
+    keepOutMode: KeepOutMode = 'threat_aware',
+    isExpendableThreat = true,
+  ): void {
     const unchanged =
-      this.currentTarget?.id === target?.id && this.enforceKeepOut === enforceKeepOut;
+      this.currentTarget?.id === target?.id &&
+      this.effectiveKeepOutKm === effectiveKeepOutKm &&
+      this.keepOutMode === keepOutMode &&
+      this.isExpendableThreat === isExpendableThreat;
     this.currentTarget = target;
-    this.enforceKeepOut = enforceKeepOut;
+    this.effectiveKeepOutKm = effectiveKeepOutKm;
+    this.keepOutMode = keepOutMode;
+    this.isExpendableThreat = isExpendableThreat;
     if (this.styleReady && !this.destroyed && !unchanged) {
       this.applyState();
     }
@@ -207,9 +225,10 @@ export class DefendedTargetLayer {
   }
 
   private applyState(): void {
+    const enforced = this.keepOutMode !== 'off' && this.effectiveKeepOutKm > 0;
     const src = this.map.getSource(KEEPOUT_SOURCE_ID) as GeoJSONSource | undefined;
     if (src) {
-      src.setData(buildKeepOutGeoJson(this.currentTarget, this.enforceKeepOut));
+      src.setData(buildKeepOutGeoJson(this.currentTarget, this.effectiveKeepOutKm, enforced));
     }
 
     this.marker?.remove();
@@ -221,7 +240,7 @@ export class DefendedTargetLayer {
 
     const root = document.createElement('div');
     root.className = 'target-diamond-marker';
-    root.dataset['enforced'] = this.enforceKeepOut ? 'true' : 'false';
+    root.dataset['enforced'] = enforced ? 'true' : 'false';
 
     const pill = document.createElement('div');
     pill.className = 'target-diamond-pill font-mono-tabular';
@@ -232,9 +251,13 @@ export class DefendedTargetLayer {
 
     const subEl = document.createElement('span');
     subEl.className = 'target-diamond-sub';
-    subEl.textContent = this.enforceKeepOut
-      ? `${this.currentTarget.keepOutRadiusKm} km KEEP-OUT`
-      : 'KEEP-OUT OFF';
+    if (!enforced) {
+      subEl.textContent = 'KEEP-OUT OFF';
+    } else if (this.keepOutMode === 'threat_aware' && this.isExpendableThreat) {
+      subEl.textContent = `${this.effectiveKeepOutKm} km TERMINAL`;
+    } else {
+      subEl.textContent = `${this.effectiveKeepOutKm} km STANDOFF`;
+    }
 
     pill.append(titleEl, subEl);
 

@@ -14,6 +14,7 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     defaultAltitudeReference: 'agl',
     unitCostUsdK: 1200,
     isExpendable: true,
+    maxManeuverG: 1.5,
     description: 'Low-altitude terrain-hugging subsonic penetration missile.',
   },
   supersonic_cruise: {
@@ -27,6 +28,7 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     defaultAltitudeReference: 'agl',
     unitCostUsdK: 2800,
     isExpendable: true,
+    maxManeuverG: 2.5,
     description: 'Mach 2.8 ramjet sea/terrain-skimming strike missile.',
   },
   stealth_jet: {
@@ -40,6 +42,7 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     defaultAltitudeReference: 'msl',
     unitCostUsdK: 85000,
     isExpendable: false,
+    maxManeuverG: 7.5,
     description: 'Very-low-observable high-altitude tactical strike aircraft.',
   },
   fighter_4_5: {
@@ -53,6 +56,7 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     defaultAltitudeReference: 'agl',
     unitCostUsdK: 65000,
     isExpendable: false,
+    maxManeuverG: 9.0,
     description: 'Fast conventional multirole strike package.',
   },
   owa_drone: {
@@ -66,6 +70,7 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     defaultAltitudeReference: 'agl',
     unitCostUsdK: 45,
     isExpendable: true,
+    maxManeuverG: 1.5,
     description: 'Slow, low-RCS one-way attack loitering munition.',
   },
 };

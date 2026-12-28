@@ -8,6 +8,7 @@ import type {
 } from './domain';
 import type {
   DefendedTarget,
+  KeepOutMode,
   MonteCarloConfig,
   MonteCarloResult,
   SiteOptimizerConfig,
@@ -34,6 +35,8 @@ export type WorkerRequest =
       readonly threat: ThreatProfile;
       readonly waypoints: readonly GeoPoint[];
       readonly networkedIaccs?: boolean;
+      readonly defendedTarget?: DefendedTarget | null;
+      readonly effectiveKeepOutKm?: number;
     }
   | {
       readonly type: 'RUN_MONTE_CARLO';
@@ -54,6 +57,7 @@ export type WorkerRequest =
       readonly defendedTarget: DefendedTarget;
       readonly corridorLengthKm: number;
       readonly enforceKeepOut: boolean;
+      readonly keepOutMode?: KeepOutMode;
       readonly networkedIaccs: boolean;
     }
   | {

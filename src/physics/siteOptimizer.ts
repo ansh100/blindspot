@@ -160,6 +160,7 @@ export function optimizeGapFillerSites(
     computeVulnerabilityRose(defendedTarget, existingRadars, target, threat, sampleElevation, {
       corridorLengthKm: config.corridorLengthKm,
       enforceKeepOut: config.enforceKeepOut,
+      keepOutMode: config.keepOutMode,
       networkedIaccs: config.networkedIaccs,
       shouldCancel,
     });
@@ -248,6 +249,7 @@ export function optimizeGapFillerSites(
         {
           corridorLengthKm: config.corridorLengthKm,
           enforceKeepOut: config.enforceKeepOut,
+          keepOutMode: config.keepOutMode,
           networkedIaccs: config.networkedIaccs,
           sampleCount: COARSE_SAMPLES,
           rayStepMeters: COARSE_RAY_STEP_M,
@@ -319,6 +321,7 @@ export function optimizeGapFillerSites(
         {
           corridorLengthKm: config.corridorLengthKm,
           enforceKeepOut: config.enforceKeepOut,
+          keepOutMode: config.keepOutMode,
           networkedIaccs: config.networkedIaccs,
           sampleCount: DEFAULT_ROSE_SAMPLES,
           rayStepMeters: DEFAULT_ROSE_RAY_STEP_M,

@@ -295,7 +295,12 @@ describe('Milestone 8 — 360° Threat-Axis Vulnerability Rose', () => {
       CRUISE_TARGET,
       THREAT_PRESETS.cruise_missile,
       mountainArcDem,
-      { corridorLengthKm: 120, enforceKeepOut: true, networkedIaccs: false },
+      {
+        corridorLengthKm: 120,
+        enforceKeepOut: true,
+        keepOutMode: 'strict_standoff',
+        networkedIaccs: false,
+      },
     );
 
     expect(rose).not.toBeNull();
@@ -389,6 +394,7 @@ describe('Milestone 8 — Terrain-Aware Gap-Filler Site Optimizer', () => {
         maxRadiusKm: 32,
         corridorLengthKm: 120,
         enforceKeepOut: true,
+        keepOutMode: 'strict_standoff',
         networkedIaccs: true,
       },
       ridgeDem,

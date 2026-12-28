@@ -1,6 +1,7 @@
 import type {
   DefendedTarget,
   GeoPoint,
+  KeepOutMode,
   MonteCarloConfig,
   RadarSite,
   SiteOptimizerConfig,
@@ -175,6 +176,8 @@ export class TerrainClient {
     threat: ThreatProfile,
     waypoints: readonly GeoPoint[],
     networkedIaccs = false,
+    defendedTarget: DefendedTarget | null = null,
+    effectiveKeepOutKm = 0,
   ): number {
     if (this.latestPathRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -197,6 +200,8 @@ export class TerrainClient {
       threat,
       waypoints,
       networkedIaccs,
+      defendedTarget,
+      effectiveKeepOutKm,
     };
     this.worker.postMessage(request);
     return requestId;
@@ -245,6 +250,7 @@ export class TerrainClient {
     corridorLengthKm: number,
     enforceKeepOut: boolean,
     networkedIaccs: boolean,
+    keepOutMode?: KeepOutMode,
   ): number {
     if (this.latestRoseRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -268,6 +274,7 @@ export class TerrainClient {
       defendedTarget,
       corridorLengthKm,
       enforceKeepOut,
+      keepOutMode,
       networkedIaccs,
     };
     this.worker.postMessage(request);

@@ -59,6 +59,7 @@ export type {
   DefenseTemplateId,
   FailureReasonKey,
   FiringDoctrine,
+  KeepOutMode,
   MonteCarloConfig,
   MonteCarloResult,
   MonteCarloTrialCount,

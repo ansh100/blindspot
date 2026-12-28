@@ -389,9 +389,11 @@ export class AttackPanel {
         this.firstDetectValEl.textContent =
           verdict.firstDetectionKm !== null ? `${verdict.firstDetectionKm.toFixed(1)} km` : 'None';
         this.batteryValEl.textContent = verdict.interceptingRadarLabel
-          ? verdict.engagedViaDatalink && verdict.cueingSensorLabel
-            ? `${verdict.interceptingRadarLabel} (via ${verdict.cueingSensorLabel})`
-            : verdict.interceptingRadarLabel
+          ? verdict.interceptInsideKeepOut && verdict.interceptDistToTargetKm != null
+            ? `${verdict.interceptingRadarLabel} (${verdict.interceptDistToTargetKm.toFixed(1)} km · Late)`
+            : verdict.engagedViaDatalink && verdict.cueingSensorLabel
+              ? `${verdict.interceptingRadarLabel} (via ${verdict.cueingSensorLabel})`
+              : verdict.interceptingRadarLabel
           : 'None';
       } else {
         this.exposureValEl.textContent = '—';
