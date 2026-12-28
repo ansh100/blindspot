@@ -82,3 +82,12 @@ export {
   sampleRouteWaypoints,
 } from './intercept';
 export type { PathAnalysisOptions, RouteSamplePoint } from './intercept';
+
+export {
+  computeDetectionProbability,
+  computeDynamicPk,
+  computeWilsonCi95,
+  createMulberry32,
+  runMonteCarloSimulation,
+} from './monteCarlo';
+export type { MonteCarloRunOptions } from './monteCarlo';

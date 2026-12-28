@@ -6,9 +6,10 @@ import type {
   TargetProfile,
   ThreatProfile,
 } from './domain';
+import type { DefendedTarget, MonteCarloConfig, MonteCarloResult } from './simulation';
 
 export type ViewshedQuality = 'preview' | 'full';
-export type WorkerChannel = 'viewshed' | 'path';
+export type WorkerChannel = 'viewshed' | 'path' | 'simulation';
 
 export type WorkerRequest =
   | {
@@ -27,6 +28,16 @@ export type WorkerRequest =
       readonly waypoints: readonly GeoPoint[];
     }
   | {
+      readonly type: 'RUN_MONTE_CARLO';
+      readonly requestId: number;
+      readonly radars: readonly RadarSite[];
+      readonly target: TargetProfile;
+      readonly threat: ThreatProfile;
+      readonly waypoints: readonly GeoPoint[];
+      readonly defendedTarget: DefendedTarget | null;
+      readonly config: MonteCarloConfig;
+    }
+  | {
       readonly type: 'CANCEL';
       readonly requestId: number;
       readonly channel: WorkerChannel | 'all';
@@ -40,7 +51,7 @@ export type WorkerResponse =
       readonly type: 'PROGRESS';
       readonly requestId: number;
       readonly channel: WorkerChannel;
-      readonly stage: 'fetching_tiles' | 'raycasting' | 'compositing';
+      readonly stage: 'fetching_tiles' | 'raycasting' | 'compositing' | 'simulating';
       readonly completed: number;
       readonly total: number;
     }
@@ -58,6 +69,11 @@ export type WorkerResponse =
       readonly type: 'PATH_RESULT';
       readonly requestId: number;
       readonly analysis: PathAnalysisResult;
+    }
+  | {
+      readonly type: 'SIMULATION_RESULT';
+      readonly requestId: number;
+      readonly result: MonteCarloResult;
     }
   | {
       readonly type: 'CANCELLED';

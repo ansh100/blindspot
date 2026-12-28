@@ -43,3 +43,19 @@ export type {
   ScenarioCameraSnapshot,
   ShareableScenarioInput,
 } from './urlState';
+
+export type {
+  BatteryKillSummary,
+  DefendedTarget,
+  FailureReasonKey,
+  FiringDoctrine,
+  MonteCarloConfig,
+  MonteCarloResult,
+  MonteCarloTrialCount,
+  RaidArrivalMode,
+  TargetCategory,
+  TargetHardening,
+  TargetSector,
+  TargetSide,
+  WilsonInterval,
+} from './simulation';

@@ -1,0 +1,651 @@
+import { RADAR_PRESETS } from '../data/radarPresets';
+import { DECOY_UNIT_COST_USD_K } from '../data/threatPresets';
+import type {
+  BatteryKillSummary,
+  DefendedTarget,
+  FailureReasonKey,
+  GeoPoint,
+  MonteCarloConfig,
+  MonteCarloResult,
+  PathAnalysisResult,
+  PathSample,
+  RadarSite,
+  TargetProfile,
+  ThreatProfile,
+  WilsonInterval,
+} from '../types';
+import { analyzeAttackPath } from './intercept';
+import {
+  effectiveRangeKmForRcs,
+  haversineDistanceMeters,
+  radarAltitudeMsl,
+} from './radarMath';
+import type { ElevationSampler } from './terrarium';
+
+export interface MonteCarloRunOptions {
+  readonly precomputedPath?: PathAnalysisResult;
+  readonly shouldCancel?: () => boolean;
+  readonly onProgress?: (completedTrials: number, totalTrials: number) => void;
+}
+
+interface WindowSampleMetric {
+  readonly timeSec: number;
+  readonly slantRangeM: number;
+  readonly rangeRatio: number;
+  readonly aglMeters: number;
+  readonly insideKeepOut: boolean;
+}
+
+interface BatteryLockWindow {
+  readonly batteryIndex: number;
+  readonly startTimeSec: number;
+  readonly endTimeSec: number;
+  readonly samples: readonly WindowSampleMetric[];
+}
+
+interface ActiveSamBattery {
+  readonly radar: RadarSite;
+  readonly effectiveRangeM: number;
+  readonly antennaAltMsl: number;
+}
+
+interface RaidEntity {
+  readonly isDecoy: boolean;
+  readonly offsetSec: number;
+}
+
+const WILSON_Z_95 = 1.96;
+const SLS_ASSESS_SEC = 2.0;
+const CHANNEL_RESET_BUFFER_SEC = 0.5;
+const REACTION_JITTER_HALF_SEC = 1.5;
+
+/**
+ * Deterministic 32-bit seeded PRNG (Mulberry32) producing floats in [0, 1).
+ */
+export function createMulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Computes the 95% Wilson score confidence interval (percentages in [0, 100]).
+ */
+export function computeWilsonCi95(successes: number, total: number): WilsonInterval {
+  if (total <= 0) {
+    return { lowerPct: 0, upperPct: 0 };
+  }
+  const clampedSuccesses = Math.min(total, Math.max(0, successes));
+  const pHat = clampedSuccesses / total;
+  const z2 = WILSON_Z_95 * WILSON_Z_95;
+  const denom = 1 + z2 / total;
+  const center = (pHat + z2 / (2 * total)) / denom;
+  const halfWidth =
+    (WILSON_Z_95 / denom) * Math.sqrt((pHat * (1 - pHat)) / total + z2 / (4 * total * total));
+
+  const lower = Math.max(0, Math.min(1, center - halfWidth)) * 100;
+  const upper = Math.max(0, Math.min(1, center + halfWidth)) * 100;
+  return {
+    lowerPct: Number(lower.toFixed(1)),
+    upperPct: Number(upper.toFixed(1)),
+  };
+}
+
+/**
+ * Smooth detection probability (Pd) tapering near outer 25% of RCS-scaled radar range.
+ */
+export function computeDetectionProbability(rangeRatio: number): number {
+  if (!Number.isFinite(rangeRatio) || rangeRatio < 0 || rangeRatio > 1.0) {
+    return 0;
+  }
+  if (rangeRatio <= 0.75) {
+    return 0.98;
+  }
+  const t = (rangeRatio - 0.75) / 0.25;
+  const smooth = 0.5 * (1 - Math.cos(Math.PI * t));
+  return 0.98 - 0.43 * smooth;
+}
+
+/**
+ * Dynamic single-shot kill probability (Pk) adjusted for outer slant range,
+ * ultra-low-altitude ground clutter (< 150 m AGL), and supersonic target speed (> 340 m/s).
+ */
+export function computeDynamicPk(
+  basePk: number,
+  rangeRatio: number,
+  aglMeters: number,
+  speedMps: number,
+): number {
+  if (basePk <= 0) {
+    return 0;
+  }
+  const fRange =
+    rangeRatio <= 0.75 ? 1.0 : Math.max(0.65, 1 - 0.35 * ((rangeRatio - 0.75) / 0.25));
+  const fClutter =
+    aglMeters >= 150 ? 1.0 : 0.75 + 0.25 * (Math.max(0, aglMeters) / 150);
+  const fSpeed =
+    speedMps <= 340 ? 1.0 : Math.max(0.75, 1 - 0.15 * ((speedMps - 340) / 340));
+
+  return Math.min(0.95, Math.max(0.05, basePk * fRange * fClutter * fSpeed));
+}
+
+function findSampleAtOrAfterTime(
+  samples: readonly WindowSampleMetric[],
+  targetTimeSec: number,
+): WindowSampleMetric | null {
+  let lo = 0;
+  let hi = samples.length - 1;
+  let best = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const item = samples[mid];
+    if (!item) break;
+    if (item.timeSec >= targetTimeSec) {
+      best = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  return best >= 0 ? (samples[best] ?? null) : null;
+}
+
+function findNearestSampleAtTime(
+  samples: readonly WindowSampleMetric[],
+  targetTimeSec: number,
+): WindowSampleMetric | null {
+  if (samples.length === 0) return null;
+  const after = findSampleAtOrAfterTime(samples, targetTimeSec);
+  if (after) return after;
+  return samples[samples.length - 1] ?? null;
+}
+
+function extractBatteryLockWindows(
+  pathSamples: readonly PathSample[],
+  batteries: readonly ActiveSamBattery[],
+  defendedTarget: DefendedTarget | null,
+  enforceKeepOut: boolean,
+): readonly BatteryLockWindow[] {
+  const keepOutM =
+    enforceKeepOut && defendedTarget ? defendedTarget.keepOutRadiusKm * 1000 : 0;
+  const windows: BatteryLockWindow[] = [];
+
+  for (let bIdx = 0; bIdx < batteries.length; bIdx++) {
+    const battery = batteries[bIdx];
+    if (!battery) continue;
+
+    let currentMetrics: WindowSampleMetric[] = [];
+
+    for (let sIdx = 0; sIdx < pathSamples.length; sIdx++) {
+      const sample = pathSamples[sIdx];
+      if (!sample) continue;
+
+      const isLockedByBattery = sample.lockingRadarIds.includes(battery.radar.id);
+      if (isLockedByBattery) {
+        const horizM = haversineDistanceMeters(battery.radar.position, sample.position);
+        const slantRangeM = Math.hypot(horizM, sample.targetAltitudeMsl - battery.antennaAltMsl);
+        const rangeRatio =
+          battery.effectiveRangeM > 0 ? Math.min(1, horizM / battery.effectiveRangeM) : 1;
+        const aglMeters = Math.max(0, sample.targetAltitudeMsl - sample.terrainElevationM);
+        const insideKeepOut =
+          keepOutM > 0 && defendedTarget !== null
+            ? haversineDistanceMeters(sample.position, defendedTarget.position) <= keepOutM
+            : false;
+
+        currentMetrics.push({
+          timeSec: sample.timeSec,
+          slantRangeM,
+          rangeRatio,
+          aglMeters,
+          insideKeepOut,
+        });
+      } else if (currentMetrics.length > 0) {
+        const first = currentMetrics[0];
+        const last = currentMetrics[currentMetrics.length - 1];
+        if (first && last) {
+          windows.push({
+            batteryIndex: bIdx,
+            startTimeSec: first.timeSec,
+            endTimeSec: last.timeSec,
+            samples: currentMetrics,
+          });
+        }
+        currentMetrics = [];
+      }
+    }
+
+    if (currentMetrics.length > 0) {
+      const first = currentMetrics[0];
+      const last = currentMetrics[currentMetrics.length - 1];
+      if (first && last) {
+        windows.push({
+          batteryIndex: bIdx,
+          startTimeSec: first.timeSec,
+          endTimeSec: last.timeSec,
+          samples: currentMetrics,
+        });
+      }
+    }
+  }
+
+  // Sort chronologically by window start time so outer-tier SAMs engage before inner layers.
+  windows.sort((a, b) => a.startTimeSec - b.startTimeSec);
+  return windows;
+}
+
+function reserveChannel(
+  channelFreeTimes: number[],
+  launchTime: number,
+  releaseTime: number,
+): number {
+  let chosen = -1;
+  let earliestFree = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < channelFreeTimes.length; i++) {
+    const freeAt = channelFreeTimes[i] ?? Number.POSITIVE_INFINITY;
+    if (freeAt <= launchTime && freeAt < earliestFree) {
+      earliestFree = freeAt;
+      chosen = i;
+    }
+  }
+  if (chosen >= 0) {
+    channelFreeTimes[chosen] = releaseTime;
+  }
+  return chosen;
+}
+
+/**
+ * Pure seeded Monte Carlo engagement simulator.
+ * Reuses terrain-evaluated route LOS segments (`analyzeAttackPath`) as baseline geometry,
+ * then simulates N stochastic trials with Pd/Pk degradation, reaction jitter, firing
+ * doctrines (1-Shot / SLS / SSL), raid saturation, decoys, magazine depletion, and keep-out.
+ *
+ * Returns `null` if cancelled via `options.shouldCancel`.
+ */
+export function runMonteCarloSimulation(
+  waypoints: readonly GeoPoint[],
+  radars: readonly RadarSite[],
+  target: TargetProfile,
+  threat: ThreatProfile,
+  defendedTarget: DefendedTarget | null,
+  config: MonteCarloConfig,
+  sampleElevation: ElevationSampler,
+  options?: MonteCarloRunOptions,
+): MonteCarloResult | null {
+  const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const shouldCancel = options?.shouldCancel;
+
+  const trials = Math.max(1, Math.min(2000, Math.floor(config.trials)));
+  const raidSize = Math.max(1, Math.min(24, Math.floor(config.raidSize)));
+  const decoyCount = Math.max(0, Math.min(12, Math.floor(config.decoyCount)));
+  const staggerSec = Math.max(1, config.staggerIntervalSec);
+  const speedMps = Math.max(1, (threat.speedKmh * 1000) / 3600);
+  const missionKillThreshold = Math.max(1, defendedTarget?.leakersToNeutralize ?? 1);
+
+  const pathAnalysis =
+    options?.precomputedPath ??
+    analyzeAttackPath(waypoints, radars, target, threat, sampleElevation, {
+      sampleCount: 300,
+      shouldCancel,
+    });
+  if (!pathAnalysis) {
+    return null;
+  }
+
+  const batteries: ActiveSamBattery[] = [];
+  for (const radar of radars) {
+    if (!radar.enabled) continue;
+    const preset = RADAR_PRESETS[radar.presetId];
+    if (
+      preset.category === 'airborne' ||
+      radar.missileSpeedMps <= 0 ||
+      radar.basePk <= 0 ||
+      radar.magazineSize <= 0 ||
+      radar.maxChannels <= 0
+    ) {
+      continue;
+    }
+    const groundElevM = sampleElevation(radar.position);
+    const antennaAltMsl = radarAltitudeMsl(radar, groundElevM);
+    const effectiveRangeM =
+      effectiveRangeKmForRcs(radar.refRangeKm, target.rcsM2, radar.maxInstrumentalRangeKm) * 1000;
+    if (effectiveRangeM <= 0) continue;
+    if (radar.mountReference === 'msl' && antennaAltMsl <= groundElevM) continue;
+
+    batteries.push({
+      radar,
+      effectiveRangeM,
+      antennaAltMsl,
+    });
+  }
+
+  const lockWindows = extractBatteryLockWindows(
+    pathAnalysis.samples,
+    batteries,
+    defendedTarget,
+    config.enforceKeepOut,
+  );
+
+  const rng = createMulberry32(config.seed);
+
+  const batteryRealKills = new Int32Array(batteries.length);
+  const batteryInterceptorsFired = new Int32Array(batteries.length);
+
+  let trialsWithLeaker = 0;
+  let missionKillTrials = 0;
+  let totalRealLeakers = 0;
+  let totalRealKills = 0;
+  let totalInterceptorsFired = 0;
+  let totalDefenseCostUsdK = 0;
+  let totalOffenseCostUsdK = 0;
+
+  const failureCounts: Record<FailureReasonKey, number> = {
+    terrain_remask: 0,
+    low_pk_miss: 0,
+    channel_saturation: 0,
+    magazine_exhausted: 0,
+    inside_keepout: 0,
+  };
+
+  const progressInterval = Math.max(25, Math.floor(trials / 10));
+
+  for (let trialIdx = 0; trialIdx < trials; trialIdx++) {
+    if (shouldCancel && trialIdx % 25 === 0 && shouldCancel()) {
+      return null;
+    }
+    if (options?.onProgress && trialIdx > 0 && trialIdx % progressInterval === 0) {
+      options.onProgress(trialIdx, trials);
+    }
+
+    // Build and Fisher-Yates shuffle combined real weapons + decoys so decoys realistically
+    // contend for channels and absorb rounds during simultaneous salvos.
+    const totalEntities = raidSize + decoyCount;
+    const isDecoyFlags: boolean[] = [];
+    for (let i = 0; i < raidSize; i++) isDecoyFlags.push(false);
+    for (let i = 0; i < decoyCount; i++) isDecoyFlags.push(true);
+
+    for (let i = isDecoyFlags.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = isDecoyFlags[i]!;
+      isDecoyFlags[i] = isDecoyFlags[j]!;
+      isDecoyFlags[j] = tmp;
+    }
+
+    const entities: RaidEntity[] = [];
+    for (let k = 0; k < totalEntities; k++) {
+      const offsetSec =
+        config.arrivalMode === 'simultaneous_salvo'
+          ? rng() * 1.0
+          : k * staggerSec + (rng() - 0.5) * 0.4;
+      entities.push({
+        isDecoy: isDecoyFlags[k] ?? false,
+        offsetSec: Math.max(0, offsetSec),
+      });
+    }
+    entities.sort((a, b) => a.offsetSec - b.offsetSec);
+
+    const remainingAmmo = batteries.map((b) => b.radar.magazineSize);
+    const channelBusyUntil: number[][] = batteries.map((b) =>
+      Array.from({ length: b.radar.maxChannels }, () => Number.NEGATIVE_INFINITY),
+    );
+
+    let trialRealLeakers = 0;
+    let trialRealKilled = 0;
+    let trialDefenseCost = 0;
+
+    for (const entity of entities) {
+      let killed = false;
+      let sawInsideKeepOut = false;
+      let sawMagazineExhausted = false;
+      let sawChannelSaturation = false;
+      let sawLowPkMiss = false;
+
+      for (const win of lockWindows) {
+        const battery = batteries[win.batteryIndex];
+        const channels = channelBusyUntil[win.batteryIndex];
+        if (!battery || !channels) continue;
+
+        const firstMetric = win.samples[0];
+        if (!firstMetric) continue;
+
+        // Smooth Pd draw near outer RCS-scaled envelope.
+        const pd = computeDetectionProbability(firstMetric.rangeRatio);
+        if (rng() >= pd) {
+          continue;
+        }
+
+        // Reaction-time jitter (+/- 1.5 s).
+        const reactionJitter = (rng() * 2 - 1) * REACTION_JITTER_HALF_SEC;
+        const effectiveReactionSec = Math.max(2, battery.radar.reactionTimeSec + reactionJitter);
+        const launchRelTarget = win.startTimeSec + effectiveReactionSec;
+
+        const launchSample = findSampleAtOrAfterTime(win.samples, launchRelTarget);
+        if (!launchSample) {
+          continue;
+        }
+
+        const flyoutSec = launchSample.slantRangeM / battery.radar.missileSpeedMps;
+        const interceptRelSec = launchSample.timeSec + flyoutSec;
+        if (interceptRelSec > win.endTimeSec) {
+          continue;
+        }
+
+        const interceptSample = findNearestSampleAtTime(win.samples, interceptRelSec);
+        if (!interceptSample) {
+          continue;
+        }
+
+        if (config.enforceKeepOut && interceptSample.insideKeepOut) {
+          sawInsideKeepOut = true;
+          continue;
+        }
+
+        const ammoNow = remainingAmmo[win.batteryIndex] ?? 0;
+        if (ammoNow <= 0) {
+          sawMagazineExhausted = true;
+          continue;
+        }
+
+        const absLaunch = launchSample.timeSec + entity.offsetSec;
+        const absRelease = interceptRelSec + entity.offsetSec + CHANNEL_RESET_BUFFER_SEC;
+        const chIdx = reserveChannel(channels, absLaunch, absRelease);
+        if (chIdx < 0) {
+          sawChannelSaturation = true;
+          continue;
+        }
+
+        const pk = computeDynamicPk(
+          battery.radar.basePk,
+          interceptSample.rangeRatio,
+          interceptSample.aglMeters,
+          speedMps,
+        );
+
+        let roundsFired = 0;
+        let hit = false;
+
+        if (config.doctrine === 'shoot_shoot_look') {
+          // Fire 2-round salvo if >= 2 rounds remain; cleanly fall back to last 1 round if only 1 left.
+          if (ammoNow >= 2) {
+            roundsFired = 2;
+            remainingAmmo[win.batteryIndex] = ammoNow - 2;
+            const shot1 = rng() < pk;
+            const shot2 = rng() < pk;
+            hit = shot1 || shot2;
+          } else {
+            roundsFired = 1;
+            remainingAmmo[win.batteryIndex] = ammoNow - 1;
+            hit = rng() < pk;
+          }
+        } else if (config.doctrine === 'shoot_look_shoot') {
+          roundsFired = 1;
+          remainingAmmo[win.batteryIndex] = ammoNow - 1;
+          hit = rng() < pk;
+
+          if (!hit && (remainingAmmo[win.batteryIndex] ?? 0) >= 1) {
+            const secondLaunchRel = interceptRelSec + SLS_ASSESS_SEC;
+            const secondLaunchSample = findSampleAtOrAfterTime(win.samples, secondLaunchRel);
+            if (secondLaunchSample) {
+              const flyout2 = secondLaunchSample.slantRangeM / battery.radar.missileSpeedMps;
+              const intercept2Rel = secondLaunchSample.timeSec + flyout2;
+              if (intercept2Rel <= win.endTimeSec) {
+                const intercept2Sample = findNearestSampleAtTime(win.samples, intercept2Rel);
+                if (intercept2Sample && !(config.enforceKeepOut && intercept2Sample.insideKeepOut)) {
+                  remainingAmmo[win.batteryIndex] = (remainingAmmo[win.batteryIndex] ?? 1) - 1;
+                  roundsFired += 1;
+                  channels[chIdx] = intercept2Rel + entity.offsetSec + CHANNEL_RESET_BUFFER_SEC;
+                  const pk2 = computeDynamicPk(
+                    battery.radar.basePk,
+                    intercept2Sample.rangeRatio,
+                    intercept2Sample.aglMeters,
+                    speedMps,
+                  );
+                  hit = rng() < pk2;
+                } else if (intercept2Sample?.insideKeepOut) {
+                  sawInsideKeepOut = true;
+                }
+              }
+            }
+          }
+        } else {
+          // 1_shot doctrine
+          roundsFired = 1;
+          remainingAmmo[win.batteryIndex] = ammoNow - 1;
+          hit = rng() < pk;
+        }
+
+        batteryInterceptorsFired[win.batteryIndex] =
+          (batteryInterceptorsFired[win.batteryIndex] ?? 0) + roundsFired;
+        totalInterceptorsFired += roundsFired;
+        trialDefenseCost += roundsFired * battery.radar.interceptorCostUsdK;
+
+        if (hit) {
+          killed = true;
+          if (!entity.isDecoy) {
+            batteryRealKills[win.batteryIndex] =
+              (batteryRealKills[win.batteryIndex] ?? 0) + 1;
+            trialRealKilled += 1;
+            totalRealKills += 1;
+          }
+          break;
+        } else {
+          sawLowPkMiss = true;
+        }
+      }
+
+      if (!killed && !entity.isDecoy) {
+        trialRealLeakers += 1;
+        totalRealLeakers += 1;
+
+        if (sawInsideKeepOut) {
+          failureCounts.inside_keepout += 1;
+        } else if (sawMagazineExhausted) {
+          failureCounts.magazine_exhausted += 1;
+        } else if (sawChannelSaturation) {
+          failureCounts.channel_saturation += 1;
+        } else if (sawLowPkMiss) {
+          failureCounts.low_pk_miss += 1;
+        } else {
+          failureCounts.terrain_remask += 1;
+        }
+      }
+    }
+
+    if (trialRealLeakers > 0) {
+      trialsWithLeaker += 1;
+    }
+    if (trialRealLeakers >= missionKillThreshold) {
+      missionKillTrials += 1;
+    }
+
+    totalDefenseCostUsdK += trialDefenseCost;
+    const trialOffenseCost =
+      (threat.isExpendable ? raidSize : trialRealKilled) * threat.unitCostUsdK +
+      decoyCount * DECOY_UNIT_COST_USD_K;
+    totalOffenseCostUsdK += trialOffenseCost;
+  }
+
+  const totalRealWeapons = trials * raidSize;
+  const penetrationRatePct = Number(((trialsWithLeaker / trials) * 100).toFixed(1));
+  const missionKillRatePct = Number(((missionKillTrials / trials) * 100).toFixed(1));
+  const weaponLeakerRatePct = Number(((totalRealLeakers / totalRealWeapons) * 100).toFixed(1));
+
+  const killsByBattery: BatteryKillSummary[] = batteries
+    .map((b, idx) => {
+      const kills = batteryRealKills[idx] ?? 0;
+      const fired = batteryInterceptorsFired[idx] ?? 0;
+      return {
+        radarId: b.radar.id,
+        label: b.radar.label,
+        presetId: b.radar.presetId,
+        category: RADAR_PRESETS[b.radar.presetId].category,
+        kills,
+        killSharePct: totalRealKills > 0 ? Number(((kills / totalRealKills) * 100).toFixed(1)) : 0,
+        meanInterceptorsFired: Number((fired / trials).toFixed(2)),
+      };
+    })
+    .sort((a, b) => b.kills - a.kills || b.meanInterceptorsFired - a.meanInterceptorsFired);
+
+  const failureBreakdown: Record<FailureReasonKey, number> = {
+    terrain_remask:
+      totalRealLeakers > 0
+        ? Number(((failureCounts.terrain_remask / totalRealLeakers) * 100).toFixed(1))
+        : 0,
+    low_pk_miss:
+      totalRealLeakers > 0
+        ? Number(((failureCounts.low_pk_miss / totalRealLeakers) * 100).toFixed(1))
+        : 0,
+    channel_saturation:
+      totalRealLeakers > 0
+        ? Number(((failureCounts.channel_saturation / totalRealLeakers) * 100).toFixed(1))
+        : 0,
+    magazine_exhausted:
+      totalRealLeakers > 0
+        ? Number(((failureCounts.magazine_exhausted / totalRealLeakers) * 100).toFixed(1))
+        : 0,
+    inside_keepout:
+      totalRealLeakers > 0
+        ? Number(((failureCounts.inside_keepout / totalRealLeakers) * 100).toFixed(1))
+        : 0,
+  };
+
+  const meanDefenseCostUsdK = Number((totalDefenseCostUsdK / trials).toFixed(1));
+  const meanOffenseCostUsdK = Number((totalOffenseCostUsdK / trials).toFixed(1));
+  const costExchangeRatio =
+    meanOffenseCostUsdK > 0
+      ? Number((meanDefenseCostUsdK / meanOffenseCostUsdK).toFixed(2))
+      : null;
+
+  const computeTimeMs = Math.round(
+    (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs,
+  );
+
+  return {
+    trials,
+    seed: config.seed >>> 0,
+    raidSize,
+    decoyCount,
+    totalRealWeapons,
+    trialsWithLeaker,
+    penetrationRatePct,
+    penetrationCi95: computeWilsonCi95(trialsWithLeaker, trials),
+    weaponLeakerRatePct,
+    missionKillThreshold,
+    missionKillTrials,
+    missionKillRatePct,
+    missionKillCi95: computeWilsonCi95(missionKillTrials, trials),
+    meanLeakersPerTrial: Number((totalRealLeakers / trials).toFixed(2)),
+    meanInterceptorsFired: Number((totalInterceptorsFired / trials).toFixed(2)),
+    totalKills: totalRealKills,
+    killsByBattery,
+    failureBreakdown,
+    totalFailedRealWeapons: totalRealLeakers,
+    meanDefenseCostUsdK,
+    meanOffenseCostUsdK,
+    costExchangeRatio,
+    computeTimeMs,
+  };
+}

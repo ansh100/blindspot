@@ -1,5 +1,7 @@
 import type {
+  DefendedTarget,
   GeoPoint,
+  MonteCarloConfig,
   RadarSite,
   TargetProfile,
   ThreatProfile,
@@ -10,6 +12,10 @@ import type {
 
 export type ViewshedResultMessage = Extract<WorkerResponse, { readonly type: 'VIEWSHED_RESULT' }>;
 export type PathResultMessage = Extract<WorkerResponse, { readonly type: 'PATH_RESULT' }>;
+export type SimulationResultMessage = Extract<
+  WorkerResponse,
+  { readonly type: 'SIMULATION_RESULT' }
+>;
 export type ProgressMessage = Extract<WorkerResponse, { readonly type: 'PROGRESS' }>;
 export type ErrorMessage = Extract<WorkerResponse, { readonly type: 'ERROR' }>;
 
@@ -17,11 +23,12 @@ export interface TerrainClientCallbacks {
   readonly onProgress?: (progress: ProgressMessage) => void;
   readonly onViewshedResult: (result: ViewshedResultMessage) => void;
   readonly onPathResult?: (result: PathResultMessage) => void;
+  readonly onSimulationResult?: (result: SimulationResultMessage) => void;
   readonly onError?: (error: ErrorMessage) => void;
 }
 
 /**
- * Main-thread client managing the dedicated viewshed & attack-path Web Worker
+ * Main-thread client managing the dedicated viewshed, attack-path & Monte Carlo Web Worker
  * with independent monotonic requestIds, superseding cancellation, and stale-response filtering.
  */
 export class TerrainClient {
@@ -30,6 +37,7 @@ export class TerrainClient {
   private nextRequestId = 1;
   private latestViewshedRequestId = 0;
   private latestPathRequestId = 0;
+  private latestSimRequestId = 0;
 
   constructor(callbacks: TerrainClientCallbacks) {
     this.callbacks = callbacks;
@@ -57,6 +65,14 @@ export class TerrainClient {
       return;
     }
 
+    if (message.type === 'SIMULATION_RESULT') {
+      if (message.requestId !== this.latestSimRequestId) {
+        return;
+      }
+      this.callbacks.onSimulationResult?.(message);
+      return;
+    }
+
     if (message.type === 'PATH_RESULT') {
       if (message.requestId !== this.latestPathRequestId) {
         return;
@@ -77,6 +93,9 @@ export class TerrainClient {
       return;
     }
     if (message.channel === 'path' && message.requestId !== this.latestPathRequestId) {
+      return;
+    }
+    if (message.channel === 'simulation' && message.requestId !== this.latestSimRequestId) {
       return;
     }
 
@@ -145,6 +164,41 @@ export class TerrainClient {
       target,
       threat,
       waypoints,
+    };
+    this.worker.postMessage(request);
+    return requestId;
+  }
+
+  runMonteCarlo(
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    threat: ThreatProfile,
+    waypoints: readonly GeoPoint[],
+    defendedTarget: DefendedTarget | null,
+    config: MonteCarloConfig,
+  ): number {
+    if (this.latestSimRequestId > 0) {
+      const cancelMsg: WorkerRequest = {
+        type: 'CANCEL',
+        requestId: this.latestSimRequestId,
+        channel: 'simulation',
+      };
+      this.worker.postMessage(cancelMsg);
+    }
+
+    const requestId = this.nextRequestId;
+    this.nextRequestId += 1;
+    this.latestSimRequestId = requestId;
+
+    const request: WorkerRequest = {
+      type: 'RUN_MONTE_CARLO',
+      requestId,
+      radars,
+      target,
+      threat,
+      waypoints,
+      defendedTarget,
+      config,
     };
     this.worker.postMessage(request);
     return requestId;

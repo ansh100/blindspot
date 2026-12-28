@@ -231,4 +231,79 @@ describe('ViewshedWorkerEngine', () => {
     expect(pathResult.analysis.samples.length).toBe(300);
     expect(pathResult.analysis.verdict.level).toBe('intercepted');
   });
+
+  it('runs RUN_MONTE_CARLO off-thread and cancels stale simulation requestIds cleanly', async () => {
+    const deferredResolvers: (() => void)[] = [];
+    const loader = vi.fn<TileLoader>(
+      () =>
+        new Promise<Float32Array>((resolve) => {
+          deferredResolvers.push(() => resolve(makeUniformTile(200)));
+        }),
+    );
+
+    const posted: WorkerResponse[] = [];
+    const cache = new TerrariumTileCache(loader, { maxConcurrency: 4 });
+    const engine = new ViewshedWorkerEngine(cache, (msg) => {
+      posted.push(msg);
+    });
+
+    const origin = { lat: 30.3681, lng: 76.8167 };
+    const radar = createRadarFromPreset('s400', origin, 'sam-sim', {
+      refRangeKm: 120,
+      maxInstrumentalRangeKm: 150,
+    });
+    const waypoints = [destinationPoint(origin, 270, 45_000), origin];
+    const config = {
+      trials: 100 as const,
+      seed: 4242,
+      raidSize: 2,
+      decoyCount: 0,
+      arrivalMode: 'simultaneous_salvo' as const,
+      staggerIntervalSec: 12,
+      doctrine: 'shoot_shoot_look' as const,
+      enforceKeepOut: false,
+    };
+
+    const s1 = engine.handleMessage({
+      type: 'RUN_MONTE_CARLO',
+      requestId: 1,
+      radars: [radar],
+      target: TARGET,
+      threat: THREAT_PRESETS.cruise_missile,
+      waypoints,
+      defendedTarget: null,
+      config,
+    });
+
+    await Promise.resolve();
+    const s2 = engine.handleMessage({
+      type: 'RUN_MONTE_CARLO',
+      requestId: 2,
+      radars: [radar],
+      target: TARGET,
+      threat: THREAT_PRESETS.cruise_missile,
+      waypoints,
+      defendedTarget: null,
+      config,
+    });
+
+    await Promise.resolve();
+    while (deferredResolvers.length > 0) {
+      deferredResolvers.shift()?.();
+    }
+
+    await Promise.all([s1, s2]);
+
+    expect(
+      posted.some((m) => m.type === 'CANCELLED' && m.channel === 'simulation' && m.requestId === 1),
+    ).toBe(true);
+    expect(posted.some((m) => m.type === 'SIMULATION_RESULT' && m.requestId === 1)).toBe(false);
+
+    const simRes = posted.find((m) => m.type === 'SIMULATION_RESULT' && m.requestId === 2);
+    expect(simRes).toBeDefined();
+    if (!simRes || simRes.type !== 'SIMULATION_RESULT') return;
+    expect(simRes.result.trials).toBe(100);
+    expect(simRes.result.totalRealWeapons).toBe(200);
+    expect(simRes.result.totalKills).toBeGreaterThan(100);
+  });
 });

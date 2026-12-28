@@ -8,9 +8,11 @@ import { evaluateUndergroundMslHint } from '../physics';
 import type { PlaybackSpeed, RadarPatch, ScenarioState } from '../state/store';
 import type {
   AltitudeReference,
+  DefendedTarget,
   HotspotId,
   HotspotPreset,
   MobileSheetSnap,
+  MonteCarloConfig,
   RadarPresetId,
   TargetProfile,
   ThreatPresetId,
@@ -19,12 +21,18 @@ import type {
 } from '../types';
 import { AttackPanel } from './attackPanel';
 import { RadarPanel } from './radarPanel';
+import { SimPanel } from './simPanel';
 import { TopBar } from './topBar';
 
-const TAB_ITEMS: readonly { readonly id: UiTab; readonly label: string }[] = [
-  { id: 'radars', label: 'Radars' },
-  { id: 'target', label: 'Target' },
-  { id: 'attack', label: 'Attack' },
+const TAB_ITEMS: readonly {
+  readonly id: UiTab;
+  readonly label: string;
+  readonly shortLabel: string;
+}[] = [
+  { id: 'radars', label: 'Radars', shortLabel: 'Radars' },
+  { id: 'target', label: 'Target', shortLabel: 'Target' },
+  { id: 'attack', label: 'Attack', shortLabel: 'Attack' },
+  { id: 'simulate', label: 'Simulate', shortLabel: 'Sim' },
 ];
 
 const QUICK_ALTITUDES: readonly number[] = [60, 150, 500, 3000, 10000];
@@ -80,6 +88,12 @@ export interface TacticalShellCallbacks {
   readonly onResetRoute: () => void;
   readonly onClearRoute: () => void;
   readonly onToggleProfile: () => void;
+  readonly onSelectDefendedTarget: (targetId: string | null) => void;
+  readonly onAutoPlotRoute: (target: DefendedTarget) => void;
+  readonly onQuickDeployDefense: (target: DefendedTarget) => void;
+  readonly onUpdateSimConfig: (patch: Partial<MonteCarloConfig>) => void;
+  readonly onRandomizeSeed: () => void;
+  readonly onRunSimulation: () => void;
   readonly onShare: () => void;
   readonly onExportCard: () => void;
   readonly onOpenInfo: () => void;
@@ -120,6 +134,8 @@ export class TacticalShell {
   private readonly mobileRadarPanel: RadarPanel;
   private readonly desktopAttackPanel: AttackPanel;
   private readonly mobileAttackPanel: AttackPanel;
+  private readonly desktopSimPanel: SimPanel;
+  private readonly mobileSimPanel: SimPanel;
 
   private state: ScenarioState;
   private activeTab: UiTab = 'radars';
@@ -165,10 +181,21 @@ export class TacticalShell {
       onToggleProfile: callbacks.onToggleProfile,
     };
 
+    const simCallbacks = {
+      onSelectDefendedTarget: callbacks.onSelectDefendedTarget,
+      onAutoPlotRoute: callbacks.onAutoPlotRoute,
+      onQuickDeployDefense: callbacks.onQuickDeployDefense,
+      onUpdateSimConfig: callbacks.onUpdateSimConfig,
+      onRandomizeSeed: callbacks.onRandomizeSeed,
+      onRunSimulation: callbacks.onRunSimulation,
+    };
+
     this.desktopRadarPanel = new RadarPanel('desktop', radarCallbacks);
     this.mobileRadarPanel = new RadarPanel('mobile', radarCallbacks);
     this.desktopAttackPanel = new AttackPanel('desktop', attackCallbacks);
     this.mobileAttackPanel = new AttackPanel('mobile', attackCallbacks);
+    this.desktopSimPanel = new SimPanel('desktop', simCallbacks);
+    this.mobileSimPanel = new SimPanel('mobile', simCallbacks);
 
     this.topBar = new TopBar(
       hotspots,
@@ -283,14 +310,24 @@ export class TacticalShell {
     const bar = document.createElement('nav');
     bar.setAttribute('role', 'tablist');
     bar.setAttribute('aria-label', `${scope} panel tabs`);
-    bar.className = 'grid grid-cols-3 border-b panel-divider shrink-0 bg-black/20';
+    bar.className = 'grid grid-cols-4 border-b panel-divider shrink-0 bg-black/20';
 
     for (const item of TAB_ITEMS) {
       const btn = document.createElement('button');
       btn.id = `${scope}-tab-${item.id}`;
       btn.type = 'button';
       btn.setAttribute('role', 'tab');
-      btn.textContent = item.label;
+      if (item.label !== item.shortLabel) {
+        const full = document.createElement('span');
+        full.className = 'hidden sm:inline';
+        full.textContent = item.label;
+        const compact = document.createElement('span');
+        compact.className = 'sm:hidden';
+        compact.textContent = item.shortLabel;
+        btn.append(full, compact);
+      } else {
+        btn.textContent = item.label;
+      }
       btn.className = 'min-h-[44px] text-xs font-medium tracking-wide transition-colors cursor-pointer';
       btn.addEventListener('click', () => {
         this.setActiveTab(item.id);
@@ -454,6 +491,12 @@ export class TacticalShell {
       return;
     }
 
+    if (this.activeTab === 'simulate') {
+      this.desktopSimPanel.render(this.desktopContent, this.buildDesktopTheaterHeader(), next);
+      this.mobileSimPanel.render(this.mobileContent, null, next);
+      return;
+    }
+
     if (
       this.activeTab === 'target' &&
       !force &&
@@ -522,6 +565,16 @@ export class TacticalShell {
       this.mobileContent.replaceChildren(mobileBuilt.fragment);
       this.patchTargetRefs(this.desktopTargetRefs);
       this.patchTargetRefs(this.mobileTargetRefs);
+      return;
+    }
+
+    if (this.activeTab === 'simulate') {
+      this.desktopSimPanel.render(
+        this.desktopContent,
+        this.buildDesktopTheaterHeader(),
+        this.state,
+      );
+      this.mobileSimPanel.render(this.mobileContent, null, this.state);
       return;
     }
 

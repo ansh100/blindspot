@@ -1,5 +1,7 @@
 import {
   createRadarFromPreset,
+  DEFENDED_TARGET_MAP,
+  findNearestOpposingOrigin,
   HOTSPOT_MAP,
   MAX_LAT,
   MIN_LAT,
@@ -9,11 +11,19 @@ import {
   S400_DEFAULT_MOUNT_M,
   THREAT_PRESETS,
 } from '../data';
+import {
+  destinationPoint,
+  haversineDistanceMeters,
+  initialBearingDeg,
+} from '../physics/radarMath';
 import type {
   AltitudeReference,
   DecodedScenario,
+  DefendedTarget,
   GeoPoint,
   HotspotPreset,
+  MonteCarloConfig,
+  MonteCarloResult,
   PathAnalysisResult,
   RadarPresetId,
   RadarSite,
@@ -35,6 +45,18 @@ export const MIN_CUSTOM_AGL_M = 2;
 export const MAX_CUSTOM_AGL_M = 150;
 export const MIN_CUSTOM_MSL_M = 500;
 export const MAX_CUSTOM_MSL_M = 15000;
+export const QUICK_DEFENSE_RADIUS_KM = 350;
+
+export const DEFAULT_SIM_CONFIG: MonteCarloConfig = {
+  trials: 100,
+  seed: 4242,
+  raidSize: 1,
+  decoyCount: 0,
+  arrivalMode: 'simultaneous_salvo',
+  staggerIntervalSec: 12,
+  doctrine: 'shoot_shoot_look',
+  enforceKeepOut: true,
+};
 
 export type PlaybackSpeed = 1 | 10 | 30;
 
@@ -77,6 +99,11 @@ export interface ScenarioState {
   readonly isPlaying: boolean;
   readonly playbackSpeed: PlaybackSpeed;
   readonly profileOpen: boolean;
+  readonly defendedTargetId: string | null;
+  readonly simConfig: MonteCarloConfig;
+  readonly simResult: MonteCarloResult | null;
+  readonly simRunning: boolean;
+  readonly simProgressText: string | null;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -122,6 +149,11 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     isPlaying: false,
     playbackSpeed: 10,
     profileOpen: false,
+    defendedTargetId: hotspot.id === 'ladakh' ? 'leh_afs' : null,
+    simConfig: { ...DEFAULT_SIM_CONFIG },
+    simResult: null,
+    simRunning: false,
+    simProgressText: null,
   };
 }
 
@@ -147,6 +179,11 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
     isPlaying: false,
     playbackSpeed: 10,
     profileOpen: false,
+    defendedTargetId: decoded.hotspotId === 'ladakh' ? 'leh_afs' : null,
+    simConfig: { ...DEFAULT_SIM_CONFIG },
+    simResult: null,
+    simRunning: false,
+    simProgressText: null,
   };
 }
 
@@ -416,6 +453,131 @@ export function resetWaypointsToHotspotDefault(state: ScenarioState): ScenarioSt
     waypoints: state.hotspot.sampleWaypoints.map((wp) => ({ ...wp })),
     playbackProgress: 0,
     isPlaying: false,
+    simResult: null,
+  };
+}
+
+export function selectDefendedTargetInState(
+  state: ScenarioState,
+  targetId: string | null,
+): ScenarioState {
+  const safeId = targetId && targetId in DEFENDED_TARGET_MAP ? targetId : null;
+  return {
+    ...state,
+    defendedTargetId: safeId,
+    simResult: null,
+  };
+}
+
+export function updateSimConfigInState(
+  state: ScenarioState,
+  patch: Partial<MonteCarloConfig>,
+): ScenarioState {
+  const prev = state.simConfig;
+  const trials = patch.trials ?? prev.trials;
+  const seed =
+    patch.seed !== undefined && Number.isFinite(patch.seed)
+      ? Math.abs(Math.floor(patch.seed)) >>> 0
+      : prev.seed;
+  const raidSize = Math.round(clamp(patch.raidSize ?? prev.raidSize, 1, 24));
+  const decoyCount = Math.round(clamp(patch.decoyCount ?? prev.decoyCount, 0, 12));
+  const staggerIntervalSec = Math.round(
+    clamp(patch.staggerIntervalSec ?? prev.staggerIntervalSec, 2, 60),
+  );
+
+  return {
+    ...state,
+    simConfig: {
+      trials,
+      seed,
+      raidSize,
+      decoyCount,
+      arrivalMode: patch.arrivalMode ?? prev.arrivalMode,
+      staggerIntervalSec,
+      doctrine: patch.doctrine ?? prev.doctrine,
+      enforceKeepOut: patch.enforceKeepOut ?? prev.enforceKeepOut,
+    },
+  };
+}
+
+/**
+ * Checks whether at least one enabled ground SAM battery sits within `maxDistKm`
+ * (default 350 km) of the given defended asset position.
+ */
+export function hasNearbyGroundSam(
+  radars: readonly RadarSite[],
+  targetPosition: GeoPoint,
+  maxDistKm: number = QUICK_DEFENSE_RADIUS_KM,
+): boolean {
+  const maxDistM = maxDistKm * 1000;
+  for (const radar of radars) {
+    if (!radar.enabled) continue;
+    if (RADAR_PRESETS[radar.presetId].category === 'airborne' || radar.missileSpeedMps <= 0) {
+      continue;
+    }
+    if (haversineDistanceMeters(radar.position, targetPosition) <= maxDistM) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Quick-deploys a realistic 2-layer ground SAM defense (1 S-400 + 1 Akash-NG)
+ * positioned around `target` facing the nearest opposing launch origin.
+ */
+export function quickDeployDefenseForTarget(
+  state: ScenarioState,
+  target: DefendedTarget,
+): ScenarioState {
+  const origin = findNearestOpposingOrigin(target);
+  const threatBearing = initialBearingDeg(target.position, origin.position);
+
+  const s400Pos = sanitizePosition(destinationPoint(target.position, threatBearing, 12_000));
+  const akashPos = sanitizePosition(
+    destinationPoint(target.position, (threatBearing + 75) % 360, 6_000),
+  );
+
+  // If near MAX_RADARS capacity, trim farthest sites beyond 350 km to make room cleanly.
+  let baseRadars = [...state.radars];
+  while (baseRadars.length > MAX_RADARS - 2) {
+    let farthestIdx = -1;
+    let farthestDist = -1;
+    for (let i = 0; i < baseRadars.length; i++) {
+      const r = baseRadars[i];
+      if (!r) continue;
+      const d = haversineDistanceMeters(r.position, target.position);
+      if (d > farthestDist) {
+        farthestDist = d;
+        farthestIdx = i;
+      }
+    }
+    if (farthestIdx >= 0) {
+      baseRadars.splice(farthestIdx, 1);
+    } else {
+      break;
+    }
+  }
+
+  const shortTarget = target.name.replace(/\s+(AFS|Air Command|Rail-Road Bridge)$/i, '').slice(0, 18);
+  const s400Id = `qd-${target.id}-s400-${Date.now().toString(36)}-${uniqueCounter++}`;
+  const akashId = `qd-${target.id}-akash-${Date.now().toString(36)}-${uniqueCounter++}`;
+
+  const s400Site = createRadarFromPreset('s400', s400Pos, s400Id, {
+    label: `S-400 ${shortTarget}`.slice(0, MAX_RADAR_LABEL_LEN),
+    sectorAzimuthDeg: Math.round(threatBearing) % 360,
+  });
+  const akashSite = createRadarFromPreset('akash_ng', akashPos, akashId, {
+    label: `Akash-NG ${shortTarget}`.slice(0, MAX_RADAR_LABEL_LEN),
+    sectorAzimuthDeg: Math.round(threatBearing) % 360,
+  });
+
+  return {
+    ...state,
+    radars: [...baseRadars, s400Site, akashSite],
+    selectedRadarId: s400Site.id,
+    interactionMode: { kind: 'idle' },
+    simResult: null,
   };
 }
 

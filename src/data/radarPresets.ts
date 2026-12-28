@@ -20,6 +20,10 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     supportsSectorRotation: false,
     missileSpeedMps: 1190,
     reactionTimeSec: 12,
+    basePk: 0.85,
+    magazineSize: 32,
+    maxChannels: 6,
+    interceptorCostUsdK: 1200,
   },
   patriot_pac3: {
     id: 'patriot_pac3',
@@ -37,6 +41,10 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     supportsSectorRotation: true,
     missileSpeedMps: 1380,
     reactionTimeSec: 9,
+    basePk: 0.84,
+    magazineSize: 32,
+    maxChannels: 6,
+    interceptorCostUsdK: 4000,
   },
   akash_ng: {
     id: 'akash_ng',
@@ -54,6 +62,10 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     supportsSectorRotation: true,
     missileSpeedMps: 850,
     reactionTimeSec: 8,
+    basePk: 0.78,
+    magazineSize: 18,
+    maxChannels: 4,
+    interceptorCostUsdK: 500,
   },
   hq9b: {
     id: 'hq9b',
@@ -71,6 +83,10 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     supportsSectorRotation: true,
     missileSpeedMps: 1350,
     reactionTimeSec: 12,
+    basePk: 0.80,
+    magazineSize: 32,
+    maxChannels: 6,
+    interceptorCostUsdK: 1100,
   },
   pantsir_shorad: {
     id: 'pantsir_shorad',
@@ -88,6 +104,10 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     supportsSectorRotation: false,
     missileSpeedMps: 900,
     reactionTimeSec: 5,
+    basePk: 0.72,
+    magazineSize: 12,
+    maxChannels: 4,
+    interceptorCostUsdK: 150,
   },
   awacs: {
     id: 'awacs',
@@ -105,6 +125,10 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     supportsSectorRotation: false,
     missileSpeedMps: 0,
     reactionTimeSec: 15,
+    basePk: 0,
+    magazineSize: 0,
+    maxChannels: 0,
+    interceptorCostUsdK: 0,
   },
   custom: {
     id: 'custom',
@@ -122,6 +146,10 @@ export const RADAR_PRESETS: Readonly<Record<RadarPresetId, RadarPreset>> = {
     supportsSectorRotation: true,
     missileSpeedMps: 1000,
     reactionTimeSec: 10,
+    basePk: 0.78,
+    magazineSize: 24,
+    maxChannels: 4,
+    interceptorCostUsdK: 800,
   },
 };
 
@@ -159,5 +187,9 @@ export function createRadarFromPreset(
     sectorAzimuthDeg: overrides.sectorAzimuthDeg ?? 0,
     missileSpeedMps: overrides.missileSpeedMps ?? preset.missileSpeedMps,
     reactionTimeSec: overrides.reactionTimeSec ?? preset.reactionTimeSec,
+    basePk: overrides.basePk ?? preset.basePk,
+    magazineSize: overrides.magazineSize ?? preset.magazineSize,
+    maxChannels: overrides.maxChannels ?? preset.maxChannels,
+    interceptorCostUsdK: overrides.interceptorCostUsdK ?? preset.interceptorCostUsdK,
   };
 }

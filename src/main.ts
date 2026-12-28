@@ -1,9 +1,18 @@
 import './styles.css';
-import { DEFAULT_HOTSPOT, HOTSPOT_MAP, HOTSPOTS, THREAT_PRESETS } from './data';
+import {
+  buildAttackRouteToTarget,
+  DEFAULT_HOTSPOT,
+  DEFENDED_TARGET_MAP,
+  findNearestOpposingOrigin,
+  HOTSPOT_MAP,
+  HOTSPOTS,
+  THREAT_PRESETS,
+} from './data';
 import { MapController } from './map/mapController';
 import { MarkerLayer } from './map/markerLayer';
 import { OverlayLayer } from './map/overlayLayer';
 import { PathLayer } from './map/pathLayer';
+import { DefendedTargetLayer } from './map/targetLayer';
 import {
   addRadarToState,
   addWaypointToState,
@@ -12,15 +21,25 @@ import {
   createScenarioStateFromDecoded,
   deleteRadarFromState,
   type PlaybackSpeed,
+  quickDeployDefenseForTarget,
   type RadarPatch,
   resetWaypointsToHotspotDefault,
   ScenarioStore,
+  selectDefendedTargetInState,
   selectThreatPresetInState,
   switchTargetToAgl,
   undoWaypointInState,
   updateRadarInState,
+  updateSimConfigInState,
 } from './state/store';
-import type { GeoPoint, TargetProfile, ThreatPresetId, ViewshedQuality } from './types';
+import type {
+  DefendedTarget,
+  GeoPoint,
+  MonteCarloConfig,
+  TargetProfile,
+  ThreatPresetId,
+  ViewshedQuality,
+} from './types';
 import { exportTacticalCard } from './ui/cardExporter';
 import { PhysicsInfoModal } from './ui/infoModal';
 import { LocationSearchControl } from './ui/locationSearch';
@@ -67,6 +86,10 @@ function clearLocationHash(): void {
   }
 }
 
+function resolveDefendedTarget(targetId: string | null): DefendedTarget | null {
+  return targetId ? (DEFENDED_TARGET_MAP[targetId] ?? null) : null;
+}
+
 function bootstrap(): void {
   const appRoot = document.getElementById('app');
   if (!appRoot) {
@@ -89,6 +112,7 @@ function bootstrap(): void {
   const map = mapController.getMap();
   const overlayLayer = new OverlayLayer(map);
   const pathLayer = new PathLayer(map);
+  const targetLayer = new DefendedTargetLayer(map);
   const toast = new ToastBanner();
   const infoModal = new PhysicsInfoModal();
 
@@ -144,12 +168,18 @@ function bootstrap(): void {
     animFrameId = requestAnimationFrame(tick);
   };
 
+  const syncDefendedTargetLayer = (): void => {
+    const s = store.getState();
+    targetLayer.sync(resolveDefendedTarget(s.defendedTargetId), s.simConfig.enforceKeepOut);
+  };
+
   const syncMapVectors = (): void => {
     const s = store.getState();
     overlayLayer.updateBrochureRings(s.radars, s.target.rcsM2);
     overlayLayer.updateSectorPreview(s.radars, s.target.rcsM2, s.selectedRadarId);
     markerLayer.sync(s.radars, s.stats?.siteGroundElevationsM ?? {}, s.selectedRadarId);
     pathLayer.sync(s.waypoints, s.pathAnalysis, s.playbackProgress);
+    syncDefendedTargetLayer();
   };
 
   const dispatchPathAnalysis = (): void => {
@@ -215,6 +245,29 @@ function bootstrap(): void {
         dispatchViewshed(nextQ);
       }
     }, 65);
+  };
+
+  const dispatchMonteCarlo = (): void => {
+    const s = store.getState();
+    if (s.waypoints.length < 2) {
+      toast.show('Plot or Auto-Plot an attack route before simulating', {
+        tone: 'warning',
+        durationMs: 3600,
+      });
+      return;
+    }
+    store.patchState({
+      simRunning: true,
+      simProgressText: `Simulating 0/${s.simConfig.trials}…`,
+    });
+    terrainClient.runMonteCarlo(
+      s.radars,
+      s.target,
+      THREAT_PRESETS[s.threatId],
+      s.waypoints,
+      resolveDefendedTarget(s.defendedTargetId),
+      s.simConfig,
+    );
   };
 
   const handleScrub = (progress01: number): void => {
@@ -390,6 +443,12 @@ function bootstrap(): void {
 
   const terrainClient = new TerrainClient({
     onProgress: (progress) => {
+      if (progress.channel === 'simulation') {
+        store.patchState({
+          simProgressText: `Simulating ${progress.completed}/${progress.total}…`,
+        });
+        return;
+      }
       const text =
         progress.stage === 'fetching_tiles'
           ? `DEM ${progress.completed}/${progress.total}`
@@ -419,8 +478,18 @@ function bootstrap(): void {
       const s = store.getState();
       pathLayer.sync(s.waypoints, result.analysis, s.playbackProgress);
     },
+    onSimulationResult: (msg) => {
+      store.patchState({
+        simResult: msg.result,
+        simRunning: false,
+        simProgressText: null,
+      });
+    },
     onError: (error) => {
-      if (error.channel === 'path') {
+      if (error.channel === 'simulation') {
+        store.patchState({ simRunning: false, simProgressText: null });
+        toast.show('Monte Carlo simulation failed — try again', { tone: 'warning' });
+      } else if (error.channel === 'path') {
         store.patchState({ pathComputing: false });
       } else {
         store.patchState({ statusText: 'DEM ERROR', statusTone: 'warning' });
@@ -591,6 +660,56 @@ function bootstrap(): void {
           shell.collapseMobileSheet();
         }
       },
+      onSelectDefendedTarget: (targetId: string | null) => {
+        store.setState(selectDefendedTargetInState(store.getState(), targetId));
+        syncDefendedTargetLayer();
+        const selected = resolveDefendedTarget(targetId);
+        if (selected) {
+          mapController.flyToPoint(selected.position, 7.2);
+        }
+      },
+      onAutoPlotRoute: (target: DefendedTarget) => {
+        stopPlaybackLoop();
+        const origin = findNearestOpposingOrigin(target);
+        const route = buildAttackRouteToTarget(origin, target);
+        store.patchState({
+          waypoints: route,
+          playbackProgress: 0,
+          isPlaying: false,
+          simResult: null,
+        });
+        syncMapVectors();
+        schedulePathAnalysis(true);
+        const mid = route[1] ?? target.position;
+        mapController.flyToPoint(mid, 6.8);
+        toast.show(`Attack vector plotted: ${origin.name} → ${target.name}`, {
+          tone: 'info',
+          durationMs: 3800,
+        });
+      },
+      onQuickDeployDefense: (target: DefendedTarget) => {
+        store.setState(quickDeployDefenseForTarget(store.getState(), target));
+        syncMapVectors();
+        scheduleViewshed('full');
+        toast.show(`Deployed S-400 + Akash-NG defending ${target.name}`, {
+          tone: 'success',
+          durationMs: 3800,
+        });
+      },
+      onUpdateSimConfig: (patch: Partial<MonteCarloConfig>) => {
+        const prevKeepOut = store.getState().simConfig.enforceKeepOut;
+        store.setState(updateSimConfigInState(store.getState(), patch));
+        if (patch.enforceKeepOut !== undefined && patch.enforceKeepOut !== prevKeepOut) {
+          syncDefendedTargetLayer();
+        }
+      },
+      onRandomizeSeed: () => {
+        const nextSeed = Math.floor(Math.random() * 999_999) + 1;
+        store.setState(updateSimConfigInState(store.getState(), { seed: nextSeed }));
+      },
+      onRunSimulation: () => {
+        dispatchMonteCarlo();
+      },
       onShare: () => {
         void handleShareScenario();
       },
@@ -690,7 +809,7 @@ function bootstrap(): void {
   };
   window.addEventListener('hashchange', handleHashChange);
 
-  // Initial visual payoff: viewshed, brochure rings, markers, and default attack vector!
+  // Initial visual payoff: viewshed, brochure rings, markers, defended target, and default attack vector!
   overlayLayer.setBrochureVisible(store.getState().showBrochure);
   syncMapVectors();
   profileChart.update(store.getState().pathAnalysis, 0, false);
@@ -723,6 +842,7 @@ function bootstrap(): void {
       infoModal.destroy();
       profileChart.destroy();
       locationSearch.destroy();
+      targetLayer.destroy();
       pathLayer.destroy();
       markerLayer.destroy();
       overlayLayer.destroy();

@@ -1,5 +1,7 @@
 import type { ThreatPresetId, ThreatProfile } from '../types';
 
+export const DECOY_UNIT_COST_USD_K = 50;
+
 export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
   cruise_missile: {
     id: 'cruise_missile',
@@ -9,6 +11,8 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     defaultRcsM2: 0.1,
     defaultAltitudeMeters: 60,
     defaultAltitudeReference: 'agl',
+    unitCostUsdK: 1200,
+    isExpendable: true,
     description: 'Low-altitude terrain-hugging subsonic penetration missile.',
   },
   stealth_jet: {
@@ -19,6 +23,8 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     defaultRcsM2: 0.005,
     defaultAltitudeMeters: 3500,
     defaultAltitudeReference: 'msl',
+    unitCostUsdK: 85000,
+    isExpendable: false,
     description: 'Very-low-observable tactical strike aircraft.',
   },
   fighter_4_5: {
@@ -29,6 +35,8 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     defaultRcsM2: 3.0,
     defaultAltitudeMeters: 1500,
     defaultAltitudeReference: 'agl',
+    unitCostUsdK: 65000,
+    isExpendable: false,
     description: 'Fast conventional multirole strike package.',
   },
   owa_drone: {
@@ -39,6 +47,8 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     defaultRcsM2: 0.05,
     defaultAltitudeMeters: 120,
     defaultAltitudeReference: 'agl',
+    unitCostUsdK: 45,
+    isExpendable: true,
     description: 'Slow, low-RCS one-way attack loitering munition.',
   },
 };

@@ -8,12 +8,15 @@ import {
   getTilesForBounds,
   haversineDistanceMeters,
   type RadarPolarViewshed,
+  runMonteCarloSimulation,
   selectDemZoom,
   type TileCoord,
   tileKey,
 } from '../physics';
 import type {
+  DefendedTarget,
   GeoPoint,
+  MonteCarloConfig,
   OverlayCorners,
   RadarSite,
   TargetProfile,
@@ -190,9 +193,9 @@ function collectPathRequiredTiles(
 }
 
 /**
- * Pure coordinator for the viewshed & attack-path Web Worker (injectable cache and
- * postMessage so stale requestId cancellation, zero-copy Transferables, polar caching,
- * and route evaluation are directly unit-testable in Vitest).
+ * Pure coordinator for the viewshed, attack-path & Monte Carlo Web Worker (injectable
+ * cache and postMessage so stale requestId cancellation, zero-copy Transferables,
+ * polar caching, route evaluation, and Monte Carlo batches are unit-testable in Vitest).
  */
 export class ViewshedWorkerEngine {
   private readonly tileCache: TerrariumTileCache;
@@ -200,8 +203,10 @@ export class ViewshedWorkerEngine {
   private readonly polarCache = new Map<string, RadarPolarViewshed>();
   private readonly cancelledViewshedIds = new Set<number>();
   private readonly cancelledPathIds = new Set<number>();
+  private readonly cancelledSimIds = new Set<number>();
   private latestViewshedRequestId = 0;
   private latestPathRequestId = 0;
+  private latestSimRequestId = 0;
 
   constructor(tileCache: TerrariumTileCache, postMessage: WorkerPostMessage) {
     this.tileCache = tileCache;
@@ -229,6 +234,13 @@ export class ViewshedWorkerEngine {
     return (
       requestId !== this.latestPathRequestId ||
       this.cancelledPathIds.has(requestId)
+    );
+  }
+
+  private isSimStale(requestId: number): boolean {
+    return (
+      requestId !== this.latestSimRequestId ||
+      this.cancelledSimIds.has(requestId)
     );
   }
 
@@ -268,6 +280,9 @@ export class ViewshedWorkerEngine {
       if (request.channel === 'path' || request.channel === 'all') {
         this.trackCancelled(this.cancelledPathIds, request.requestId);
       }
+      if (request.channel === 'simulation' || request.channel === 'all') {
+        this.trackCancelled(this.cancelledSimIds, request.requestId);
+      }
       return;
     }
 
@@ -282,12 +297,119 @@ export class ViewshedWorkerEngine {
       return;
     }
 
+    if (request.type === 'RUN_MONTE_CARLO') {
+      await this.runMonteCarlo(
+        request.requestId,
+        request.radars,
+        request.target,
+        request.threat,
+        request.waypoints,
+        request.defendedTarget,
+        request.config,
+      );
+      return;
+    }
+
     await this.computeViewshed(
       request.requestId,
       request.radars,
       request.target,
       request.quality,
     );
+  }
+
+  private async runMonteCarlo(
+    requestId: number,
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    threat: ThreatProfile,
+    waypoints: readonly GeoPoint[],
+    defendedTarget: DefendedTarget | null,
+    config: MonteCarloConfig,
+  ): Promise<void> {
+    if (requestId < this.latestSimRequestId || this.cancelledSimIds.has(requestId)) {
+      this.postMessage({ type: 'CANCELLED', requestId, channel: 'simulation' });
+      return;
+    }
+
+    this.latestSimRequestId = requestId;
+
+    try {
+      const enabledRadars = radars.filter(
+        (r) =>
+          r.enabled &&
+          effectiveRangeKmForRcs(r.refRangeKm, target.rcsM2, r.maxInstrumentalRangeKm) > 0,
+      );
+      const maxRangeKm =
+        enabledRadars.length > 0
+          ? Math.max(
+              ...enabledRadars.map((r) =>
+                effectiveRangeKmForRcs(r.refRangeKm, target.rcsM2, r.maxInstrumentalRangeKm),
+              ),
+            )
+          : 100;
+      const demZoom = selectDemZoom(maxRangeKm);
+
+      const tiles = collectPathRequiredTiles(waypoints, enabledRadars, target.rcsM2, demZoom);
+      const batch = await this.tileCache.ensureTiles(tiles, {
+        shouldCancel: () => this.isSimStale(requestId),
+      });
+
+      if (this.isSimStale(requestId) || batch.cancelled) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'simulation' });
+        return;
+      }
+
+      const sampler = createDemElevationSampler(this.tileCache.asDemTileSource(demZoom));
+      const result = runMonteCarloSimulation(
+        waypoints,
+        radars,
+        target,
+        threat,
+        defendedTarget,
+        config,
+        sampler,
+        {
+          shouldCancel: () => this.isSimStale(requestId),
+          onProgress: (completed, total) => {
+            if (!this.isSimStale(requestId)) {
+              this.postMessage({
+                type: 'PROGRESS',
+                requestId,
+                channel: 'simulation',
+                stage: 'simulating',
+                completed,
+                total,
+              });
+            }
+          },
+        },
+      );
+
+      if (!result || this.isSimStale(requestId)) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'simulation' });
+        return;
+      }
+
+      this.postMessage({
+        type: 'SIMULATION_RESULT',
+        requestId,
+        result,
+      });
+    } catch (error) {
+      if (this.isSimStale(requestId)) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'simulation' });
+        return;
+      }
+      const message = error instanceof Error ? error.message : 'Monte Carlo simulation failed';
+      this.postMessage({
+        type: 'ERROR',
+        requestId,
+        channel: 'simulation',
+        message,
+        recoverable: true,
+      });
+    }
   }
 
   private async analyzePath(

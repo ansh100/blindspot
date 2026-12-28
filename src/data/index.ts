@@ -12,7 +12,23 @@ export {
   S400_DEFAULT_MOUNT_M,
 } from './radarPresets';
 export { RCS_PRESET_MAP, RCS_PRESETS } from './rcsPresets';
-export { THREAT_PRESET_LIST, THREAT_PRESETS } from './threatPresets';
+export {
+  buildAttackRouteToTarget,
+  CAPPED_AUTO_ROUTE_KM,
+  DEFAULT_DEFENDED_TARGET,
+  DEFENDED_TARGET_CATALOG,
+  DEFENDED_TARGET_MAP,
+  findNearestOpposingOrigin,
+  findNearestRegionalOrigin,
+  MAX_AUTO_ROUTE_KM,
+  TARGET_SECTOR_LABELS,
+  TARGET_SECTOR_ORDER,
+} from './targetCatalog';
+export {
+  DECOY_UNIT_COST_USD_K,
+  THREAT_PRESET_LIST,
+  THREAT_PRESETS,
+} from './threatPresets';
 export {
   clampAltitude,
   clampRcs,

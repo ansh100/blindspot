@@ -38,6 +38,10 @@ export interface RadarPreset {
   readonly supportsSectorRotation: boolean;
   readonly missileSpeedMps: number; // Used for intercept feasibility calculation
   readonly reactionTimeSec: number;
+  readonly basePk: number; // Single-shot kill probability [0..1]
+  readonly magazineSize: number; // Ready-to-fire interceptors
+  readonly maxChannels: number; // Max simultaneous fire-control engagements
+  readonly interceptorCostUsdK: number; // Unclassified nominal cost per round ($k USD)
 }
 
 export interface RadarSite {
@@ -56,6 +60,10 @@ export interface RadarSite {
   readonly sectorAzimuthDeg: number; // 0..360 (clockwise from North)
   readonly missileSpeedMps: number;
   readonly reactionTimeSec: number;
+  readonly basePk: number;
+  readonly magazineSize: number;
+  readonly maxChannels: number;
+  readonly interceptorCostUsdK: number;
 }
 
 export type RcsPresetId =
@@ -91,6 +99,8 @@ export interface ThreatProfile {
   readonly defaultRcsM2: number;
   readonly defaultAltitudeMeters: number;
   readonly defaultAltitudeReference: AltitudeReference;
+  readonly unitCostUsdK: number;
+  readonly isExpendable: boolean;
   readonly description: string;
 }
 
@@ -112,6 +122,6 @@ export interface HotspotPreset {
   readonly sampleWaypoints: readonly GeoPoint[];
 }
 
-export type UiTab = 'radars' | 'target' | 'attack';
+export type UiTab = 'radars' | 'target' | 'attack' | 'simulate';
 
 export type MobileSheetSnap = 'collapsed' | 'half' | 'expanded';
