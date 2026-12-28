@@ -13,6 +13,7 @@
   --accent-emerald: #10b981;
   --accent-cyan: #22d3ee;
   --accent-amber: #f59e0b;
+  --accent-red: #ef4444;
   --top-bar-height: 56px;
   --mobile-sheet-collapsed: 78px;
   --safe-top: env(safe-area-inset-top, 0px);
@@ -214,4 +215,156 @@ body,
   background-repeat: no-repeat;
   background-position: right 10px center;
   padding-right: 28px;
+}
+
+/* Tactical radar site markers — centered precisely on [lng, lat] */
+.radar-marker {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+
+.radar-marker:active {
+  cursor: grabbing;
+}
+
+.radar-marker-hit {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.radar-marker-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 1.5px solid rgba(16, 185, 129, 0.85);
+  background: rgba(11, 15, 20, 0.65);
+  transition: transform 140ms ease, border-color 140ms ease;
+}
+
+.radar-marker-dot {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(11, 15, 20, 0.85);
+}
+
+.radar-marker-dot[data-category='airborne'] {
+  background: #f59e0b;
+}
+
+.radar-marker[data-selected='true'] .radar-marker-ring {
+  border-color: #22d3ee;
+  transform: scale(1.22);
+}
+
+.radar-marker[data-selected='true'] .radar-marker-dot {
+  background: #22d3ee;
+}
+
+.radar-marker[data-enabled='false'] {
+  opacity: 0.45;
+}
+
+.radar-marker-pill {
+  position: absolute;
+  bottom: calc(100% - 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(11, 15, 20, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+}
+
+.radar-marker[data-selected='true'] .radar-marker-pill {
+  border-color: rgba(34, 211, 238, 0.65);
+}
+
+.radar-marker-label {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: #f1f5f9;
+}
+
+.radar-marker-elev {
+  font-size: 9px;
+  line-height: 1.15;
+  color: #10b981;
+}
+
+.radar-marker[data-selected='true'] .radar-marker-elev {
+  color: #22d3ee;
+}
+
+/* Range input styling for crisp dark touch targets */
+.tactical-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 36px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tactical-slider:focus {
+  outline: none;
+}
+
+.tactical-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(51, 65, 85, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.tactical-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -8px;
+  border-radius: 9999px;
+  background: #10b981;
+  border: 2px solid #0b0f14;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+.tactical-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(51, 65, 85, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.tactical-slider::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: #10b981;
+  border: 2px solid #0b0f14;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
 }

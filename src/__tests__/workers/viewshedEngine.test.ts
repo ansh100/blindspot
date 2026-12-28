@@ -1,0 +1,173 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createRadarFromPreset } from '../../data';
+import { TERRARIUM_TILE_SIZE } from '../../physics';
+import type { TargetProfile, WorkerResponse } from '../../types';
+import { TerrariumTileCache, type TileLoader } from '../../workers/tileCache';
+import { ViewshedWorkerEngine } from '../../workers/viewshedEngine';
+
+const TARGET: TargetProfile = {
+  altitudeMeters: 500,
+  altitudeReference: 'agl',
+  rcsM2: 1.0,
+  rcsPresetId: 'reference_1m2',
+};
+
+function makeUniformTile(meters: number): Float32Array {
+  return new Float32Array(TERRARIUM_TILE_SIZE * TERRARIUM_TILE_SIZE).fill(meters);
+}
+
+describe('ViewshedWorkerEngine', () => {
+  it('cancels stale requestId when a newer request arrives before completion', async () => {
+    const deferredResolvers: (() => void)[] = [];
+    const loader = vi.fn<TileLoader>(
+      () =>
+        new Promise<Float32Array>((resolve) => {
+          deferredResolvers.push(() => resolve(makeUniformTile(1500)));
+        }),
+    );
+
+    const posted: WorkerResponse[] = [];
+    const cache = new TerrariumTileCache(loader, { maxConcurrency: 4 });
+    const engine = new ViewshedWorkerEngine(cache, (msg) => {
+      posted.push(msg);
+    });
+
+    const radar = createRadarFromPreset('pantsir_shorad', { lat: 34.0, lng: 78.0 }, 'r1', {
+      refRangeKm: 20,
+      maxInstrumentalRangeKm: 25,
+    });
+
+    const job1 = engine.handleMessage({
+      type: 'COMPUTE_VIEWSHED',
+      requestId: 1,
+      radars: [radar],
+      target: TARGET,
+      quality: 'preview',
+    });
+
+    // Wait a tick so job1 starts fetching tiles, then supersede with requestId 2.
+    await Promise.resolve();
+    const job2 = engine.handleMessage({
+      type: 'COMPUTE_VIEWSHED',
+      requestId: 2,
+      radars: [radar],
+      target: TARGET,
+      quality: 'preview',
+    });
+
+    await Promise.resolve();
+    while (deferredResolvers.length > 0) {
+      deferredResolvers.shift()?.();
+    }
+
+    await Promise.all([job1, job2]);
+
+    const job1Results = posted.filter((m) => m.type === 'VIEWSHED_RESULT' && m.requestId === 1);
+    const job1Cancelled = posted.filter((m) => m.type === 'CANCELLED' && m.requestId === 1);
+    const job2Results = posted.filter((m) => m.type === 'VIEWSHED_RESULT' && m.requestId === 2);
+
+    expect(job1Results).toHaveLength(0);
+    expect(job1Cancelled).toHaveLength(1);
+    expect(job2Results).toHaveLength(1);
+  });
+
+  it('respects explicit CANCEL messages', async () => {
+    const loader = vi.fn<TileLoader>(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return makeUniformTile(500);
+    });
+
+    const posted: WorkerResponse[] = [];
+    const cache = new TerrariumTileCache(loader);
+    const engine = new ViewshedWorkerEngine(cache, (msg) => posted.push(msg));
+    const radar = createRadarFromPreset('pantsir_shorad', { lat: 34.0, lng: 78.0 }, 'r1', {
+      refRangeKm: 20,
+      maxInstrumentalRangeKm: 25,
+    });
+
+    const job = engine.handleMessage({
+      type: 'COMPUTE_VIEWSHED',
+      requestId: 10,
+      radars: [radar],
+      target: TARGET,
+      quality: 'preview',
+    });
+    await engine.handleMessage({
+      type: 'CANCEL',
+      requestId: 10,
+      channel: 'viewshed',
+    });
+    await job;
+
+    expect(posted.some((m) => m.type === 'CANCELLED' && m.requestId === 10)).toBe(true);
+    expect(posted.some((m) => m.type === 'VIEWSHED_RESULT' && m.requestId === 10)).toBe(false);
+  });
+
+  it('transfers RGBA ArrayBuffer zero-copy and reports site DEM elevations', async () => {
+    const loader = vi.fn<TileLoader>(async () => makeUniformTile(3250));
+    const calls: { readonly msg: WorkerResponse; readonly transfer?: Transferable[] }[] = [];
+
+    const cache = new TerrariumTileCache(loader);
+    const engine = new ViewshedWorkerEngine(cache, (msg, transfer) => {
+      calls.push({ msg, transfer });
+    });
+
+    const radar = createRadarFromPreset('pantsir_shorad', { lat: 34.0, lng: 78.0 }, 'leh-1', {
+      refRangeKm: 20,
+      maxInstrumentalRangeKm: 25,
+    });
+
+    await engine.handleMessage({
+      type: 'COMPUTE_VIEWSHED',
+      requestId: 5,
+      radars: [radar],
+      target: TARGET,
+      quality: 'preview',
+    });
+
+    const resultCall = calls.find((c) => c.msg.type === 'VIEWSHED_RESULT');
+    expect(resultCall).toBeDefined();
+    if (!resultCall || resultCall.msg.type !== 'VIEWSHED_RESULT') {
+      return;
+    }
+
+    expect(resultCall.msg.width).toBeGreaterThan(0);
+    expect(resultCall.msg.height).toBeGreaterThan(0);
+    expect(resultCall.msg.rgbaBuffer.byteLength).toBe(
+      resultCall.msg.width * resultCall.msg.height * 4,
+    );
+    expect(resultCall.transfer).toEqual([resultCall.msg.rgbaBuffer]);
+    expect(resultCall.msg.stats.siteGroundElevationsM['leh-1']).toBe(3250);
+    expect(resultCall.msg.stats.coverageAreaKm2).toBeGreaterThan(1000);
+  });
+
+  it('handles all disabled radars cleanly with an empty transferred buffer', async () => {
+    const loader = vi.fn<TileLoader>(async () => makeUniformTile(0));
+    const calls: { readonly msg: WorkerResponse; readonly transfer?: Transferable[] }[] = [];
+    const engine = new ViewshedWorkerEngine(new TerrariumTileCache(loader), (msg, transfer) => {
+      calls.push({ msg, transfer });
+    });
+
+    const disabledRadar = createRadarFromPreset('s400', { lat: 34.0, lng: 78.0 }, 'off-1', {
+      enabled: false,
+    });
+
+    await engine.handleMessage({
+      type: 'COMPUTE_VIEWSHED',
+      requestId: 1,
+      radars: [disabledRadar],
+      target: TARGET,
+      quality: 'preview',
+    });
+
+    const resultCall = calls.find((c) => c.msg.type === 'VIEWSHED_RESULT');
+    expect(resultCall).toBeDefined();
+    if (!resultCall || resultCall.msg.type !== 'VIEWSHED_RESULT') {
+      return;
+    }
+    expect(resultCall.msg.width).toBe(0);
+    expect(resultCall.msg.height).toBe(0);
+    expect(resultCall.msg.rgbaBuffer.byteLength).toBe(0);
+    expect(loader).not.toHaveBeenCalled();
+  });
+});

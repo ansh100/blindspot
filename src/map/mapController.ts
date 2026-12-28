@@ -5,9 +5,14 @@ import {
   setWorkerUrl,
 } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+import { TERRARIUM_URL_TEMPLATE } from '../physics';
 import type { HotspotPreset } from '../types';
 
 export const OPENFREEMAP_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
+
+const HILLSHADE_DEM_SOURCE_ID = 'blindspot-hillshade-dem';
+const TERRAIN_DEM_SOURCE_ID = 'blindspot-terrain-dem';
+const HILLSHADE_LAYER_ID = 'blindspot-hillshade-layer';
 
 let workerConfigured = false;
 
@@ -26,6 +31,8 @@ export interface CameraViewState {
 
 export class MapController {
   private readonly map: MapLibreMap;
+  private terrain3d = false;
+  private terrainSourcesReady = false;
 
   constructor(container: HTMLElement, initialHotspot: HotspotPreset) {
     ensureMapLibreWorker();
@@ -37,20 +44,21 @@ export class MapController {
       zoom: initialHotspot.camera.zoom,
       minZoom: 2,
       maxZoom: 16,
+      maxPitch: 75,
       canvasContextAttributes: {
         preserveDrawingBuffer: true,
       },
       attributionControl: {
         compact: true,
       },
-      pitchWithRotate: false,
+      pitchWithRotate: true,
     });
 
     this.map.addControl(
       new NavigationControl({
         showCompass: true,
         showZoom: true,
-        visualizePitch: false,
+        visualizePitch: true,
       }),
       'top-right',
     );
@@ -62,6 +70,58 @@ export class MapController {
       }),
       'bottom-right',
     );
+
+    this.onLoad(() => {
+      this.setupTerrainSources();
+    });
+  }
+
+  private setupTerrainSources(): void {
+    if (this.terrainSourcesReady) {
+      return;
+    }
+
+    const demConfig = {
+      type: 'raster-dem' as const,
+      tiles: [TERRARIUM_URL_TEMPLATE],
+      tileSize: 256,
+      encoding: 'terrarium' as const,
+      maxzoom: 12,
+    };
+
+    if (!this.map.getSource(HILLSHADE_DEM_SOURCE_ID)) {
+      this.map.addSource(HILLSHADE_DEM_SOURCE_ID, demConfig);
+    }
+    if (!this.map.getSource(TERRAIN_DEM_SOURCE_ID)) {
+      this.map.addSource(TERRAIN_DEM_SOURCE_ID, demConfig);
+    }
+
+    if (!this.map.getLayer(HILLSHADE_LAYER_ID)) {
+      const style = this.map.getStyle();
+      const beforeLayerId = style.layers.find(
+        (layer) => layer.type === 'line' || layer.type === 'symbol',
+      )?.id;
+
+      this.map.addLayer(
+        {
+          id: HILLSHADE_LAYER_ID,
+          type: 'hillshade',
+          source: HILLSHADE_DEM_SOURCE_ID,
+          paint: {
+            'hillshade-shadow-color': '#020617',
+            'hillshade-highlight-color': '#475569',
+            'hillshade-accent-color': '#0f172a',
+            'hillshade-exaggeration': 0.48,
+          },
+        },
+        beforeLayerId,
+      );
+    }
+
+    this.terrainSourcesReady = true;
+    if (this.terrain3d) {
+      this.map.setTerrain({ source: TERRAIN_DEM_SOURCE_ID, exaggeration: 1.5 });
+    }
   }
 
   getMap(): MapLibreMap {
@@ -77,10 +137,39 @@ export class MapController {
     };
   }
 
+  isTerrain3D(): boolean {
+    return this.terrain3d;
+  }
+
+  setTerrain3D(enabled: boolean): void {
+    this.terrain3d = enabled;
+    if (!this.terrainSourcesReady) {
+      return;
+    }
+
+    if (enabled) {
+      this.map.setTerrain({ source: TERRAIN_DEM_SOURCE_ID, exaggeration: 1.5 });
+      this.map.easeTo({
+        pitch: 55,
+        duration: 700,
+        essential: true,
+      });
+    } else {
+      this.map.setTerrain(null);
+      this.map.easeTo({
+        pitch: 0,
+        bearing: 0,
+        duration: 500,
+        essential: true,
+      });
+    }
+  }
+
   flyToHotspot(hotspot: HotspotPreset): void {
     this.map.flyTo({
       center: [hotspot.camera.center[0], hotspot.camera.center[1]],
       zoom: hotspot.camera.zoom,
+      pitch: this.terrain3d ? 55 : 0,
       duration: 1100,
       essential: true,
     });

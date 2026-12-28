@@ -4,13 +4,19 @@ import type { HotspotId, HotspotPreset } from '../types';
 export interface TopBarCallbacks {
   readonly onSelectHotspot: (hotspotId: HotspotId) => void;
   readonly onToggleSidebar: () => void;
+  readonly onToggleBrochure: () => void;
+  readonly onToggle3D: () => void;
 }
 
 export class TopBar {
   readonly element: HTMLElement;
+  readonly controlsBar: HTMLElement;
   private readonly selectEl: HTMLSelectElement;
   private readonly pillButtons = new Map<HotspotId, HTMLButtonElement>();
   private readonly sidebarToggleBtn: HTMLButtonElement;
+  private readonly brochureBtn: HTMLButtonElement;
+  private readonly terrain3dBtn: HTMLButtonElement;
+  private readonly statusPill: HTMLElement;
 
   constructor(
     hotspots: readonly HotspotPreset[],
@@ -53,7 +59,7 @@ export class TopBar {
     this.sidebarToggleBtn.setAttribute('aria-label', 'Toggle control panel');
     this.sidebarToggleBtn.setAttribute('aria-expanded', 'true');
     this.sidebarToggleBtn.className =
-      'hidden md:inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer';
+      'hidden md:inline-flex items-center justify-center w-8 h-8 rounded-lg text-emerald-300 bg-emerald-500/12 hover:bg-emerald-500/20 transition-colors cursor-pointer';
     this.sidebarToggleBtn.title = 'Toggle panel';
     this.sidebarToggleBtn.innerHTML =
       '<svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
@@ -69,12 +75,11 @@ export class TopBar {
 
     leftGroup.append(logoWrap, divider, this.sidebarToggleBtn);
 
-    // Right/center cluster: desktop hotspot quick buttons + mobile select
+    // Right cluster: desktop hotspot quick buttons + mobile select
     const rightGroup = document.createElement('div');
     rightGroup.className =
       'tactical-surface pointer-events-auto flex items-center gap-1 rounded-xl p-1 h-11 shadow-lg shadow-black/40 min-w-0';
 
-    // Desktop quick pills
     const pillsRow = document.createElement('div');
     pillsRow.className = 'hidden lg:flex items-center gap-1';
     pillsRow.setAttribute('role', 'group');
@@ -94,12 +99,11 @@ export class TopBar {
       pillsRow.append(btn);
     }
 
-    // Mobile & medium-width accessible select (>= 44px touch area via outer bar height)
     this.selectEl = document.createElement('select');
     this.selectEl.id = 'hotspot-select';
     this.selectEl.setAttribute('aria-label', 'Select theater hotspot');
     this.selectEl.className =
-      'hotspot-select lg:hidden bg-transparent text-slate-100 text-xs font-medium h-9 px-2.5 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500/60 cursor-pointer max-w-[170px] truncate';
+      'hotspot-select lg:hidden bg-transparent text-slate-100 text-xs font-medium h-9 px-2.5 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500/60 cursor-pointer max-w-[165px] truncate';
 
     for (const hotspot of hotspots) {
       const opt = document.createElement('option');
@@ -119,7 +123,44 @@ export class TopBar {
     rightGroup.append(pillsRow, this.selectEl);
     this.element.append(leftGroup, rightGroup);
 
+    // Floating single-instance map controls strip (Brochure Rings, 2D/3D Terrain, DEM status)
+    this.controlsBar = document.createElement('div');
+    this.controlsBar.id = 'map-controls-bar';
+    this.controlsBar.className =
+      'fixed z-20 flex flex-wrap items-center gap-1.5 pointer-events-none left-3 md:left-[364px] max-w-[calc(100vw-72px)] md:max-w-[calc(100vw-440px)]';
+    this.controlsBar.style.top = 'calc(var(--top-bar-height) + var(--safe-top) + 12px)';
+    this.controlsBar.style.transition = 'left 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+
+    this.brochureBtn = document.createElement('button');
+    this.brochureBtn.id = 'toggle-brochure-btn';
+    this.brochureBtn.type = 'button';
+    this.brochureBtn.textContent = 'Brochure';
+    this.brochureBtn.title = 'Toggle dashed red flat-Earth brochure range rings';
+    this.brochureBtn.addEventListener('click', () => {
+      callbacks.onToggleBrochure();
+    });
+
+    this.terrain3dBtn = document.createElement('button');
+    this.terrain3dBtn.id = 'toggle-3d-btn';
+    this.terrain3dBtn.type = 'button';
+    this.terrain3dBtn.textContent = '3D Terrain';
+    this.terrain3dBtn.title = 'Toggle 2D / 3D terrain camera';
+    this.terrain3dBtn.addEventListener('click', () => {
+      callbacks.onToggle3D();
+    });
+
+    this.statusPill = document.createElement('div');
+    this.statusPill.id = 'viewshed-status';
+    this.statusPill.setAttribute('aria-live', 'polite');
+    this.statusPill.className =
+      'tactical-surface pointer-events-auto font-mono-tabular flex items-center h-9 px-2.5 rounded-lg text-[10px] text-slate-300 shadow-lg shadow-black/40 whitespace-nowrap';
+    this.statusPill.textContent = 'DEM READY';
+
+    this.controlsBar.append(this.brochureBtn, this.terrain3dBtn, this.statusPill);
+
     this.setActiveHotspot(initialHotspotId);
+    this.setBrochureActive(true);
+    this.setTerrain3DActive(false);
   }
 
   setActiveHotspot(hotspotId: HotspotId): void {
@@ -138,5 +179,39 @@ export class TopBar {
     this.sidebarToggleBtn.className = expanded
       ? 'hidden md:inline-flex items-center justify-center w-8 h-8 rounded-lg text-emerald-300 bg-emerald-500/12 hover:bg-emerald-500/20 transition-colors cursor-pointer'
       : 'hidden md:inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer';
+
+    if (window.matchMedia('(min-width: 768px)').matches) {
+      this.controlsBar.style.left = expanded ? '364px' : '12px';
+    } else {
+      this.controlsBar.style.left = '12px';
+    }
+  }
+
+  setBrochureActive(active: boolean): void {
+    this.brochureBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    this.brochureBtn.className = active
+      ? 'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium tracking-wide transition-colors cursor-pointer text-red-300 border border-red-500/45 bg-red-500/12 shadow-lg shadow-black/40 whitespace-nowrap'
+      : 'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium tracking-wide transition-colors cursor-pointer text-slate-300 hover:text-white hover:bg-white/8 shadow-lg shadow-black/40 whitespace-nowrap';
+  }
+
+  setTerrain3DActive(active: boolean): void {
+    this.terrain3dBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    this.terrain3dBtn.className = active
+      ? 'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium tracking-wide transition-colors cursor-pointer text-cyan-300 border border-cyan-500/45 bg-cyan-500/12 shadow-lg shadow-black/40 whitespace-nowrap'
+      : 'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium tracking-wide transition-colors cursor-pointer text-slate-300 hover:text-white hover:bg-white/8 shadow-lg shadow-black/40 whitespace-nowrap';
+  }
+
+  setViewshedStatus(text: string, tone: 'neutral' | 'computing' | 'warning' = 'neutral'): void {
+    this.statusPill.textContent = text;
+    if (tone === 'computing') {
+      this.statusPill.className =
+        'tactical-surface pointer-events-auto font-mono-tabular flex items-center h-9 px-2.5 rounded-lg text-[10px] text-emerald-300 border border-emerald-500/35 shadow-lg shadow-black/40 whitespace-nowrap';
+    } else if (tone === 'warning') {
+      this.statusPill.className =
+        'tactical-surface pointer-events-auto font-mono-tabular flex items-center h-9 px-2.5 rounded-lg text-[10px] text-amber-300 border border-amber-500/40 shadow-lg shadow-black/40 whitespace-nowrap';
+    } else {
+      this.statusPill.className =
+        'tactical-surface pointer-events-auto font-mono-tabular flex items-center h-9 px-2.5 rounded-lg text-[10px] text-slate-300 shadow-lg shadow-black/40 whitespace-nowrap';
+    }
   }
 }
