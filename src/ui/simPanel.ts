@@ -34,6 +34,8 @@ import type {
   SensitivitySweepAxis,
   TargetCategory,
 } from '../types';
+import type { HelpTopicId } from '../data';
+import { createHelpButton } from './helpPopover';
 import { buildSensitivitySweepChart } from './sweepChart';
 import { buildVulnerabilityRoseSvg } from './vulnerabilityRose';
 
@@ -273,6 +275,8 @@ export class SimPanel {
       );
       const effectiveKm = resolveEffectiveKeepOutKm(selected, activeThreat, activeMode);
 
+      const keepOutRow = document.createElement('div');
+      keepOutRow.className = 'flex items-center gap-1.5';
       const keepOutBtn = document.createElement('button');
       keepOutBtn.id = `${this.scope}-sim-keepout-toggle`;
       keepOutBtn.type = 'button';
@@ -285,15 +289,15 @@ export class SimPanel {
           : `${effectiveKm} km Standoff`;
         keepOutBtn.textContent = `Keep-Out: THREAT-AWARE (${suffix})`;
         keepOutBtn.className =
-          'w-full min-h-[38px] px-2.5 rounded-lg text-[11px] font-semibold bg-amber-500/16 text-amber-200 border border-amber-500/45 hover:bg-amber-500/24 cursor-pointer transition-colors';
+          'flex-1 min-w-0 min-h-[38px] px-2.5 rounded-lg text-[11px] font-semibold bg-amber-500/16 text-amber-200 border border-amber-500/45 hover:bg-amber-500/24 cursor-pointer transition-colors truncate';
       } else if (activeMode === 'strict_standoff') {
         keepOutBtn.textContent = `Keep-Out: STRICT STANDOFF (${effectiveKm} km All)`;
         keepOutBtn.className =
-          'w-full min-h-[38px] px-2.5 rounded-lg text-[11px] font-semibold bg-orange-500/20 text-orange-200 border border-orange-500/55 hover:bg-orange-500/28 cursor-pointer transition-colors';
+          'flex-1 min-w-0 min-h-[38px] px-2.5 rounded-lg text-[11px] font-semibold bg-orange-500/20 text-orange-200 border border-orange-500/55 hover:bg-orange-500/28 cursor-pointer transition-colors truncate';
       } else {
         keepOutBtn.textContent = `Keep-Out: OFF (${selected.keepOutRadiusKm} km Ignored)`;
         keepOutBtn.className =
-          'w-full min-h-[38px] px-2.5 rounded-lg text-[11px] font-medium bg-slate-800/80 text-slate-400 border border-slate-700/50 hover:text-slate-200 cursor-pointer transition-colors';
+          'flex-1 min-w-0 min-h-[38px] px-2.5 rounded-lg text-[11px] font-medium bg-slate-800/80 text-slate-400 border border-slate-700/50 hover:text-slate-200 cursor-pointer transition-colors truncate';
       }
 
       keepOutBtn.addEventListener('click', () => {
@@ -312,6 +316,7 @@ export class SimPanel {
           enforceKeepOut: nextMode !== 'off',
         });
       });
+      keepOutRow.append(keepOutBtn, createHelpButton('keepout_ring', this.scope));
 
       // Origin Selector dropdown + Plot Route button
       const originRow = document.createElement('div');
@@ -433,7 +438,7 @@ export class SimPanel {
       });
 
       deployBox.append(deployTitle, tmplRow, deployBtn);
-      card.append(metaRow, notes, keepOutBtn, originRow, deployBox);
+      card.append(metaRow, notes, keepOutRow, originRow, deployBox);
     }
 
     return card;
@@ -443,25 +448,29 @@ export class SimPanel {
     const card = document.createElement('div');
     card.className = 'rounded-xl bg-slate-900/75 border border-slate-700/50 p-3 space-y-1.5';
 
+    const iaccsRow = document.createElement('div');
+    iaccsRow.className = 'flex items-center gap-1.5';
     const btn = document.createElement('button');
     btn.id = `${this.scope}-sim-iaccs-toggle`;
     btn.type = 'button';
     btn.setAttribute('aria-pressed', state.networkedIaccs ? 'true' : 'false');
     btn.className = state.networkedIaccs
-      ? 'w-full min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 bg-cyan-500/20 text-cyan-100 border border-cyan-400/55 cursor-pointer transition-colors'
-      : 'w-full min-h-[42px] px-3 rounded-xl text-xs font-medium flex items-center justify-between gap-2 bg-slate-800/80 text-slate-300 border border-slate-700/50 hover:text-white cursor-pointer transition-colors';
+      ? 'flex-1 min-w-0 min-h-[42px] px-3 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 bg-cyan-500/20 text-cyan-100 border border-cyan-400/55 cursor-pointer transition-colors'
+      : 'flex-1 min-w-0 min-h-[42px] px-3 rounded-xl text-xs font-medium flex items-center justify-between gap-2 bg-slate-800/80 text-slate-300 border border-slate-700/50 hover:text-white cursor-pointer transition-colors';
 
     const left = document.createElement('span');
+    left.className = 'truncate';
     left.textContent = 'Networked IACCS (Engage-on-Remote)';
     const badge = document.createElement('span');
     badge.className = state.networkedIaccs
-      ? 'font-mono-tabular text-[10px] font-bold px-2 py-0.5 rounded bg-cyan-400/20 text-cyan-200'
-      : 'font-mono-tabular text-[10px] px-2 py-0.5 rounded bg-slate-900 text-slate-400';
+      ? 'font-mono-tabular text-[10px] font-bold px-2 py-0.5 rounded bg-cyan-400/20 text-cyan-200 shrink-0'
+      : 'font-mono-tabular text-[10px] px-2 py-0.5 rounded bg-slate-900 text-slate-400 shrink-0';
     badge.textContent = state.networkedIaccs ? 'ON' : 'OFF';
     btn.append(left, badge);
     btn.addEventListener('click', () => {
       this.callbacks.onToggleNetworkedIaccs();
     });
+    iaccsRow.append(btn, createHelpButton('networked_iaccs', this.scope));
 
     const desc = document.createElement('p');
     desc.className = 'text-[10px] leading-snug text-slate-400';
@@ -494,7 +503,7 @@ export class SimPanel {
       this.callbacks.onSetAllSamsEmcon(allAmbush ? 'always_on' : 'ambush');
     });
 
-    card.append(btn, desc, emconAllBtn);
+    card.append(iaccsRow, desc, emconAllBtn);
     return card;
   }
 
@@ -713,9 +722,12 @@ export class SimPanel {
     // Trial Count row
     const trialBlock = document.createElement('div');
     trialBlock.className = 'space-y-1.5';
+    const trialHeader = document.createElement('div');
+    trialHeader.className = 'flex items-center gap-1';
     const trialLabel = document.createElement('div');
     trialLabel.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400';
     trialLabel.textContent = 'Monte Carlo Trials';
+    trialHeader.append(trialLabel, createHelpButton('monte_carlo_ci', this.scope));
     const trialGrid = document.createElement('div');
     trialGrid.className = 'grid grid-cols-4 gap-1';
 
@@ -734,14 +746,17 @@ export class SimPanel {
       });
       trialGrid.append(btn);
     }
-    trialBlock.append(trialLabel, trialGrid);
+    trialBlock.append(trialHeader, trialGrid);
 
     // Firing Doctrine (WRA) row
     const docBlock = document.createElement('div');
     docBlock.className = 'space-y-1.5';
+    const docHeader = document.createElement('div');
+    docHeader.className = 'flex items-center gap-1';
     const docLabel = document.createElement('div');
     docLabel.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400';
     docLabel.textContent = 'Firing Doctrine (WRA)';
+    docHeader.append(docLabel, createHelpButton('firing_doctrine', this.scope));
     const docGrid = document.createElement('div');
     docGrid.className = 'grid grid-cols-3 gap-1';
 
@@ -766,7 +781,7 @@ export class SimPanel {
     const docCaptionEl = document.createElement('div');
     docCaptionEl.className = 'text-[10px] text-slate-400 leading-snug';
     docCaptionEl.textContent = activeCaption;
-    docBlock.append(docLabel, docGrid, docCaptionEl);
+    docBlock.append(docHeader, docGrid, docCaptionEl);
 
     // Raid Size (1..24), Decoys (0..12) + SEAD ARMs (0..6) sliders
     const raidBlock = document.createElement('div');
@@ -805,20 +820,27 @@ export class SimPanel {
       unit: string,
       onLiveInput: (val: number) => void,
       onCommit: (val: number) => void,
+      helpTopic?: HelpTopicId,
     ): HTMLElement => {
       const box = document.createElement('div');
       box.className = 'space-y-1';
       const top = document.createElement('div');
-      top.className = 'flex items-baseline justify-between';
+      top.className = 'flex items-center justify-between gap-1';
+      const lblGroup = document.createElement('span');
+      lblGroup.className = 'inline-flex items-center gap-1 min-w-0';
       const lbl = document.createElement('label');
       lbl.htmlFor = id;
-      lbl.className = 'text-[10px] font-semibold uppercase tracking-wider text-slate-400';
+      lbl.className = 'text-[10px] font-semibold uppercase tracking-wider text-slate-400 truncate';
       lbl.textContent = title;
+      lblGroup.append(lbl);
+      if (helpTopic) {
+        lblGroup.append(createHelpButton(helpTopic, this.scope));
+      }
       const valEl = document.createElement('span');
       valEl.id = `${id}-val`;
-      valEl.className = 'font-mono-tabular text-xs font-semibold text-emerald-300';
+      valEl.className = 'font-mono-tabular text-xs font-semibold text-emerald-300 shrink-0';
       valEl.textContent = `${value}${unit}`;
-      top.append(lbl, valEl);
+      top.append(lblGroup, valEl);
 
       const input = document.createElement('input');
       input.id = id;
@@ -881,6 +903,7 @@ export class SimPanel {
         runBtn.textContent = formatRunLabel(draftRaidSize, draftDecoyCount, draftSeadArms);
       },
       (v) => this.callbacks.onUpdateSimConfig({ seadArmCount: v }),
+      'sead_arms',
     );
 
     const activeAxisCount = state.attackAxes.filter((a) => a.waypoints.length >= 2).length;
@@ -1324,6 +1347,7 @@ export class SimPanel {
 
       abBtnRow.append(cmpBtn, clrBtn);
     }
+    abBtnRow.append(createHelpButton('ab_diff', this.scope));
     abSection.append(abBtnRow);
 
     if (state.abBaseline) {
@@ -1449,10 +1473,13 @@ export class SimPanel {
 
     const header = document.createElement('div');
     header.className = 'flex items-center justify-between gap-2';
+    const titleGroup = document.createElement('span');
+    titleGroup.className = 'inline-flex items-center gap-1';
     const title = document.createElement('span');
     title.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-cyan-300';
     title.textContent = 'Parametric Sensitivity Sweep';
-    header.append(title);
+    titleGroup.append(title, createHelpButton('sensitivity_sweep', this.scope));
+    header.append(titleGroup);
 
     if (state.sweepResult && state.sweepStale) {
       const stale = document.createElement('span');

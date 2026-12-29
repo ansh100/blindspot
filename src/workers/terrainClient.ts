@@ -2,10 +2,12 @@ import type {
   AtmospherePreset,
   AttackAxis,
   DefendedTarget,
+  FiringDoctrine,
   GeoPoint,
   KeepOutMode,
   MonteCarloConfig,
   RadarSite,
+  SalvoPlaybackConfig,
   SensitivitySweepConfig,
   SiteOptimizerConfig,
   StandoffJammer,
@@ -30,6 +32,10 @@ export type SweepResultMessage = Extract<
   WorkerResponse,
   { readonly type: 'SENSITIVITY_SWEEP_RESULT' }
 >;
+export type SalvoResultMessage = Extract<
+  WorkerResponse,
+  { readonly type: 'SALVO_PLAYBACK_RESULT' }
+>;
 export type ProgressMessage = Extract<WorkerResponse, { readonly type: 'PROGRESS' }>;
 export type ErrorMessage = Extract<WorkerResponse, { readonly type: 'ERROR' }>;
 
@@ -41,6 +47,7 @@ export interface TerrainClientCallbacks {
   readonly onRoseResult?: (result: RoseResultMessage) => void;
   readonly onOptimizerResult?: (result: OptimizerResultMessage) => void;
   readonly onSweepResult?: (result: SweepResultMessage) => void;
+  readonly onSalvoResult?: (result: SalvoResultMessage) => void;
   readonly onError?: (error: ErrorMessage) => void;
 }
 
@@ -58,6 +65,7 @@ export class TerrainClient {
   private latestRoseRequestId = 0;
   private latestOptimizerRequestId = 0;
   private latestSweepRequestId = 0;
+  private latestSalvoRequestId = 0;
 
   constructor(callbacks: TerrainClientCallbacks) {
     this.callbacks = callbacks;
@@ -98,6 +106,14 @@ export class TerrainClient {
         return;
       }
       this.callbacks.onSweepResult?.(message);
+      return;
+    }
+
+    if (message.type === 'SALVO_PLAYBACK_RESULT') {
+      if (message.requestId !== this.latestSalvoRequestId) {
+        return;
+      }
+      this.callbacks.onSalvoResult?.(message);
       return;
     }
 
@@ -149,6 +165,9 @@ export class TerrainClient {
       return;
     }
     if (message.channel === 'sweep' && message.requestId !== this.latestSweepRequestId) {
+      return;
+    }
+    if (message.channel === 'salvo' && message.requestId !== this.latestSalvoRequestId) {
       return;
     }
 
@@ -416,6 +435,55 @@ export class TerrainClient {
     return requestId;
   }
 
+  runSalvoPlayback(
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    threat: ThreatProfile,
+    waypoints: readonly GeoPoint[],
+    defendedTarget: DefendedTarget | null,
+    effectiveKeepOutKm: number,
+    networkedIaccs: boolean,
+    doctrine: FiringDoctrine,
+    salvoConfig: SalvoPlaybackConfig,
+    atmosphere: AtmospherePreset = 'standard',
+    standoffJammer: StandoffJammer | null = null,
+    selfProtectionJamming = false,
+    secondaryAxes?: readonly AttackAxis[],
+  ): number {
+    if (this.latestSalvoRequestId > 0) {
+      const cancelMsg: WorkerRequest = {
+        type: 'CANCEL',
+        requestId: this.latestSalvoRequestId,
+        channel: 'salvo',
+      };
+      this.worker.postMessage(cancelMsg);
+    }
+
+    const requestId = this.nextRequestId;
+    this.nextRequestId += 1;
+    this.latestSalvoRequestId = requestId;
+
+    const request: WorkerRequest = {
+      type: 'RUN_SALVO_PLAYBACK',
+      requestId,
+      radars,
+      target,
+      threat,
+      waypoints,
+      ...(secondaryAxes && secondaryAxes.length > 0 ? { secondaryAxes } : {}),
+      defendedTarget,
+      effectiveKeepOutKm,
+      networkedIaccs,
+      doctrine,
+      salvoConfig,
+      atmosphere,
+      standoffJammer,
+      selfProtectionJamming,
+    };
+    this.worker.postMessage(request);
+    return requestId;
+  }
+
   cancelChannel(channel: WorkerChannel): void {
     const requestId =
       channel === 'viewshed'
@@ -428,7 +496,9 @@ export class TerrainClient {
               ? this.latestRoseRequestId
               : channel === 'optimizer'
                 ? this.latestOptimizerRequestId
-                : this.latestSweepRequestId;
+                : channel === 'sweep'
+                  ? this.latestSweepRequestId
+                  : this.latestSalvoRequestId;
 
     if (requestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -447,7 +517,8 @@ export class TerrainClient {
     else if (channel === 'simulation') this.latestSimRequestId = tombstone;
     else if (channel === 'rose') this.latestRoseRequestId = tombstone;
     else if (channel === 'optimizer') this.latestOptimizerRequestId = tombstone;
-    else this.latestSweepRequestId = tombstone;
+    else if (channel === 'sweep') this.latestSweepRequestId = tombstone;
+    else this.latestSalvoRequestId = tombstone;
   }
 
   clearCache(): void {

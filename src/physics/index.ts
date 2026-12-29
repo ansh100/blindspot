@@ -155,6 +155,14 @@ export {
 export type { MonteCarloRunOptions } from './monteCarlo';
 
 export {
+  DEFAULT_SALVO_CONFIG,
+  MAX_SALVO_DECOYS,
+  MAX_SALVO_PAYLOADS,
+  runMultiPayloadPlayback,
+} from './salvoPlayback';
+export type { SalvoPlaybackOptions } from './salvoPlayback';
+
+export {
   computeAbComparisonDelta,
   DEFAULT_SWEEP_ALTITUDES_M,
   DEFAULT_SWEEP_RCS_M2,

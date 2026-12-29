@@ -1,4 +1,9 @@
 export {
+  HELP_TOPIC_IDS,
+  HELP_TOPICS,
+} from './helpContent';
+export type { HelpTopic, HelpTopicId } from './helpContent';
+export {
   DEFAULT_HOTSPOT,
   HOTSPOT_MAP,
   HOTSPOTS,

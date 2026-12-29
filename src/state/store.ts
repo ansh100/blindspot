@@ -24,6 +24,11 @@ import {
   initialBearingDeg,
 } from '../physics/radarMath';
 import {
+  DEFAULT_SALVO_CONFIG,
+  MAX_SALVO_DECOYS,
+  MAX_SALVO_PAYLOADS,
+} from '../physics/salvoPlayback';
+import {
   DEFAULT_SWEEP_TRIALS_PER_POINT,
   MAX_SWEEP_TRIALS_PER_POINT,
   MIN_SWEEP_TRIALS_PER_POINT,
@@ -40,12 +45,15 @@ import type {
   GeoPoint,
   HotspotPreset,
   KeepOutMode,
+  MapDisplayMode,
   MonteCarloConfig,
   MonteCarloResult,
   OptimizedSiteCandidate,
   PathAnalysisResult,
   RadarPresetId,
   RadarSite,
+  SalvoPlaybackConfig,
+  SalvoPlaybackResult,
   SensitivitySweepAxis,
   SensitivitySweepResult,
   SiteOptimizerResult,
@@ -116,6 +124,7 @@ export interface ScenarioState {
   readonly target: TargetProfile;
   readonly showBrochure: boolean;
   readonly terrain3d: boolean;
+  readonly mapDisplayMode: MapDisplayMode;
   readonly networkedIaccs: boolean;
   readonly atmosphere: AtmospherePreset;
   readonly standoffJammer: StandoffJammer;
@@ -132,6 +141,9 @@ export interface ScenarioState {
   readonly activeAxisId: string;
   readonly pathAnalysis: PathAnalysisResult | null;
   readonly pathComputing: boolean;
+  readonly salvoConfig: SalvoPlaybackConfig;
+  readonly salvoResult: SalvoPlaybackResult | null;
+  readonly salvoComputing: boolean;
   readonly playbackProgress: number; // [0, 1]
   readonly isPlaying: boolean;
   readonly playbackSpeed: PlaybackSpeed;
@@ -212,6 +224,7 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     target: { ...hotspot.defaultTarget },
     showBrochure: true,
     terrain3d: false,
+    mapDisplayMode: 'full',
     networkedIaccs: false,
     atmosphere: 'standard',
     standoffJammer: createDefaultStandoffJammer(hotspot),
@@ -234,6 +247,9 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     activeAxisId: 'axis-1',
     pathAnalysis: null,
     pathComputing: false,
+    salvoConfig: { ...DEFAULT_SALVO_CONFIG },
+    salvoResult: null,
+    salvoComputing: false,
     playbackProgress: 0,
     isPlaying: false,
     playbackSpeed: 10,
@@ -274,6 +290,7 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
     target: decoded.target,
     showBrochure: decoded.showBrochure,
     terrain3d: decoded.camera.is3D,
+    mapDisplayMode: 'full',
     networkedIaccs: decoded.networkedIaccs,
     atmosphere: decoded.atmosphere,
     standoffJammer: decoded.standoffJammer ?? createDefaultStandoffJammer(hotspot),
@@ -301,6 +318,9 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
     activeAxisId: 'axis-1',
     pathAnalysis: null,
     pathComputing: false,
+    salvoConfig: { ...DEFAULT_SALVO_CONFIG },
+    salvoResult: null,
+    salvoComputing: false,
     playbackProgress: 0,
     isPlaying: false,
     playbackSpeed: 10,
@@ -1169,6 +1189,45 @@ export function clearAbBaselineInState(state: ScenarioState): ScenarioState {
   return {
     ...state,
     abBaseline: null,
+  };
+}
+
+export function cycleMapDisplayModeInState(state: ScenarioState): ScenarioState {
+  const next: MapDisplayMode =
+    state.mapDisplayMode === 'full'
+      ? 'clean_labels'
+      : state.mapDisplayMode === 'clean_labels'
+        ? 'cinematic'
+        : 'full';
+  return {
+    ...state,
+    mapDisplayMode: next,
+  };
+}
+
+export function isMultiPayloadSalvoActive(state: ScenarioState): boolean {
+  return state.salvoConfig.payloadCount > 1 || state.salvoConfig.decoyCount > 0;
+}
+
+export function updateSalvoConfigInState(
+  state: ScenarioState,
+  patch: Partial<SalvoPlaybackConfig>,
+): ScenarioState {
+  const prev = state.salvoConfig;
+  const payloadCount = Math.round(
+    clamp(patch.payloadCount ?? prev.payloadCount, 1, MAX_SALVO_PAYLOADS),
+  );
+  const decoyCount = Math.round(clamp(patch.decoyCount ?? prev.decoyCount, 0, MAX_SALVO_DECOYS));
+  const spacingMode = patch.spacingMode ?? prev.spacingMode;
+  const nextConfig: SalvoPlaybackConfig = { payloadCount, decoyCount, spacingMode };
+  const active = payloadCount > 1 || decoyCount > 0;
+  return {
+    ...state,
+    salvoConfig: nextConfig,
+    salvoResult: active ? state.salvoResult : null,
+    salvoComputing: active ? state.salvoComputing : false,
+    playbackProgress: 0,
+    isPlaying: false,
   };
 }
 

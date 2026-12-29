@@ -17,6 +17,8 @@ export type AtmospherePreset = 'standard' | 'maritime_ducting' | 'monsoon_rain';
 
 export type EmconMode = 'always_on' | 'ambush';
 
+export type MapDisplayMode = 'full' | 'clean_labels' | 'cinematic';
+
 export interface StandoffJammer {
   readonly enabled: boolean;
   readonly position: GeoPoint;

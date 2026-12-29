@@ -1,12 +1,13 @@
 import { isHotspotId } from '../data';
 import { getAtmosphereParams } from '../physics';
-import type { AtmospherePreset, HotspotId, HotspotPreset } from '../types';
+import type { AtmospherePreset, HotspotId, HotspotPreset, MapDisplayMode } from '../types';
 
 export interface TopBarCallbacks {
   readonly onSelectHotspot: (hotspotId: HotspotId) => void;
   readonly onToggleSidebar: () => void;
   readonly onToggleBrochure: () => void;
   readonly onToggle3D: () => void;
+  readonly onCycleMapDisplayMode: () => void;
   readonly onShare: () => void;
   readonly onExportCard: () => void;
   readonly onOpenLibrary: () => void;
@@ -21,6 +22,7 @@ export class TopBar {
   private readonly sidebarToggleBtn: HTMLButtonElement;
   private readonly brochureBtn: HTMLButtonElement;
   private readonly terrain3dBtn: HTMLButtonElement;
+  private readonly displayModeBtn: HTMLButtonElement;
   private readonly shareBtn: HTMLButtonElement;
   private readonly exportBtn: HTMLButtonElement;
   private readonly exportLabelEl: HTMLElement;
@@ -234,6 +236,14 @@ export class TopBar {
       callbacks.onToggle3D();
     });
 
+    this.displayModeBtn = document.createElement('button');
+    this.displayModeBtn.id = 'map-display-btn';
+    this.displayModeBtn.type = 'button';
+    this.displayModeBtn.title = 'Cycle map display: Full HUD → Clean Map (Hide Labels) → Cinematic';
+    this.displayModeBtn.addEventListener('click', () => {
+      callbacks.onCycleMapDisplayMode();
+    });
+
     this.statusPill = document.createElement('div');
     this.statusPill.id = 'viewshed-status';
     this.statusPill.setAttribute('aria-live', 'polite');
@@ -251,6 +261,7 @@ export class TopBar {
       this.controlsBar.append(
         this.brochureBtn,
         this.terrain3dBtn,
+        this.displayModeBtn,
         searchToggleBtn,
         this.statusPill,
         this.atmospherePill,
@@ -259,6 +270,7 @@ export class TopBar {
       this.controlsBar.append(
         this.brochureBtn,
         this.terrain3dBtn,
+        this.displayModeBtn,
         this.statusPill,
         this.atmospherePill,
       );
@@ -267,6 +279,7 @@ export class TopBar {
     this.setActiveHotspot(initialHotspotId);
     this.setBrochureActive(true);
     this.setTerrain3DActive(false);
+    this.setMapDisplayMode('full');
     this.setAtmosphere('standard');
   }
 
@@ -313,6 +326,26 @@ export class TopBar {
     this.terrain3dBtn.className = active
       ? 'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium tracking-wide transition-colors cursor-pointer text-cyan-300 border border-cyan-500/45 bg-cyan-500/12 shadow-lg shadow-black/40 whitespace-nowrap'
       : 'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium tracking-wide transition-colors cursor-pointer text-slate-300 hover:text-white hover:bg-white/8 shadow-lg shadow-black/40 whitespace-nowrap';
+  }
+
+  setMapDisplayMode(mode: MapDisplayMode): void {
+    this.displayModeBtn.dataset['mode'] = mode;
+    if (mode === 'clean_labels') {
+      this.displayModeBtn.textContent = 'Clean Map';
+      this.displayModeBtn.setAttribute('aria-pressed', 'true');
+      this.displayModeBtn.className =
+        'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-semibold tracking-wide transition-colors cursor-pointer text-emerald-200 border border-emerald-400/50 bg-emerald-500/15 shadow-lg shadow-black/40 whitespace-nowrap';
+    } else if (mode === 'cinematic') {
+      this.displayModeBtn.textContent = 'Cinematic';
+      this.displayModeBtn.setAttribute('aria-pressed', 'true');
+      this.displayModeBtn.className =
+        'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-semibold tracking-wide transition-colors cursor-pointer text-fuchsia-200 border border-fuchsia-400/55 bg-fuchsia-500/16 shadow-lg shadow-black/40 whitespace-nowrap';
+    } else {
+      this.displayModeBtn.textContent = 'Full HUD';
+      this.displayModeBtn.setAttribute('aria-pressed', 'false');
+      this.displayModeBtn.className =
+        'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium tracking-wide transition-colors cursor-pointer text-slate-300 hover:text-white hover:bg-white/8 shadow-lg shadow-black/40 whitespace-nowrap';
+    }
   }
 
   setAtmosphere(atmosphere: AtmospherePreset): void {

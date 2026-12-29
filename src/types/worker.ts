@@ -1,4 +1,4 @@
-import type { PathAnalysisResult, ViewshedStats } from './analysis';
+import type { PathAnalysisResult, SalvoPlaybackConfig, SalvoPlaybackResult, ViewshedStats } from './analysis';
 import type {
   AtmospherePreset,
   AttackAxis,
@@ -11,6 +11,7 @@ import type {
 } from './domain';
 import type {
   DefendedTarget,
+  FiringDoctrine,
   KeepOutMode,
   MonteCarloConfig,
   MonteCarloResult,
@@ -28,7 +29,8 @@ export type WorkerChannel =
   | 'simulation'
   | 'rose'
   | 'optimizer'
-  | 'sweep';
+  | 'sweep'
+  | 'salvo';
 
 export type WorkerRequest =
   | {
@@ -114,6 +116,23 @@ export type WorkerRequest =
       readonly selfProtectionJamming?: boolean;
     }
   | {
+      readonly type: 'RUN_SALVO_PLAYBACK';
+      readonly requestId: number;
+      readonly radars: readonly RadarSite[];
+      readonly target: TargetProfile;
+      readonly threat: ThreatProfile;
+      readonly waypoints: readonly GeoPoint[];
+      readonly secondaryAxes?: readonly AttackAxis[];
+      readonly defendedTarget: DefendedTarget | null;
+      readonly effectiveKeepOutKm: number;
+      readonly networkedIaccs: boolean;
+      readonly doctrine: FiringDoctrine;
+      readonly salvoConfig: SalvoPlaybackConfig;
+      readonly atmosphere?: AtmospherePreset;
+      readonly standoffJammer?: StandoffJammer | null;
+      readonly selfProtectionJamming?: boolean;
+    }
+  | {
       readonly type: 'CANCEL';
       readonly requestId: number;
       readonly channel: WorkerChannel | 'all';
@@ -134,7 +153,8 @@ export type WorkerResponse =
         | 'simulating'
         | 'scanning_rose'
         | 'optimizing'
-        | 'sweeping';
+        | 'sweeping'
+        | 'salvo';
       readonly completed: number;
       readonly total: number;
     }
@@ -172,6 +192,11 @@ export type WorkerResponse =
       readonly type: 'SENSITIVITY_SWEEP_RESULT';
       readonly requestId: number;
       readonly result: SensitivitySweepResult;
+    }
+  | {
+      readonly type: 'SALVO_PLAYBACK_RESULT';
+      readonly requestId: number;
+      readonly result: SalvoPlaybackResult;
     }
   | {
       readonly type: 'CANCELLED';

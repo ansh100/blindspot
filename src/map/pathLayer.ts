@@ -5,9 +5,11 @@ import type {
   GeoPoint,
   InterceptorPhase,
   LaunchedInterceptor,
+  MapDisplayMode,
   PathAnalysisResult,
   PathSample,
   PathSampleState,
+  SalvoPlaybackResult,
 } from '../types';
 
 const ROUTE_SEGMENTS_SOURCE_ID = 'blindspot-route-segments-source';
@@ -290,12 +292,28 @@ export class PathLayer {
   private waypoints: readonly GeoPoint[] = [];
   private otherAxes: readonly AttackAxis[] = [];
   private analysis: PathAnalysisResult | null = null;
+  private salvoResult: SalvoPlaybackResult | null = null;
+  private displayMode: MapDisplayMode = 'full';
   private progress = 0;
 
   private firstDetectMarker: Marker | null = null;
   private interceptMarker: Marker | null = null;
   private interceptFlashMarker: Marker | null = null;
   private secondaryThreatMarkers = new Map<string, { readonly marker: Marker; readonly badge: HTMLElement }>();
+  private salvoPayloadMarkers = new Map<
+    string,
+    {
+      readonly marker: Marker;
+      readonly root: HTMLElement;
+      readonly iconWrap: HTMLElement;
+      readonly labelEl: HTMLElement;
+    }
+  >();
+  private salvoBurstMarkers = new Map<
+    string,
+    { readonly marker: Marker; readonly root: HTMLElement }
+  >();
+  private lastTrailGeoJsonMs = 0;
   private interceptorMarkers = new Map<
     string,
     {
@@ -593,6 +611,19 @@ export class PathLayer {
     return ['Noto Sans Regular'];
   }
 
+  setDisplayMode(mode: MapDisplayMode): void {
+    this.displayMode = mode;
+    if (!this.styleReady || this.destroyed) return;
+    const hideLabels = mode === 'clean_labels' || mode === 'cinematic';
+    const vis = hideLabels ? 'none' : 'visible';
+    if (this.map.getLayer(WAYPOINTS_LABEL_LAYER_ID)) {
+      this.map.setLayoutProperty(WAYPOINTS_LABEL_LAYER_ID, 'visibility', vis);
+    }
+    if (this.map.getLayer(SECONDARY_AXES_LABEL_LAYER_ID)) {
+      this.map.setLayoutProperty(SECONDARY_AXES_LABEL_LAYER_ID, 'visibility', vis);
+    }
+  }
+
   sync(
     waypoints: readonly GeoPoint[],
     analysis: PathAnalysisResult | null,
@@ -607,10 +638,28 @@ export class PathLayer {
       return;
     }
     this.applyRouteData();
+    this.setDisplayMode(this.displayMode);
     this.syncEventPins();
     this.updateThreatCursor();
     this.updateSecondaryThreatCursors();
-    this.updateActiveInterceptors();
+    this.updateSalvoEntities(true);
+    this.updateActiveInterceptors(true);
+  }
+
+  syncSalvo(salvoResult: SalvoPlaybackResult | null, progress01: number): void {
+    const changed = this.salvoResult !== salvoResult;
+    this.salvoResult = salvoResult;
+    this.progress = progress01;
+    if (!this.styleReady || this.destroyed) {
+      return;
+    }
+    if (changed) {
+      this.rebuildSalvoMarkerPool();
+    }
+    this.updateThreatCursor();
+    this.updateSecondaryThreatCursors();
+    this.updateSalvoEntities(true);
+    this.updateActiveInterceptors(true);
   }
 
   setProgress(progress01: number): void {
@@ -620,12 +669,148 @@ export class PathLayer {
     }
     this.updateThreatCursor();
     this.updateSecondaryThreatCursors();
-    this.updateActiveInterceptors();
+    this.updateSalvoEntities(false);
+    this.updateActiveInterceptors(false);
+  }
+
+  private clearSalvoMarkers(): void {
+    for (const entry of this.salvoPayloadMarkers.values()) {
+      entry.marker.remove();
+    }
+    this.salvoPayloadMarkers.clear();
+    for (const entry of this.salvoBurstMarkers.values()) {
+      entry.marker.remove();
+    }
+    this.salvoBurstMarkers.clear();
+  }
+
+  private rebuildSalvoMarkerPool(): void {
+    this.clearSalvoMarkers();
+    const salvo = this.salvoResult;
+    if (!salvo) return;
+
+    for (const payload of salvo.payloads) {
+      const startPt = payload.waypoints[0];
+      if (!startPt) continue;
+
+      const root = document.createElement('div');
+      root.className = 'salvo-payload-marker';
+      root.dataset['decoy'] = payload.isDecoy ? 'true' : 'false';
+      root.dataset['state'] = 'pending';
+
+      const labelEl = document.createElement('span');
+      labelEl.className = 'salvo-payload-label font-mono-tabular';
+      labelEl.textContent = payload.label;
+
+      const iconWrap = document.createElement('div');
+      iconWrap.className = 'salvo-payload-icon';
+      iconWrap.innerHTML = payload.isDecoy
+        ? '<svg viewBox="0 0 16 16" class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="8,1.5 14.5,8 8,14.5 1.5,8"/></svg>'
+        : '<svg viewBox="0 0 24 24" class="w-4 h-4" fill="currentColor"><path d="M12 2L19 20L12 16L5 20L12 2Z"/></svg>';
+
+      root.append(labelEl, iconWrap);
+      const marker = new Marker({ element: root, anchor: 'center' })
+        .setLngLat([startPt.lng, startPt.lat])
+        .addTo(this.map);
+      this.salvoPayloadMarkers.set(payload.id, { marker, root, iconWrap, labelEl });
+
+      const burstPos =
+        payload.interceptPosition ?? payload.waypoints[payload.waypoints.length - 1] ?? startPt;
+      const bRoot = document.createElement('div');
+      bRoot.className = 'salvo-burst-marker';
+      bRoot.dataset['outcome'] = payload.outcome;
+      bRoot.dataset['visible'] = 'false';
+      const bRing = document.createElement('span');
+      bRing.className = 'salvo-burst-ring';
+      const bCore = document.createElement('span');
+      bCore.className = 'salvo-burst-core';
+      bCore.textContent = payload.outcome === 'leaker' ? '!' : '×';
+      bRoot.append(bRing, bCore);
+
+      const bMarker = new Marker({ element: bRoot, anchor: 'center' })
+        .setLngLat([burstPos.lng, burstPos.lat])
+        .addTo(this.map);
+      this.salvoBurstMarkers.set(payload.id, { marker: bMarker, root: bRoot });
+    }
+  }
+
+  private updateSalvoEntities(_force: boolean): void {
+    const salvo = this.salvoResult;
+    if (!salvo) return;
+
+    const currentTimeSec = Math.min(1, Math.max(0, this.progress)) * salvo.totalDurationSec;
+    const isInitialPreview = this.progress <= 0.001;
+
+    for (const payload of salvo.payloads) {
+      const entry = this.salvoPayloadMarkers.get(payload.id);
+      const burst = this.salvoBurstMarkers.get(payload.id);
+      if (!entry || !burst) continue;
+
+      const duration = Math.max(0.1, payload.arrivalTimeSec - payload.launchTimeSec);
+      const totalLenM = computeRouteLengthMeters(payload.waypoints);
+
+      if (isInitialPreview) {
+        const startPt = payload.waypoints[0];
+        if (startPt) {
+          entry.marker.setLngLat([startPt.lng, startPt.lat]);
+        }
+        entry.root.dataset['state'] = 'pending';
+        burst.root.dataset['visible'] = 'false';
+        continue;
+      }
+
+      if (currentTimeSec < payload.launchTimeSec) {
+        entry.root.dataset['state'] = 'pending';
+        burst.root.dataset['visible'] = 'false';
+        continue;
+      }
+
+      const hitTime = payload.interceptTimeSec;
+      const wasHit =
+        (payload.outcome === 'intercepted' || payload.outcome === 'late_hit_keepout') &&
+        hitTime !== null &&
+        currentTimeSec >= hitTime;
+
+      if (wasHit && payload.interceptPosition) {
+        entry.marker.setLngLat([payload.interceptPosition.lng, payload.interceptPosition.lat]);
+        entry.root.dataset['state'] = payload.outcome;
+        burst.root.dataset['visible'] = 'true';
+        continue;
+      }
+
+      if (currentTimeSec >= payload.arrivalTimeSec) {
+        const endPt = payload.waypoints[payload.waypoints.length - 1];
+        if (endPt) {
+          entry.marker.setLngLat([endPt.lng, endPt.lat]);
+        }
+        entry.root.dataset['state'] = 'leaker';
+        burst.root.dataset['visible'] = payload.isDecoy ? 'false' : 'true';
+        continue;
+      }
+
+      const frac = Math.min(1, Math.max(0, (currentTimeSec - payload.launchTimeSec) / duration));
+      const pos = interpolatePolylineAtMeters(payload.waypoints, frac * totalLenM);
+      const ahead = interpolatePolylineAtMeters(
+        payload.waypoints,
+        Math.min(totalLenM, frac * totalLenM + Math.max(500, totalLenM * 0.01)),
+      );
+      if (pos) {
+        entry.marker.setLngLat([pos.lng, pos.lat]);
+        if (ahead && (ahead.lat !== pos.lat || ahead.lng !== pos.lng)) {
+          const brg = initialBearingDeg(pos, ahead);
+          entry.iconWrap.style.transform = `rotate(${brg.toFixed(1)}deg)`;
+        }
+      }
+      entry.root.dataset['state'] = 'airborne';
+      burst.root.dataset['visible'] = 'false';
+    }
   }
 
   private updateSecondaryThreatCursors(): void {
     const activeIds = new Set<string>();
-    const validOthers = this.otherAxes.filter((a) => a.waypoints.length >= 2);
+    const validOthers = this.salvoResult
+      ? []
+      : this.otherAxes.filter((a) => a.waypoints.length >= 2);
     if (this.progress > 0 && validOthers.length > 0 && this.waypoints.length >= 2) {
       const primaryLenM = Math.max(1, computeRouteLengthMeters(this.waypoints));
       const maxLenM = Math.max(
@@ -808,6 +993,16 @@ export class PathLayer {
   }
 
   private updateThreatCursor(): void {
+    if (this.salvoResult) {
+      if (this.threatMarker) {
+        this.threatMarker.remove();
+        this.threatMarker = null;
+        this.threatRoot = null;
+        this.threatIconWrap = null;
+        this.threatBadgeEl = null;
+      }
+      return;
+    }
     const samples = this.analysis?.samples ?? [];
     const totalDur = this.analysis?.totalDurationSec ?? 0;
     const destroyedAt = this.analysis?.threatDestroyedTimeSec ?? null;
@@ -851,22 +1046,27 @@ export class PathLayer {
     }
   }
 
-  private updateActiveInterceptors(): void {
+  private updateActiveInterceptors(forceTrail = true): void {
     const trailSource = this.map.getSource<GeoJSONSource>(INTERCEPTOR_TRAILS_SOURCE_ID);
+    const salvo = this.salvoResult;
     const analysis = this.analysis;
-    const flights = analysis?.interceptorFlights ?? [];
+    const flights = salvo ? salvo.interceptorFlights : (analysis?.interceptorFlights ?? []);
+    const totalDur = salvo ? salvo.totalDurationSec : (analysis?.totalDurationSec ?? 0);
 
-    if (!analysis || flights.length === 0) {
+    if (flights.length === 0 || totalDur <= 0) {
       trailSource?.setData({ type: 'FeatureCollection', features: [] });
       this.clearInterceptorMarkers();
       return;
     }
 
-    const totalDur = analysis.totalDurationSec;
     const currentTimeSec = Math.min(1, Math.max(0, this.progress)) * totalDur;
     const showFullPreview = this.progress <= 0.001;
 
-    trailSource?.setData(buildInterceptorTrailsGeoJson(flights, currentTimeSec, showFullPreview));
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (forceTrail || nowMs - this.lastTrailGeoJsonMs >= 32) {
+      this.lastTrailGeoJsonMs = nowMs;
+      trailSource?.setData(buildInterceptorTrailsGeoJson(flights, currentTimeSec, showFullPreview));
+    }
 
     const activeIds = new Set<string>();
     for (const fl of flights) {
@@ -940,11 +1140,11 @@ export class PathLayer {
       }
     }
 
-    // Intercept Flash blast marker when threat is destroyed at or before current playback time
-    const destroyedAt = analysis.threatDestroyedTimeSec;
-    const hitPos = analysis.verdict.interceptPosition;
+    // Intercept Flash blast marker (single-payload mode only; multi-payload uses salvoBurstMarkers)
+    const destroyedAt = salvo ? null : (analysis?.threatDestroyedTimeSec ?? null);
+    const hitPos = salvo ? null : (analysis?.verdict.interceptPosition ?? null);
     const showFlash =
-      !showFullPreview && destroyedAt !== null && hitPos !== null && currentTimeSec >= destroyedAt;
+      !salvo && !showFullPreview && destroyedAt !== null && hitPos !== null && currentTimeSec >= destroyedAt;
 
     if (showFlash && hitPos) {
       if (!this.interceptFlashMarker) {
@@ -973,6 +1173,7 @@ export class PathLayer {
   destroy(): void {
     this.destroyed = true;
     this.clearInterceptorMarkers();
+    this.clearSalvoMarkers();
     for (const entry of this.secondaryThreatMarkers.values()) {
       entry.marker.remove();
     }

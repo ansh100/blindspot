@@ -28,6 +28,7 @@ import type {
   ViewshedQuality,
   ViewshedStats,
 } from '../types';
+import { createHelpButton } from './helpPopover';
 
 export interface RadarPanelState {
   readonly radars: readonly RadarSite[];
@@ -182,12 +183,19 @@ export class RadarPanel {
     // Active site header
     const listHeader = document.createElement('div');
     listHeader.className = 'flex items-center justify-between pt-0.5';
+    const listTitleGroup = document.createElement('span');
+    listTitleGroup.className = 'inline-flex items-center gap-1';
     const listTitle = document.createElement('span');
     listTitle.className = 'text-[11px] font-semibold uppercase tracking-wider text-slate-300';
     listTitle.textContent = 'Deployed Sites';
+    listTitleGroup.append(
+      listTitle,
+      createHelpButton('radar_bands', this.scope),
+      createHelpButton('cone_of_silence', this.scope),
+    );
     this.activeCountEl = document.createElement('span');
     this.activeCountEl.className = 'font-mono-tabular text-[11px] text-emerald-400';
-    listHeader.append(listTitle, this.activeCountEl);
+    listHeader.append(listTitleGroup, this.activeCountEl);
     section.append(listHeader);
 
     const list = document.createElement('div');
@@ -328,6 +336,14 @@ export class RadarPanel {
     wrap.append(toggleBtn);
 
     if (this.pickerOpen && !atCap) {
+      const pickerHead = document.createElement('div');
+      pickerHead.className = 'flex items-center justify-between px-0.5';
+      const pickerLbl = document.createElement('span');
+      pickerLbl.className = 'text-[10px] font-semibold uppercase tracking-wider text-slate-400';
+      pickerLbl.textContent = 'Select Radar, EWR, or C2 Node';
+      pickerHead.append(pickerLbl, createHelpButton('iaccs_c2', this.scope));
+      wrap.append(pickerHead);
+
       const grid = document.createElement('div');
       grid.id = `${this.scope}-add-radar-grid`;
       grid.className = 'grid grid-cols-2 gap-1.5';
@@ -347,15 +363,17 @@ export class RadarPanel {
         specEl.className = 'font-mono-tabular text-[10px] text-slate-400 truncate';
         const bandTag = preset.radarBand.toUpperCase();
         specEl.textContent =
-          preset.category === 'ewr'
-            ? `${preset.refRangeKm}km · ${bandTag} Sensor`
-            : preset.mountReference === 'msl'
-              ? `${preset.refRangeKm}km · ${bandTag} Air`
-              : preset.engagementRangeKm > 0 && preset.engagementRangeKm < preset.refRangeKm
-                ? `Eng ${preset.engagementRangeKm}k · ${bandTag}`
-                : preset.defaultSectorWidthDeg < 360
-                  ? `${preset.refRangeKm}km · ${bandTag} ${preset.defaultSectorWidthDeg}°`
-                  : `${preset.refRangeKm}km · ${bandTag}-band`;
+          preset.category === 'c2'
+            ? `${preset.datalinkRangeKm ?? 280}km · C2 Relay`
+            : preset.category === 'ewr'
+              ? `${preset.refRangeKm}km · ${bandTag} Sensor`
+              : preset.mountReference === 'msl'
+                ? `${preset.refRangeKm}km · ${bandTag} Air`
+                : preset.engagementRangeKm > 0 && preset.engagementRangeKm < preset.refRangeKm
+                  ? `Eng ${preset.engagementRangeKm}k · ${bandTag}`
+                  : preset.defaultSectorWidthDeg < 360
+                    ? `${preset.refRangeKm}km · ${bandTag} ${preset.defaultSectorWidthDeg}°`
+                    : `${preset.refRangeKm}km · ${bandTag}-band`;
 
         itemBtn.append(nameEl, specEl);
         itemBtn.addEventListener('click', () => {
@@ -547,7 +565,11 @@ export class RadarPanel {
           'full',
         );
       });
-      editor.append(emconBtn);
+      const emconRow = document.createElement('div');
+      emconRow.className = 'flex items-center gap-1.5';
+      emconBtn.className = 'flex-1';
+      emconRow.append(emconBtn, createHelpButton('emcon_ambush', this.scope));
+      editor.append(emconRow);
     }
 
     // AWACS cruise altitude editor (6,000–12,000 m MSL)
@@ -710,6 +732,8 @@ export class RadarPanel {
       const sectorWrap = document.createElement('div');
       sectorWrap.className = 'space-y-2 pt-1 border-t panel-divider';
 
+      const sectorRow = document.createElement('div');
+      sectorRow.className = 'flex items-center gap-1.5';
       sectorBtn = document.createElement('button');
       sectorBtn.id = `${this.scope}-radar-sector-toggle`;
       sectorBtn.type = 'button';
@@ -725,7 +749,8 @@ export class RadarPanel {
           'full',
         );
       });
-      sectorWrap.append(sectorBtn);
+      sectorRow.append(sectorBtn, createHelpButton('radar_sectors', this.scope));
+      sectorWrap.append(sectorRow);
 
       if (radar.sectorEnabled) {
         const azHead = document.createElement('div');
@@ -983,8 +1008,8 @@ export class RadarPanel {
             ? 'EMCON: AMBUSH (RF-Silent > 65%)'
             : 'EMCON: Always-On';
           er.emconBtn.className = isAmbush
-            ? 'w-full min-h-[42px] rounded-xl text-xs font-semibold bg-fuchsia-500/20 text-fuchsia-200 border border-fuchsia-400/50 cursor-pointer'
-            : 'w-full min-h-[42px] rounded-xl text-xs font-medium bg-slate-800/75 text-slate-300 border border-slate-600/45 hover:border-fuchsia-400/40 cursor-pointer';
+            ? 'flex-1 min-w-0 min-h-[42px] px-2 rounded-xl text-xs font-semibold bg-fuchsia-500/20 text-fuchsia-200 border border-fuchsia-400/50 cursor-pointer truncate'
+            : 'flex-1 min-w-0 min-h-[42px] px-2 rounded-xl text-xs font-medium bg-slate-800/75 text-slate-300 border border-slate-600/45 hover:border-fuchsia-400/40 cursor-pointer truncate';
         }
         if (er.sectorBtn) {
           er.sectorBtn.setAttribute('aria-pressed', selected.sectorEnabled ? 'true' : 'false');
@@ -992,8 +1017,8 @@ export class RadarPanel {
             ? `Mode: Directional Sector (${selected.sectorWidthDeg}°)`
             : 'Mode: 360° Omni';
           er.sectorBtn.className = selected.sectorEnabled
-            ? 'w-full min-h-[40px] rounded-xl text-xs font-semibold bg-cyan-500/18 text-cyan-200 border border-cyan-500/45 cursor-pointer'
-            : 'w-full min-h-[40px] rounded-xl text-xs font-medium bg-slate-800/75 text-slate-300 border border-slate-600/45 hover:border-cyan-500/40 cursor-pointer';
+            ? 'flex-1 min-w-0 min-h-[40px] px-2 rounded-xl text-xs font-semibold bg-cyan-500/18 text-cyan-200 border border-cyan-500/45 cursor-pointer truncate'
+            : 'flex-1 min-w-0 min-h-[40px] px-2 rounded-xl text-xs font-medium bg-slate-800/75 text-slate-300 border border-slate-600/45 hover:border-cyan-500/40 cursor-pointer truncate';
         }
         if (er.azValue && er.azSlider) {
           er.azValue.textContent = `${selected.sectorAzimuthDeg}°`;

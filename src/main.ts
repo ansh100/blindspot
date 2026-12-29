@@ -28,11 +28,13 @@ import {
   clearWaypointsInState,
   createInitialScenarioState,
   createScenarioStateFromDecoded,
+  cycleMapDisplayModeInState,
   deleteRadarFromState,
   deployOptimizedCandidateInState,
   getActiveAxisWaypoints,
   getSecondaryAttackAxes,
   invalidateRoseAndOptimizer,
+  isMultiPayloadSalvoActive,
   pinAbBaselineInState,
   type PlaybackSpeed,
   quickDeployDefenseForTarget,
@@ -51,6 +53,7 @@ import {
   toggleSelfProtectionJammingInState,
   undoWaypointInState,
   updateRadarInState,
+  updateSalvoConfigInState,
   updateSimConfigInState,
   updateStandoffJammerInState,
   updateSweepConfigInState,
@@ -65,12 +68,14 @@ import type {
   MonteCarloConfig,
   OptimizedSiteCandidate,
   RadarPresetId,
+  SalvoPlaybackConfig,
   SensitivitySweepAxis,
   StandoffJammer,
   TargetProfile,
   ThreatPresetId,
   ViewshedQuality,
 } from './types';
+import { closeHelpPopover, isHelpPopoverOpen } from './ui/helpPopover';
 import type { PhysicsInfoModal } from './ui/infoModal';
 import type { ScenarioLibraryModal } from './ui/libraryModal';
 import { LocationSearchControl } from './ui/locationSearch';
@@ -171,8 +176,35 @@ function bootstrap(): void {
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingQuality: ViewshedQuality | null = null;
   let pathTimer: ReturnType<typeof setTimeout> | null = null;
+  let salvoTimer: ReturnType<typeof setTimeout> | null = null;
   let animFrameId: number | null = null;
   let lastFrameMs = 0;
+
+  const getPlaybackDurationSec = (s: ReturnType<typeof store.getState>): number => {
+    if (s.salvoResult && s.salvoResult.totalDurationSec > 0) {
+      return s.salvoResult.totalDurationSec;
+    }
+    return s.pathAnalysis?.totalDurationSec ?? 0;
+  };
+
+  const toLeadProfileProgress = (
+    s: ReturnType<typeof store.getState>,
+    globalProgress01: number,
+  ): number => {
+    if (!s.salvoResult || !s.pathAnalysis || s.pathAnalysis.totalDurationSec <= 0) {
+      return globalProgress01;
+    }
+    const elapsedSec = globalProgress01 * s.salvoResult.totalDurationSec;
+    return Math.min(1, Math.max(0, elapsedSec / s.pathAnalysis.totalDurationSec));
+  };
+
+  const applyMapDisplayMode = (): void => {
+    const mode = store.getState().mapDisplayMode;
+    appRoot.dataset['mapDisplay'] = mode;
+    mapController.setDisplayMode(mode);
+    overlayLayer.setDisplayMode(mode);
+    pathLayer.setDisplayMode(mode);
+  };
 
   const stopPlaybackLoop = (): void => {
     if (animFrameId !== null) {
@@ -187,7 +219,8 @@ function bootstrap(): void {
 
     const tick = (nowMs: number): void => {
       const s = store.getState();
-      if (!s.isPlaying || !s.pathAnalysis || s.pathAnalysis.totalDurationSec <= 0) {
+      const totalDurationSec = getPlaybackDurationSec(s);
+      if (!s.isPlaying || totalDurationSec <= 0) {
         animFrameId = null;
         return;
       }
@@ -195,13 +228,13 @@ function bootstrap(): void {
       const dtSec = Math.min(0.1, Math.max(0, (nowMs - lastFrameMs) / 1000));
       lastFrameMs = nowMs;
 
-      const deltaProgress = (dtSec * s.playbackSpeed) / s.pathAnalysis.totalDurationSec;
+      const deltaProgress = (dtSec * s.playbackSpeed) / totalDurationSec;
       const nextProgress = Math.min(1, s.playbackProgress + deltaProgress);
 
       if (nextProgress >= 1) {
         store.patchState({ playbackProgress: 1, isPlaying: false });
         pathLayer.setProgress(1);
-        profileChart.setProgress(1);
+        profileChart.setProgress(toLeadProfileProgress(s, 1));
         animFrameId = null;
         return;
       }
@@ -209,7 +242,7 @@ function bootstrap(): void {
       // Fast-path 60fps progress update without triggering full panel rebuilds.
       const nextState = { ...s, playbackProgress: nextProgress };
       pathLayer.setProgress(nextProgress);
-      profileChart.setProgress(nextProgress);
+      profileChart.setProgress(toLeadProfileProgress(s, nextProgress));
       shell.patchPlaybackProgress(nextState);
       store.patchState({ playbackProgress: nextProgress });
 
@@ -239,8 +272,57 @@ function bootstrap(): void {
     const activeWps = getActiveAxisWaypoints(s);
     const otherAxes = s.attackAxes.filter((ax) => ax.id !== s.activeAxisId);
     pathLayer.sync(activeWps, s.pathAnalysis, s.playbackProgress, otherAxes);
+    pathLayer.syncSalvo(s.salvoResult, s.playbackProgress);
     syncDefendedTargetLayer();
     ewLayer.sync(s.standoffJammer);
+  };
+
+  const dispatchSalvoPlayback = (): void => {
+    const s = store.getState();
+    if (!isMultiPayloadSalvoActive(s) || s.waypoints.length < 2) {
+      terrainClient.cancelChannel('salvo');
+      if (s.salvoResult !== null || s.salvoComputing) {
+        store.patchState({ salvoResult: null, salvoComputing: false });
+      }
+      pathLayer.syncSalvo(null, 0);
+      return;
+    }
+
+    store.patchState({ salvoComputing: true });
+    const threat = THREAT_PRESETS[s.threatId];
+    const defendedTarget = resolveDefendedTarget(s.defendedTargetId);
+    const mode = resolveKeepOutMode(s.simConfig.keepOutMode, s.simConfig.enforceKeepOut);
+    const effectiveKeepOutKm = resolveEffectiveKeepOutKm(defendedTarget, threat, mode);
+    terrainClient.runSalvoPlayback(
+      s.radars,
+      s.target,
+      threat,
+      s.waypoints,
+      defendedTarget,
+      effectiveKeepOutKm,
+      s.networkedIaccs,
+      s.simConfig.doctrine,
+      s.salvoConfig,
+      s.atmosphere,
+      s.standoffJammer,
+      s.selfProtectionJamming,
+      getSecondaryAttackAxes(s),
+    );
+  };
+
+  const scheduleSalvoPlayback = (immediate = false): void => {
+    if (salvoTimer !== null) {
+      clearTimeout(salvoTimer);
+      salvoTimer = null;
+    }
+    if (immediate) {
+      dispatchSalvoPlayback();
+      return;
+    }
+    salvoTimer = setTimeout(() => {
+      salvoTimer = null;
+      dispatchSalvoPlayback();
+    }, 150);
   };
 
   const dispatchPathAnalysis = (): void => {
@@ -281,11 +363,13 @@ function bootstrap(): void {
     }
     if (immediate) {
       dispatchPathAnalysis();
+      scheduleSalvoPlayback(true);
       return;
     }
     pathTimer = setTimeout(() => {
       pathTimer = null;
       dispatchPathAnalysis();
+      scheduleSalvoPlayback(false);
     }, 120);
   };
 
@@ -501,7 +585,7 @@ function bootstrap(): void {
     const s = store.getState();
     const next = { ...s, playbackProgress: clamped, isPlaying: false };
     pathLayer.setProgress(clamped);
-    profileChart.setProgress(clamped);
+    profileChart.setProgress(toLeadProfileProgress(s, clamped));
     shell.patchPlaybackProgress(next);
     store.patchState({ playbackProgress: clamped, isPlaying: false });
   };
@@ -779,6 +863,14 @@ function bootstrap(): void {
         sweepProgressText: null,
       });
     },
+    onSalvoResult: (msg) => {
+      store.patchState({
+        salvoResult: msg.result,
+        salvoComputing: false,
+      });
+      const s = store.getState();
+      pathLayer.syncSalvo(msg.result, s.playbackProgress);
+    },
     onError: (error) => {
       if (error.channel === 'simulation') {
         store.patchState({ simRunning: false, simProgressText: null });
@@ -786,6 +878,9 @@ function bootstrap(): void {
       } else if (error.channel === 'sweep') {
         store.patchState({ sweepRunning: false, sweepProgressText: null });
         toast.show('Sensitivity sweep failed — try again', { tone: 'warning' });
+      } else if (error.channel === 'salvo') {
+        store.patchState({ salvoComputing: false });
+        toast.show('Multi-payload salvo calculation failed — try again', { tone: 'warning' });
       } else if (error.channel === 'rose') {
         store.patchState({ roseRunning: false, roseProgressText: null });
         toast.show('360° Vulnerability Rose scan failed — try again', { tone: 'warning' });
@@ -831,6 +926,7 @@ function bootstrap(): void {
     }
     stopPlaybackLoop();
     terrainClient.cancelChannel('path');
+    terrainClient.cancelChannel('salvo');
     terrainClient.cancelChannel('simulation');
     terrainClient.cancelChannel('rose');
     terrainClient.cancelChannel('optimizer');
@@ -959,6 +1055,7 @@ function bootstrap(): void {
       onSelectHotspot: (hotspotId) => {
         stopPlaybackLoop();
         terrainClient.cancelChannel('path');
+        terrainClient.cancelChannel('salvo');
         terrainClient.cancelChannel('simulation');
         terrainClient.cancelChannel('rose');
         terrainClient.cancelChannel('optimizer');
@@ -967,12 +1064,15 @@ function bootstrap(): void {
         lastWrittenHash = '';
         const hotspot = HOTSPOT_MAP[hotspotId];
         const prevProfileOpen = store.getState().profileOpen;
+        const prevDisplayMode = store.getState().mapDisplayMode;
         store.setState({
           ...createInitialScenarioState(hotspot),
           profileOpen: prevProfileOpen,
+          mapDisplayMode: prevDisplayMode,
         });
         mapController.flyToHotspot(hotspot);
         overlayLayer.setBrochureVisible(true);
+        applyMapDisplayMode();
         syncMapVectors();
         scheduleViewshed('full');
       },
@@ -994,6 +1094,10 @@ function bootstrap(): void {
         const next3d = !store.getState().terrain3d;
         store.patchState({ terrain3d: next3d });
         mapController.setTerrain3D(next3d);
+      },
+      onCycleMapDisplayMode: () => {
+        store.setState(cycleMapDisplayModeInState(store.getState()));
+        applyMapDisplayMode();
       },
       onStartPlaceRadar: (presetId) => {
         store.patchState({ interactionMode: { kind: 'place_new', presetId } });
@@ -1049,7 +1153,7 @@ function bootstrap(): void {
       },
       onTogglePlay: () => {
         const s = store.getState();
-        if (!s.pathAnalysis || s.pathAnalysis.samples.length < 2) {
+        if (getPlaybackDurationSec(s) <= 0) {
           return;
         }
         if (s.isPlaying) {
@@ -1059,7 +1163,7 @@ function bootstrap(): void {
           const startProgress = s.playbackProgress >= 0.999 ? 0 : s.playbackProgress;
           store.patchState({ isPlaying: true, playbackProgress: startProgress });
           pathLayer.setProgress(startProgress);
-          profileChart.setProgress(startProgress);
+          profileChart.setProgress(toLeadProfileProgress(s, startProgress));
           startPlaybackLoop();
         }
       },
@@ -1099,9 +1203,12 @@ function bootstrap(): void {
       onClearRoute: () => {
         stopPlaybackLoop();
         terrainClient.cancelChannel('path');
+        terrainClient.cancelChannel('salvo');
         terrainClient.cancelChannel('simulation');
         store.setState({
           ...clearWaypointsInState(store.getState()),
+          salvoResult: null,
+          salvoComputing: false,
           simRunning: false,
           simProgressText: null,
         });
@@ -1147,6 +1254,14 @@ function bootstrap(): void {
             : 'Generated 3-Axis 120° Converging Pincer Raid',
           { tone: 'success', durationMs: 3600 },
         );
+      },
+      onUpdateSalvoConfig: (patch: Partial<SalvoPlaybackConfig>) => {
+        stopPlaybackLoop();
+        const next = updateSalvoConfigInState(store.getState(), patch);
+        store.setState({ ...next, playbackProgress: 0, isPlaying: false });
+        pathLayer.setProgress(0);
+        profileChart.setProgress(0);
+        scheduleSalvoPlayback(true);
       },
       onSelectDefendedTarget: (targetId: string | null) => {
         terrainClient.cancelChannel('simulation');
@@ -1317,6 +1432,8 @@ function bootstrap(): void {
         if (nextMode !== prevMode) {
           syncDefendedTargetLayer();
           schedulePathAnalysis(true);
+        } else if (patch.doctrine !== undefined && patch.doctrine !== prev.doctrine) {
+          scheduleSalvoPlayback(true);
         }
       },
       onRandomizeSeed: () => {
@@ -1447,7 +1564,11 @@ function bootstrap(): void {
 
     if (!isAnimFrameProgress) {
       shell.updateState(state);
-      profileChart.update(state.pathAnalysis, state.playbackProgress, state.profileOpen);
+      profileChart.update(
+        state.pathAnalysis,
+        toLeadProfileProgress(state, state.playbackProgress),
+        state.profileOpen,
+      );
     }
 
     if (state.optimizerResult !== prevOptimizerResult) {
@@ -1475,6 +1596,10 @@ function bootstrap(): void {
 
   const handleKeydown = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') {
+      if (isHelpPopoverOpen()) {
+        closeHelpPopover();
+        return;
+      }
       if (libraryModal?.isOpen()) {
         libraryModal.close();
         return;
@@ -1526,6 +1651,7 @@ function bootstrap(): void {
 
   // Initial visual payoff: viewshed, brochure rings, markers, defended target, and default attack vector!
   overlayLayer.setBrochureVisible(store.getState().showBrochure);
+  applyMapDisplayMode();
   syncMapVectors();
   profileChart.update(store.getState().pathAnalysis, 0, false);
   dispatchViewshed('full');
@@ -1548,6 +1674,10 @@ function bootstrap(): void {
       if (pathTimer !== null) {
         clearTimeout(pathTimer);
       }
+      if (salvoTimer !== null) {
+        clearTimeout(salvoTimer);
+      }
+      closeHelpPopover();
       window.removeEventListener('keydown', handleKeydown);
       window.removeEventListener('hashchange', handleHashChange);
       unsubscribeStore();

@@ -20,6 +20,7 @@ import type {
   MonteCarloConfig,
   OptimizedSiteCandidate,
   RadarPresetId,
+  SalvoPlaybackConfig,
   SensitivitySweepAxis,
   StandoffJammer,
   TargetProfile,
@@ -28,6 +29,7 @@ import type {
   ViewshedQuality,
 } from '../types';
 import { AttackPanel } from './attackPanel';
+import { closeHelpPopover, createHelpButton } from './helpPopover';
 import { RadarPanel } from './radarPanel';
 import { type OriginPlotChoice, SimPanel } from './simPanel';
 import { TopBar } from './topBar';
@@ -96,6 +98,7 @@ export interface TacticalShellCallbacks {
   readonly onTargetChange: (target: TargetProfile, quality: ViewshedQuality) => void;
   readonly onToggleBrochure: () => void;
   readonly onToggle3D: () => void;
+  readonly onCycleMapDisplayMode: () => void;
   readonly onStartPlaceRadar: (presetId: RadarPresetId) => void;
   readonly onStartReposition: (radarId: string) => void;
   readonly onSelectRadar: (radarId: string) => void;
@@ -121,6 +124,7 @@ export interface TacticalShellCallbacks {
   readonly onAddAxis: () => void;
   readonly onRemoveAxis: (axisId: string) => void;
   readonly onQuickPincer: (axisCount: 2 | 3) => void;
+  readonly onUpdateSalvoConfig: (patch: Partial<SalvoPlaybackConfig>) => void;
   readonly onSelectDefendedTarget: (targetId: string | null) => void;
   readonly onPlotOriginChoice: (target: DefendedTarget, choice: OriginPlotChoice) => void;
   readonly onQuickDeployDefense: (target: DefendedTarget, templateId: DefenseTemplateId) => void;
@@ -253,6 +257,7 @@ export class TacticalShell {
       onAddAxis: callbacks.onAddAxis,
       onRemoveAxis: callbacks.onRemoveAxis,
       onQuickPincer: callbacks.onQuickPincer,
+      onUpdateSalvoConfig: callbacks.onUpdateSalvoConfig,
     };
 
     const simCallbacks = {
@@ -296,6 +301,7 @@ export class TacticalShell {
         onToggleSidebar: () => this.toggleDesktopSidebar(),
         onToggleBrochure: () => callbacks.onToggleBrochure(),
         onToggle3D: () => callbacks.onToggle3D(),
+        onCycleMapDisplayMode: () => callbacks.onCycleMapDisplayMode(),
         onShare: () => callbacks.onShare(),
         onExportCard: () => callbacks.onExportCard(),
         onOpenLibrary: () => callbacks.onOpenLibrary(),
@@ -510,6 +516,7 @@ export class TacticalShell {
     this.topBar.setActiveHotspot(this.state.hotspot.id);
     this.topBar.setBrochureActive(this.state.showBrochure);
     this.topBar.setTerrain3DActive(this.state.terrain3d);
+    this.topBar.setMapDisplayMode(this.state.mapDisplayMode);
     this.topBar.setViewshedStatus(this.state.statusText, this.state.statusTone);
     this.topBar.setAtmosphere(this.state.atmosphere);
   }
@@ -607,6 +614,7 @@ export class TacticalShell {
   }
 
   setActiveTab(tab: UiTab): void {
+    closeHelpPopover();
     this.activeTab = tab;
     this.syncTabStyles(this.desktopTabButtons);
     this.syncTabStyles(this.mobileTabButtons);
@@ -614,6 +622,7 @@ export class TacticalShell {
   }
 
   toggleDesktopSidebar(): void {
+    closeHelpPopover();
     this.desktopExpanded = !this.desktopExpanded;
     this.desktopDrawer.dataset['collapsed'] = this.desktopExpanded ? 'false' : 'true';
     this.topBar.setSidebarExpanded(this.desktopExpanded);
@@ -748,15 +757,18 @@ export class TacticalShell {
     mslHintWrapEl.append(mslHintTextEl, switchAglBtn);
 
     const altHeader = document.createElement('div');
-    altHeader.className = 'flex items-baseline justify-between';
+    altHeader.className = 'flex items-center justify-between gap-2';
+    const altTitleGroup = document.createElement('span');
+    altTitleGroup.className = 'inline-flex items-center gap-1';
     const altLabel = document.createElement('label');
     altLabel.htmlFor = `${scope}-alt-slider`;
     altLabel.className = 'text-[11px] font-semibold uppercase tracking-wider text-slate-300';
     altLabel.textContent = 'Target Altitude';
+    altTitleGroup.append(altLabel, createHelpButton('target_altitude', scope));
     const altValueEl = document.createElement('span');
     altValueEl.id = `${scope}-alt-value`;
     altValueEl.className = 'font-mono-tabular text-sm font-semibold text-emerald-300';
-    altHeader.append(altLabel, altValueEl);
+    altHeader.append(altTitleGroup, altValueEl);
 
     const altSliderEl = document.createElement('input');
     altSliderEl.id = `${scope}-alt-slider`;
@@ -861,13 +873,16 @@ export class TacticalShell {
     const rcsBlock = document.createElement('div');
     rcsBlock.className = 'space-y-2';
     const rcsHeader = document.createElement('div');
-    rcsHeader.className = 'flex items-baseline justify-between';
+    rcsHeader.className = 'flex items-center justify-between gap-2';
+    const rcsTitleGroup = document.createElement('span');
+    rcsTitleGroup.className = 'inline-flex items-center gap-1';
     const rcsLabel = document.createElement('span');
     rcsLabel.className = 'text-[11px] font-semibold uppercase tracking-wider text-slate-300';
     rcsLabel.textContent = 'Target RCS';
+    rcsTitleGroup.append(rcsLabel, createHelpButton('target_rcs', scope));
     const rcsMultEl = document.createElement('span');
     rcsMultEl.className = 'font-mono-tabular text-[11px] text-cyan-300';
-    rcsHeader.append(rcsLabel, rcsMultEl);
+    rcsHeader.append(rcsTitleGroup, rcsMultEl);
 
     const rcsGrid = document.createElement('div');
     rcsGrid.className = 'space-y-1.5';
@@ -900,9 +915,12 @@ export class TacticalShell {
 
     const atmBlock = document.createElement('div');
     atmBlock.className = 'space-y-1.5';
+    const atmLabelRow = document.createElement('div');
+    atmLabelRow.className = 'flex items-center gap-1';
     const atmLabel = document.createElement('div');
     atmLabel.className = 'text-[11px] font-semibold uppercase tracking-wider text-slate-300';
     atmLabel.textContent = 'Atmosphere & Propagation';
+    atmLabelRow.append(atmLabel, createHelpButton('atmosphere', scope));
     const atmRow = document.createElement('div');
     atmRow.className = 'grid grid-cols-3 gap-1 bg-black/30 p-1 rounded-xl border border-slate-700/40';
     const atmBtns = new Map<AtmospherePreset, HTMLButtonElement>();
@@ -920,15 +938,18 @@ export class TacticalShell {
     const atmCaptionEl = document.createElement('p');
     atmCaptionEl.id = `${scope}-atm-caption`;
     atmCaptionEl.className = 'text-[10px] leading-snug text-slate-400';
-    atmBlock.append(atmLabel, atmRow, atmCaptionEl);
+    atmBlock.append(atmLabelRow, atmRow, atmCaptionEl);
 
     // Electronic Warfare (SOJ Standoff Jammer + Self-Protection Jamming) card
     const ewCard = document.createElement('div');
     ewCard.className = 'rounded-xl bg-slate-900/75 border border-fuchsia-500/30 p-3 space-y-2';
 
+    const ewHeader = document.createElement('div');
+    ewHeader.className = 'flex items-center justify-between gap-2';
     const ewTitle = document.createElement('div');
     ewTitle.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-fuchsia-300';
     ewTitle.textContent = 'Electronic Warfare (EW)';
+    ewHeader.append(ewTitle, createHelpButton('soj_jammer', scope));
 
     const sojToggleBtn = document.createElement('button');
     sojToggleBtn.id = `${scope}-soj-toggle`;
@@ -1016,14 +1037,17 @@ export class TacticalShell {
 
     sojControlsWrap.append(sojPowerHead, sojPowerSliderEl, sojAzHead, sojAzSliderEl, sojAimBtn);
 
+    const spjRow = document.createElement('div');
+    spjRow.className = 'flex items-center gap-1.5';
     const spjToggleBtn = document.createElement('button');
     spjToggleBtn.id = `${scope}-spj-toggle`;
     spjToggleBtn.type = 'button';
     spjToggleBtn.addEventListener('click', () => {
       this.callbacks.onToggleSelfProtectionJamming();
     });
+    spjRow.append(spjToggleBtn, createHelpButton('spj_jammer', scope));
 
-    ewCard.append(ewTitle, sojToggleBtn, sojControlsWrap, spjToggleBtn);
+    ewCard.append(ewHeader, sojToggleBtn, sojControlsWrap, spjRow);
 
     const brochureToggleBtn = document.createElement('button');
     brochureToggleBtn.id = `${scope}-brochure-toggle`;
@@ -1190,8 +1214,8 @@ export class TacticalShell {
       ? 'Self-Protection Jamming (SPJ): ON (Manned Jets)'
       : 'Self-Protection Jamming (SPJ): OFF';
     refs.spjToggleBtn.className = selfProtectionJamming
-      ? 'w-full min-h-[42px] rounded-xl text-xs font-semibold tracking-wide bg-purple-500/20 text-purple-100 border border-purple-400/50 cursor-pointer transition-colors'
-      : 'w-full min-h-[42px] rounded-xl text-xs font-medium tracking-wide bg-slate-900/65 text-slate-300 border border-slate-700/45 hover:border-purple-400/40 cursor-pointer transition-colors';
+      ? 'flex-1 min-w-0 min-h-[42px] px-2 rounded-xl text-xs font-semibold tracking-wide bg-purple-500/20 text-purple-100 border border-purple-400/50 cursor-pointer transition-colors truncate'
+      : 'flex-1 min-w-0 min-h-[42px] px-2 rounded-xl text-xs font-medium tracking-wide bg-slate-900/65 text-slate-300 border border-slate-700/45 hover:border-purple-400/40 cursor-pointer transition-colors truncate';
 
     refs.brochureToggleBtn.setAttribute('aria-pressed', showBrochure ? 'true' : 'false');
     refs.brochureToggleBtn.textContent = showBrochure

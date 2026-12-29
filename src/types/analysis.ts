@@ -123,3 +123,49 @@ export interface PathAnalysisResult {
   readonly routeDemZoom?: 8 | 9 | 10 | 11;
   readonly computeTimeMs: number;
 }
+
+export type SalvoSpacingMode = 'tight_3s' | 'staggered_8s';
+
+export interface SalvoPlaybackConfig {
+  readonly payloadCount: number; // 1..12 real weapons (default 1 = legacy single-shot)
+  readonly decoyCount: number; // 0..4 decoys (default 0)
+  readonly spacingMode: SalvoSpacingMode;
+}
+
+export type SalvoPayloadOutcome = 'intercepted' | 'late_hit_keepout' | 'leaker';
+
+export interface SalvoPayloadTrack {
+  readonly id: string;
+  readonly label: string;
+  readonly axisId: string;
+  readonly axisIndex: number;
+  readonly isDecoy: boolean;
+  readonly launchTimeSec: number;
+  readonly arrivalTimeSec: number;
+  readonly outcome: SalvoPayloadOutcome;
+  readonly interceptTimeSec: number | null;
+  readonly interceptPosition: GeoPoint | null;
+  readonly interceptedByRadarId: string | null;
+  readonly interceptedByRadarLabel: string | null;
+  readonly waypoints: readonly GeoPoint[];
+}
+
+export interface SalvoInterceptorFlight extends LaunchedInterceptor {
+  readonly targetPayloadId: string;
+  readonly absLaunchTimeSec: number;
+  readonly absEndTimeSec: number;
+}
+
+export interface SalvoPlaybackResult {
+  readonly config: SalvoPlaybackConfig;
+  readonly totalDurationSec: number;
+  readonly payloads: readonly SalvoPayloadTrack[];
+  readonly interceptorFlights: readonly SalvoInterceptorFlight[];
+  readonly totalRealPayloads: number;
+  readonly interceptedRealCount: number;
+  readonly lateKeepOutRealCount: number;
+  readonly leakerRealCount: number;
+  readonly decoysEngagedCount: number;
+  readonly totalInterceptorsFired: number;
+  readonly computeTimeMs: number;
+}

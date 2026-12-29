@@ -6,7 +6,14 @@ import {
   evaluateIaccsConnectivity,
   generateBrochureEnvelope,
 } from '../physics';
-import type { AtmospherePreset, OverlayCorners, RadarSite, TargetProfile, ThreatProfile } from '../types';
+import type {
+  AtmospherePreset,
+  MapDisplayMode,
+  OverlayCorners,
+  RadarSite,
+  TargetProfile,
+  ThreatProfile,
+} from '../types';
 
 const VIEWSHED_SOURCE_ID = 'blindspot-viewshed-source';
 const VIEWSHED_LAYER_ID = 'blindspot-viewshed-layer';
@@ -173,6 +180,7 @@ export class OverlayLayer {
   private applySequence = 0;
   private styleReady = false;
   private brochureVisible = true;
+  private displayMode: MapDisplayMode = 'full';
   private pendingViewshed: PendingViewshed | null = null;
   private pendingBrochure: PendingBrochure | null = null;
   private pendingSectorPreview: PendingSectorPreview | null = null;
@@ -437,7 +445,7 @@ export class OverlayLayer {
             type: 'raster',
             source: VIEWSHED_SOURCE_ID,
             paint: {
-              'raster-opacity': 0.72,
+              'raster-opacity': this.displayMode === 'cinematic' ? 0.2 : 0.72,
               'raster-fade-duration': 0,
               'raster-resampling': 'linear',
             },
@@ -604,6 +612,28 @@ export class OverlayLayer {
     });
   }
 
+  setDisplayMode(mode: MapDisplayMode): void {
+    this.displayMode = mode;
+    if (!this.styleReady) {
+      return;
+    }
+    if (this.map.getLayer(VIEWSHED_LAYER_ID)) {
+      this.map.setPaintProperty(
+        VIEWSHED_LAYER_ID,
+        'raster-opacity',
+        mode === 'cinematic' ? 0.2 : 0.72,
+      );
+    }
+    if (this.map.getLayer(BROCHURE_LAYER_ID)) {
+      const showBrochure = this.brochureVisible && mode !== 'cinematic';
+      this.map.setLayoutProperty(
+        BROCHURE_LAYER_ID,
+        'visibility',
+        showBrochure ? 'visible' : 'none',
+      );
+    }
+  }
+
   setBrochureVisible(visible: boolean): void {
     this.brochureVisible = visible;
     if (!this.styleReady || !this.map.getLayer(BROCHURE_LAYER_ID)) {
@@ -612,7 +642,7 @@ export class OverlayLayer {
     this.map.setLayoutProperty(
       BROCHURE_LAYER_ID,
       'visibility',
-      visible ? 'visible' : 'none',
+      visible && this.displayMode !== 'cinematic' ? 'visible' : 'none',
     );
   }
 

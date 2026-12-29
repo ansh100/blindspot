@@ -587,6 +587,31 @@ async function main() {
           `Mobile Attack tab horizontal overflow: ${attackOverflow.scrollWidth} > ${attackOverflow.innerWidth}`,
         );
 
+        // Mobile contextual ? popover: open inside 390x844 viewport, assert clamped bounds + zero overflow, close via Esc
+        await mobilePage.click('#mobile-help-salvo_playback');
+        await mobilePage.waitForSelector('#help-popover:not([hidden])', { timeout: 10_000 });
+        const mobileHelpBounds = await mobilePage.evaluate(() => {
+          const pop = document.getElementById('help-popover');
+          const r = pop ? pop.getBoundingClientRect() : null;
+          return {
+            left: r ? r.left : -1,
+            right: r ? r.right : 9999,
+            width: r ? r.width : 0,
+            textLen: pop?.textContent?.trim().length ?? 0,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          };
+        });
+        assert(
+          mobileHelpBounds.textLen > 30 &&
+            mobileHelpBounds.left >= 0 &&
+            mobileHelpBounds.right <= mobileHelpBounds.innerWidth + 0.5 &&
+            mobileHelpBounds.scrollWidth <= mobileHelpBounds.innerWidth,
+          `Mobile ? popover clipped or overflowed: ${JSON.stringify(mobileHelpBounds)}`,
+        );
+        await mobilePage.keyboard.press('Escape');
+        await mobilePage.waitForSelector('#help-popover[hidden]', { state: 'attached', timeout: 10_000 });
+
         // Library modal on mobile: open, verify zero horizontal overflow, close
         await mobilePage.click('#open-library-btn');
         await mobilePage.waitForSelector('#library-modal:not([hidden])', { timeout: 10_000 });
@@ -821,6 +846,106 @@ async function main() {
       await page.click('#info-modal-close-btn');
 
       return `2-Axis Pincer + C2 node (${routeCount} routes, c2_node+c2_datalink GeoJSON) | Library + Starter Study + V2.0 Physics Modal OK`;
+    });
+
+    // ── Check 10: M13A Contextual ? Popovers, Clean/Cinematic Mode & Salvo Playback ──
+    await runCheck(10, 'M13A ? Popovers, Clean/Cinematic & Multi-Payload Salvo', async () => {
+      const page = desktopPage;
+
+      // 1. Open contextual ? help popovers across all 4 tabs (Target, Radars, Attack, Sim) & verify Esc dismissal
+      const tabHelpChecks = [
+        { tab: '#desktop-tab-target', btn: '#desktop-help-target_altitude' },
+        { tab: '#desktop-tab-radars', btn: '#desktop-help-radar_bands' },
+        { tab: '#desktop-tab-attack', btn: '#desktop-help-salvo_playback' },
+        { tab: '#desktop-tab-simulate', btn: '#desktop-help-monte_carlo_ci' },
+      ];
+      for (const item of tabHelpChecks) {
+        await page.click(item.tab);
+        await page.waitForSelector(item.btn, { state: 'visible', timeout: 10_000 });
+        await page.click(item.btn);
+        await page.waitForSelector('#help-popover:not([hidden])', { timeout: 10_000 });
+        const popInfo = await page.evaluate(() => {
+          const pop = document.getElementById('help-popover');
+          const r = pop ? pop.getBoundingClientRect() : null;
+          return {
+            textLen: pop?.textContent?.trim().length ?? 0,
+            inViewport: Boolean(
+              r && r.left >= 0 && r.right <= window.innerWidth + 0.5 && r.top >= 0 && r.bottom <= window.innerHeight + 0.5,
+            ),
+          };
+        });
+        assert(
+          popInfo.textLen > 30 && popInfo.inViewport,
+          `Help popover invalid for ${item.btn}: ${JSON.stringify(popInfo)}`,
+        );
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('#help-popover[hidden]', { state: 'attached', timeout: 10_000 });
+      }
+
+      // 2. Cycle #map-display-btn: Full HUD -> Clean Map -> Cinematic -> Full HUD
+      const readDisplayState = () =>
+        page.evaluate(() => {
+          const mode = document.getElementById('app')?.dataset?.mapDisplay || '';
+          const btnText = document.getElementById('map-display-btn')?.textContent?.trim() || '';
+          const pill = document.querySelector('.radar-marker-pill');
+          const pillHidden = pill ? getComputedStyle(pill).display === 'none' : false;
+          return { mode, btnText, pillHidden, hasPill: Boolean(pill) };
+        });
+
+      const full0 = await readDisplayState();
+      assert(full0.mode === 'full' && full0.hasPill && !full0.pillHidden, `Unexpected initial HUD state: ${JSON.stringify(full0)}`);
+
+      await page.click('#map-display-btn');
+      const clean1 = await readDisplayState();
+      assert(clean1.mode === 'clean_labels' && clean1.pillHidden, `Clean Map did not hide pills: ${JSON.stringify(clean1)}`);
+
+      await page.click('#map-display-btn');
+      const cine2 = await readDisplayState();
+      assert(cine2.mode === 'cinematic' && cine2.pillHidden, `Cinematic did not hide pills: ${JSON.stringify(cine2)}`);
+
+      await page.click('#map-display-btn');
+      const full3 = await readDisplayState();
+      assert(full3.mode === 'full' && !full3.pillHidden, `Full HUD did not restore pills: ${JSON.stringify(full3)}`);
+
+      // 3. Live Multi-Payload Salvo Playback in Attack tab (6 payloads on Chabua 3-Tier Pincer)
+      await page.click('#desktop-tab-attack');
+      await page.waitForSelector('#desktop-salvo-payloads-inc', { state: 'visible', timeout: 10_000 });
+      for (let i = 0; i < 5; i++) {
+        await page.click('#desktop-salvo-payloads-inc');
+      }
+      const payloadVal = (await page.locator('#desktop-salvo-payloads-val').textContent())?.trim();
+      assert(payloadVal === '6', `Expected Payloads=6, got "${payloadVal}"`);
+
+      await page.waitForFunction(
+        () => {
+          const el = document.getElementById('desktop-salvo-telemetry');
+          const txt = el?.textContent || '';
+          return Boolean(el && !el.hidden && txt.includes('Intercepted') && txt.includes('SAMs Fired'));
+        },
+        { timeout: 25_000 },
+      );
+
+      // Scrub playback mid-flight (55%) so multiple payloads & interceptors are simultaneously airborne
+      await page.evaluate(() => {
+        const slider = document.getElementById('desktop-attack-scrub-slider');
+        if (slider instanceof HTMLInputElement) {
+          slider.value = '550';
+          slider.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      });
+      await page.waitForTimeout(120);
+
+      const salvoCheck = await page.evaluate(() => {
+        const telemetry = document.getElementById('desktop-salvo-telemetry')?.textContent?.trim() || '';
+        const payloadMarkers = document.querySelectorAll('.salvo-payload-marker').length;
+        return { telemetry, payloadMarkers };
+      });
+      assert(
+        salvoCheck.payloadMarkers >= 2,
+        `Expected >= 2 salvo payload markers on map, got ${salvoCheck.payloadMarkers} (${salvoCheck.telemetry})`,
+      );
+
+      return `4-tab ? popovers + Esc OK | Display cycle (full/clean/cinematic/full) OK | Salvo (${salvoCheck.payloadMarkers} markers): ${salvoCheck.telemetry}`;
     });
   } finally {
     if (desktopContext) {

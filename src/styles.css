@@ -348,6 +348,194 @@ body,
   white-space: nowrap;
 }
 
+/* Clean Map & Cinematic Display Modes */
+#app[data-map-display='clean_labels'] .radar-marker-pill,
+#app[data-map-display='clean_labels'] .target-diamond-pill,
+#app[data-map-display='clean_labels'] .soj-marker-pill,
+#app[data-map-display='clean_labels'] .secondary-threat-badge,
+#app[data-map-display='clean_labels'] .event-pin-pill,
+#app[data-map-display='clean_labels'] .threat-marker-badge,
+#app[data-map-display='clean_labels'] .interceptor-marker-badge,
+#app[data-map-display='clean_labels'] .salvo-payload-label,
+#app[data-map-display='cinematic'] .radar-marker-pill,
+#app[data-map-display='cinematic'] .target-diamond-pill,
+#app[data-map-display='cinematic'] .soj-marker-pill,
+#app[data-map-display='cinematic'] .secondary-threat-badge,
+#app[data-map-display='cinematic'] .event-pin-pill,
+#app[data-map-display='cinematic'] .threat-marker-badge,
+#app[data-map-display='cinematic'] .interceptor-marker-badge,
+#app[data-map-display='cinematic'] .salvo-payload-label {
+  display: none !important;
+}
+
+/* Multi-Payload Salvo Playback Markers & Outcome Bursts */
+.salvo-payload-marker {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 12;
+}
+
+.salvo-payload-marker[data-state='pending'],
+.salvo-payload-marker[data-state='intercepted'],
+.salvo-payload-marker[data-state='late_hit_keepout'] {
+  opacity: 0;
+}
+
+.salvo-payload-marker[data-state='airborne'] {
+  opacity: 1;
+}
+
+.salvo-payload-marker[data-state='leaker'] {
+  opacity: 0.92;
+}
+
+.salvo-payload-icon {
+  color: #38bdf8;
+  filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.8));
+}
+
+.salvo-payload-marker[data-decoy='true'] .salvo-payload-icon {
+  color: #c084fc;
+  filter: drop-shadow(0 0 5px rgba(192, 132, 252, 0.75));
+}
+
+.salvo-payload-marker[data-state='leaker'] .salvo-payload-icon {
+  color: #f43f5e;
+  filter: drop-shadow(0 0 8px rgba(244, 63, 94, 0.9));
+}
+
+.salvo-payload-label {
+  position: absolute;
+  bottom: 16px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(11, 15, 20, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #e0f2fe;
+  font-size: 9px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.salvo-payload-marker[data-decoy='true'] .salvo-payload-label {
+  border-color: rgba(192, 132, 252, 0.6);
+  color: #f3e8ff;
+}
+
+.salvo-burst-marker {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 14;
+  transition: opacity 150ms ease;
+}
+
+.salvo-burst-marker[data-visible='false'] {
+  opacity: 0;
+  transform: scale(0.5);
+}
+
+.salvo-burst-marker[data-visible='true'] {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.salvo-burst-ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  border: 2px solid #22d3ee;
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.8);
+}
+
+.salvo-burst-core {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  background: #10b981;
+  color: #06281e;
+  border: 1.5px solid #0b0f14;
+}
+
+.salvo-burst-marker[data-outcome='late_hit_keepout'] .salvo-burst-ring {
+  border-color: #f59e0b;
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.85);
+}
+
+.salvo-burst-marker[data-outcome='late_hit_keepout'] .salvo-burst-core {
+  background: #f59e0b;
+  color: #1c1002;
+}
+
+.salvo-burst-marker[data-outcome='leaker'] .salvo-burst-ring {
+  border-color: #ef4444;
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.92);
+}
+
+.salvo-burst-marker[data-outcome='leaker'] .salvo-burst-core {
+  background: #ef4444;
+  color: #fff;
+}
+
+/* Contextual ? Help Popover System */
+.help-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: -4px -2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.help-btn-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  color: #94a3b8;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
+.help-btn:hover .help-btn-dot,
+.help-btn[aria-expanded='true'] .help-btn-dot {
+  color: #22d3ee;
+  border-color: rgba(34, 211, 238, 0.65);
+  background: rgba(8, 51, 68, 0.75);
+}
+
+#help-popover {
+  position: fixed;
+  z-index: 60;
+  width: min(296px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+}
+
 /* Standoff EW Jammer (SOJ) draggable marker */
 .soj-marker {
   position: absolute;

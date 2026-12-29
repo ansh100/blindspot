@@ -18,6 +18,7 @@ import {
   optimizeGapFillerSites,
   type RadarPolarViewshed,
   runMonteCarloSimulation,
+  runMultiPayloadPlayback,
   runSensitivitySweep,
   selectDemZoom,
   selectRouteStripZoom,
@@ -28,11 +29,13 @@ import type {
   AtmospherePreset,
   AttackAxis,
   DefendedTarget,
+  FiringDoctrine,
   GeoPoint,
   KeepOutMode,
   MonteCarloConfig,
   OverlayCorners,
   RadarSite,
+  SalvoPlaybackConfig,
   SensitivitySweepConfig,
   SiteOptimizerConfig,
   StandoffJammer,
@@ -410,12 +413,14 @@ export class ViewshedWorkerEngine {
   private readonly cancelledRoseIds = new Set<number>();
   private readonly cancelledOptimizerIds = new Set<number>();
   private readonly cancelledSweepIds = new Set<number>();
+  private readonly cancelledSalvoIds = new Set<number>();
   private latestViewshedRequestId = 0;
   private latestPathRequestId = 0;
   private latestSimRequestId = 0;
   private latestRoseRequestId = 0;
   private latestOptimizerRequestId = 0;
   private latestSweepRequestId = 0;
+  private latestSalvoRequestId = 0;
 
   constructor(tileCache: TerrariumTileCache, postMessage: WorkerPostMessage) {
     this.tileCache = tileCache;
@@ -474,6 +479,13 @@ export class ViewshedWorkerEngine {
     );
   }
 
+  private isSalvoStale(requestId: number): boolean {
+    return (
+      requestId !== this.latestSalvoRequestId ||
+      this.cancelledSalvoIds.has(requestId)
+    );
+  }
+
   private getPolarCached(key: string): RadarPolarViewshed | undefined {
     const existing = this.polarCache.get(key);
     if (!existing) {
@@ -521,6 +533,9 @@ export class ViewshedWorkerEngine {
       }
       if (request.channel === 'sweep' || request.channel === 'all') {
         this.trackCancelled(this.cancelledSweepIds, request.requestId);
+      }
+      if (request.channel === 'salvo' || request.channel === 'all') {
+        this.trackCancelled(this.cancelledSalvoIds, request.requestId);
       }
       return;
     }
@@ -604,6 +619,26 @@ export class ViewshedWorkerEngine {
         request.defendedTarget,
         request.config,
         request.baselineRose ?? null,
+        request.atmosphere ?? 'standard',
+        request.standoffJammer ?? null,
+        request.selfProtectionJamming ?? false,
+      );
+      return;
+    }
+
+    if (request.type === 'RUN_SALVO_PLAYBACK') {
+      await this.runSalvo(
+        request.requestId,
+        request.radars,
+        request.target,
+        request.threat,
+        request.waypoints,
+        request.secondaryAxes,
+        request.defendedTarget,
+        request.effectiveKeepOutKm,
+        request.networkedIaccs,
+        request.doctrine,
+        request.salvoConfig,
         request.atmosphere ?? 'standard',
         request.standoffJammer ?? null,
         request.selfProtectionJamming ?? false,
@@ -819,6 +854,116 @@ export class ViewshedWorkerEngine {
         type: 'ERROR',
         requestId,
         channel: 'optimizer',
+        message,
+        recoverable: true,
+      });
+    }
+  }
+
+  private async runSalvo(
+    requestId: number,
+    radars: readonly RadarSite[],
+    target: TargetProfile,
+    threat: ThreatProfile,
+    waypoints: readonly GeoPoint[],
+    secondaryAxes: readonly AttackAxis[] | undefined,
+    defendedTarget: DefendedTarget | null,
+    effectiveKeepOutKm: number,
+    networkedIaccs: boolean,
+    doctrine: FiringDoctrine,
+    salvoConfig: SalvoPlaybackConfig,
+    atmosphere: AtmospherePreset,
+    standoffJammer: StandoffJammer | null,
+    selfProtectionJamming: boolean,
+  ): Promise<void> {
+    if (requestId < this.latestSalvoRequestId || this.cancelledSalvoIds.has(requestId)) {
+      this.postMessage({ type: 'CANCELLED', requestId, channel: 'salvo' });
+      return;
+    }
+
+    this.latestSalvoRequestId = requestId;
+
+    try {
+      const enabledRadars = radars.filter(
+        (r) => r.enabled && computePeakEffectiveRangeKm(r, target.rcsM2, threat, atmosphere) > 0,
+      );
+      const maxRangeKm =
+        enabledRadars.length > 0
+          ? Math.max(
+              ...enabledRadars.map((r) =>
+                computePeakEffectiveRangeKm(r, target.rcsM2, threat, atmosphere),
+              ),
+            )
+          : 100;
+      const baseDemZoom = selectDemZoom(maxRangeKm);
+      const tilePlan = collectMultiAxisTilesAndStrip(
+        waypoints,
+        secondaryAxes,
+        enabledRadars,
+        target.rcsM2,
+        threat,
+        atmosphere,
+        baseDemZoom,
+        standoffJammer,
+      );
+
+      const batch = await this.tileCache.ensureTiles(tilePlan.allTiles, {
+        shouldCancel: () => this.isSalvoStale(requestId),
+      });
+
+      if (this.isSalvoStale(requestId) || batch.cancelled) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'salvo' });
+        return;
+      }
+
+      const baseSource = this.tileCache.asDemTileSource(baseDemZoom);
+      const sampler = tilePlan.hasStrip
+        ? createHybridDemElevationSampler(
+            this.tileCache.asDemTileSource(tilePlan.stripZoom),
+            baseSource,
+          )
+        : createDemElevationSampler(baseSource);
+
+      const result = runMultiPayloadPlayback(
+        waypoints,
+        radars,
+        target,
+        threat,
+        salvoConfig,
+        sampler,
+        {
+          secondaryAxes,
+          defendedTarget,
+          effectiveKeepOutKm,
+          networkedIaccs,
+          doctrine,
+          atmosphere,
+          standoffJammer,
+          selfProtectionJamming,
+          shouldCancel: () => this.isSalvoStale(requestId),
+        },
+      );
+
+      if (!result || this.isSalvoStale(requestId)) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'salvo' });
+        return;
+      }
+
+      this.postMessage({
+        type: 'SALVO_PLAYBACK_RESULT',
+        requestId,
+        result,
+      });
+    } catch (error) {
+      if (this.isSalvoStale(requestId)) {
+        this.postMessage({ type: 'CANCELLED', requestId, channel: 'salvo' });
+        return;
+      }
+      const message = error instanceof Error ? error.message : 'Salvo playback computation failed';
+      this.postMessage({
+        type: 'ERROR',
+        requestId,
+        channel: 'salvo',
         message,
         recoverable: true,
       });

@@ -2,11 +2,13 @@ import { THREAT_PRESET_LIST, THREAT_PRESETS } from '../data';
 import { interpolateSampleAtProgress } from '../map/pathLayer';
 import {
   getActiveAxisWaypoints,
+  isMultiPayloadSalvoActive,
   MAX_ATTACK_AXES,
   type PlaybackSpeed,
   type ScenarioState,
 } from '../state/store';
-import type { ThreatPresetId } from '../types';
+import type { SalvoPlaybackConfig, ThreatPresetId } from '../types';
+import { createHelpButton } from './helpPopover';
 
 export interface AttackPanelCallbacks {
   readonly onSelectThreat: (threatId: ThreatPresetId) => void;
@@ -22,6 +24,7 @@ export interface AttackPanelCallbacks {
   readonly onAddAxis: () => void;
   readonly onRemoveAxis: (axisId: string) => void;
   readonly onQuickPincer: (axisCount: 2 | 3) => void;
+  readonly onUpdateSalvoConfig: (patch: Partial<SalvoPlaybackConfig>) => void;
 }
 
 const SPEEDS: readonly PlaybackSpeed[] = [1, 10, 30];
@@ -64,6 +67,16 @@ export class AttackPanel {
   private axisListEl: HTMLElement | null = null;
   private addAxisBtnEl: HTMLButtonElement | null = null;
   private lastAxesKey = '';
+  private salvoPayloadsValEl: HTMLElement | null = null;
+  private salvoDecoysValEl: HTMLElement | null = null;
+  private salvoTightBtnEl: HTMLButtonElement | null = null;
+  private salvoStaggerBtnEl: HTMLButtonElement | null = null;
+  private salvoTelemetryEl: HTMLElement | null = null;
+  private latestSalvoConfig: SalvoPlaybackConfig = {
+    payloadCount: 1,
+    decoyCount: 0,
+    spacingMode: 'tight_3s',
+  };
 
   constructor(scope: 'desktop' | 'mobile', callbacks: AttackPanelCallbacks) {
     this.scope = scope;
@@ -197,7 +210,7 @@ export class AttackPanel {
     this.profileBtnEl.addEventListener('click', () => {
       this.callbacks.onToggleProfile();
     });
-    speedRow.append(this.profileBtnEl);
+    speedRow.append(this.profileBtnEl, createHelpButton('dem_z11_profile', this.scope));
 
     // Scrub slider + live cursor readout
     const scrubHeader = document.createElement('div');
@@ -207,7 +220,10 @@ export class AttackPanel {
     this.cursorStatusEl.className = 'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md';
     this.cursorTelemetryEl = document.createElement('span');
     this.cursorTelemetryEl.className = 'font-mono-tabular text-[11px] text-slate-300 truncate';
-    scrubHeader.append(this.cursorStatusEl, this.cursorTelemetryEl);
+    const cursorLeft = document.createElement('div');
+    cursorLeft.className = 'flex items-center gap-1 shrink-0';
+    cursorLeft.append(this.cursorStatusEl, createHelpButton('doppler_notch', this.scope));
+    scrubHeader.append(cursorLeft, this.cursorTelemetryEl);
 
     this.scrubSliderEl = document.createElement('input');
     this.scrubSliderEl.id = `${this.scope}-attack-scrub-slider`;
@@ -221,7 +237,106 @@ export class AttackPanel {
       this.callbacks.onScrub(val);
     });
 
-    playBox.append(playRow, speedRow, scrubHeader, this.scrubSliderEl);
+    this.salvoTelemetryEl = document.createElement('div');
+    this.salvoTelemetryEl.id = `${this.scope}-salvo-telemetry`;
+    this.salvoTelemetryEl.hidden = true;
+    this.salvoTelemetryEl.className =
+      'rounded-lg bg-black/40 border border-cyan-500/30 px-2.5 py-1.5 font-mono-tabular text-[10px] text-cyan-200 leading-snug';
+
+    playBox.append(playRow, speedRow, scrubHeader, this.scrubSliderEl, this.salvoTelemetryEl);
+
+    // 2b. Live Multi-Payload Salvo Playback Controls (Payloads 1..12, Decoys 0..4, Wave Spacing)
+    const salvoBox = document.createElement('div');
+    salvoBox.id = `${this.scope}-salvo-card`;
+    salvoBox.className = 'rounded-xl bg-slate-900/75 border border-slate-700/50 p-3 space-y-2';
+
+    const salvoHead = document.createElement('div');
+    salvoHead.className = 'flex items-center justify-between gap-2';
+    const salvoHeadLeft = document.createElement('div');
+    salvoHeadLeft.className = 'flex items-center gap-1';
+    const salvoTitle = document.createElement('span');
+    salvoTitle.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-cyan-300';
+    salvoTitle.textContent = 'Live Salvo Playback';
+    salvoHeadLeft.append(salvoTitle, createHelpButton('salvo_playback', this.scope));
+
+    const spacingWrap = document.createElement('div');
+    spacingWrap.className = 'flex items-center gap-1';
+    this.salvoTightBtnEl = document.createElement('button');
+    this.salvoTightBtnEl.id = `${this.scope}-salvo-spacing-tight_3s`;
+    this.salvoTightBtnEl.type = 'button';
+    this.salvoTightBtnEl.textContent = '3s Wave';
+    this.salvoTightBtnEl.addEventListener('click', () => {
+      this.callbacks.onUpdateSalvoConfig({ spacingMode: 'tight_3s' });
+    });
+
+    this.salvoStaggerBtnEl = document.createElement('button');
+    this.salvoStaggerBtnEl.id = `${this.scope}-salvo-spacing-staggered_8s`;
+    this.salvoStaggerBtnEl.type = 'button';
+    this.salvoStaggerBtnEl.textContent = '8s Stagger';
+    this.salvoStaggerBtnEl.addEventListener('click', () => {
+      this.callbacks.onUpdateSalvoConfig({ spacingMode: 'staggered_8s' });
+    });
+    spacingWrap.append(this.salvoTightBtnEl, this.salvoStaggerBtnEl);
+    salvoHead.append(salvoHeadLeft, spacingWrap);
+
+    const steppersRow = document.createElement('div');
+    steppersRow.className = 'grid grid-cols-2 gap-2';
+
+    const makeStepper = (
+      key: 'payloads' | 'decoys',
+      label: string,
+      onDelta: (delta: number) => void,
+    ): { readonly el: HTMLElement; readonly valEl: HTMLElement } => {
+      const box = document.createElement('div');
+      box.className =
+        'flex items-center justify-between gap-1 rounded-lg bg-[#0b0f14] border border-slate-700/50 px-2 py-1';
+      const lbl = document.createElement('span');
+      lbl.className = 'text-[10px] font-medium text-slate-300';
+      lbl.textContent = label;
+      const ctrls = document.createElement('div');
+      ctrls.className = 'flex items-center gap-1';
+      const decBtn = document.createElement('button');
+      decBtn.id = `${this.scope}-salvo-${key}-dec`;
+      decBtn.type = 'button';
+      decBtn.setAttribute('aria-label', `Decrease ${label}`);
+      decBtn.textContent = '−';
+      decBtn.className =
+        'w-7 h-7 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer';
+      decBtn.addEventListener('click', () => onDelta(-1));
+
+      const valEl = document.createElement('span');
+      valEl.id = `${this.scope}-salvo-${key}-val`;
+      valEl.className = 'font-mono-tabular text-xs font-bold text-cyan-200 min-w-[20px] text-center';
+      valEl.textContent = key === 'payloads' ? '1' : '0';
+
+      const incBtn = document.createElement('button');
+      incBtn.id = `${this.scope}-salvo-${key}-inc`;
+      incBtn.type = 'button';
+      incBtn.setAttribute('aria-label', `Increase ${label}`);
+      incBtn.textContent = '+';
+      incBtn.className =
+        'w-7 h-7 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer';
+      incBtn.addEventListener('click', () => onDelta(1));
+
+      ctrls.append(decBtn, valEl, incBtn);
+      box.append(lbl, ctrls);
+      return { el: box, valEl };
+    };
+
+    const payStep = makeStepper('payloads', 'Payloads', (d) => {
+      this.callbacks.onUpdateSalvoConfig({
+        payloadCount: Math.max(1, Math.min(12, this.latestSalvoConfig.payloadCount + d)),
+      });
+    });
+    const decStep = makeStepper('decoys', 'Decoys', (d) => {
+      this.callbacks.onUpdateSalvoConfig({
+        decoyCount: Math.max(0, Math.min(4, this.latestSalvoConfig.decoyCount + d)),
+      });
+    });
+    this.salvoPayloadsValEl = payStep.valEl;
+    this.salvoDecoysValEl = decStep.valEl;
+    steppersRow.append(payStep.el, decStep.el);
+    salvoBox.append(salvoHead, steppersRow);
 
     // 3. Route Editor Controls
     const routeBox = document.createElement('div');
@@ -277,9 +392,12 @@ export class AttackPanel {
 
     const axesHead = document.createElement('div');
     axesHead.className = 'flex items-center justify-between gap-2';
+    const axesTitleWrap = document.createElement('div');
+    axesTitleWrap.className = 'flex items-center gap-1';
     const axesTitle = document.createElement('span');
     axesTitle.className = 'text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-300';
     axesTitle.textContent = 'Coordinated Strike Axes (1–4)';
+    axesTitleWrap.append(axesTitle, createHelpButton('multi_axis_pincer', this.scope));
     this.addAxisBtnEl = document.createElement('button');
     this.addAxisBtnEl.id = `${this.scope}-axis-add-btn`;
     this.addAxisBtnEl.type = 'button';
@@ -289,7 +407,7 @@ export class AttackPanel {
     this.addAxisBtnEl.addEventListener('click', () => {
       this.callbacks.onAddAxis();
     });
-    axesHead.append(axesTitle, this.addAxisBtnEl);
+    axesHead.append(axesTitleWrap, this.addAxisBtnEl);
 
     this.axisListEl = document.createElement('div');
     this.axisListEl.id = `${this.scope}-axis-pills`;
@@ -349,7 +467,7 @@ export class AttackPanel {
     }
     threatBox.append(threatLabel, threatGrid);
 
-    section.append(verdictCard, playBox, routeBox, axesBox, threatBox);
+    section.append(verdictCard, playBox, salvoBox, routeBox, axesBox, threatBox);
     frag.append(section);
     container.replaceChildren(frag);
     this.patch(state);
@@ -370,6 +488,52 @@ export class AttackPanel {
     if (!this.cursorStatusEl || !this.cursorTelemetryEl) {
       return;
     }
+
+    // Live Salvo Telemetry Strip when multi-payload mode is active
+    if (this.salvoTelemetryEl) {
+      const salvo = state.salvoResult;
+      if (isMultiPayloadSalvoActive(state)) {
+        this.salvoTelemetryEl.hidden = false;
+        if (state.salvoComputing && !salvo) {
+          this.salvoTelemetryEl.textContent = 'Computing 3D multi-payload salvo…';
+        } else if (salvo) {
+          const tNow = state.playbackProgress * salvo.totalDurationSec;
+          const isInitial = state.playbackProgress <= 0.001;
+          if (isInitial) {
+            this.salvoTelemetryEl.textContent =
+              `Salvo Ready: ${salvo.interceptedRealCount}/${salvo.totalRealPayloads} Intercepted` +
+              (salvo.lateKeepOutRealCount > 0 ? ` · ${salvo.lateKeepOutRealCount} Late KO` : '') +
+              ` · ${salvo.leakerRealCount} Leakers · ${salvo.totalInterceptorsFired} SAMs Fired`;
+          } else {
+            let interceptedNow = 0;
+            let airborneNow = 0;
+            let leakersNow = 0;
+            for (const p of salvo.payloads) {
+              if (p.isDecoy) continue;
+              if (
+                (p.outcome === 'intercepted' || p.outcome === 'late_hit_keepout') &&
+                p.interceptTimeSec !== null &&
+                tNow >= p.interceptTimeSec
+              ) {
+                interceptedNow += 1;
+              } else if (tNow >= p.arrivalTimeSec) {
+                leakersNow += 1;
+              } else if (tNow >= p.launchTimeSec) {
+                airborneNow += 1;
+              }
+            }
+            const firedNow = salvo.interceptorFlights.filter((f) => tNow >= f.absLaunchTimeSec).length;
+            this.salvoTelemetryEl.textContent =
+              `T+${formatDuration(tNow)} · Intercepted ${interceptedNow}/${salvo.totalRealPayloads} · Airborne ${airborneNow} · Leakers ${leakersNow} · SAMs Fired ${firedNow}`;
+          }
+        } else {
+          this.salvoTelemetryEl.textContent = 'Plot route to compute salvo playback';
+        }
+      } else {
+        this.salvoTelemetryEl.hidden = true;
+      }
+    }
+
     const samples = state.pathAnalysis?.samples ?? [];
     const interp = interpolateSampleAtProgress(samples, state.playbackProgress);
     if (!interp) {
@@ -403,6 +567,25 @@ export class AttackPanel {
   }
 
   private patch(state: ScenarioState): void {
+    this.latestSalvoConfig = state.salvoConfig;
+    if (this.salvoPayloadsValEl) {
+      this.salvoPayloadsValEl.textContent = String(state.salvoConfig.payloadCount);
+    }
+    if (this.salvoDecoysValEl) {
+      this.salvoDecoysValEl.textContent = String(state.salvoConfig.decoyCount);
+    }
+    if (this.salvoTightBtnEl && this.salvoStaggerBtnEl) {
+      const tight = state.salvoConfig.spacingMode === 'tight_3s';
+      this.salvoTightBtnEl.setAttribute('aria-pressed', tight ? 'true' : 'false');
+      this.salvoStaggerBtnEl.setAttribute('aria-pressed', tight ? 'false' : 'true');
+      const onCls =
+        'min-h-[28px] px-2 rounded-md font-mono-tabular text-[10px] font-semibold bg-cyan-500/20 text-cyan-200 border border-cyan-400/50 cursor-pointer';
+      const offCls =
+        'min-h-[28px] px-2 rounded-md font-mono-tabular text-[10px] text-slate-400 bg-slate-800/80 border border-slate-700/50 hover:text-slate-200 cursor-pointer';
+      this.salvoTightBtnEl.className = tight ? onCls : offCls;
+      this.salvoStaggerBtnEl.className = tight ? offCls : onCls;
+    }
+
     const analysis = state.pathAnalysis;
     const verdict = analysis?.verdict ?? null;
 

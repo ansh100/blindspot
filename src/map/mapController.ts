@@ -7,7 +7,7 @@ import {
 } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { TERRARIUM_URL_TEMPLATE } from '../physics';
-import type { GeoPoint, HotspotPreset, ScenarioCameraSnapshot } from '../types';
+import type { GeoPoint, HotspotPreset, MapDisplayMode, ScenarioCameraSnapshot } from '../types';
 
 export const OPENFREEMAP_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
 
@@ -34,6 +34,8 @@ export class MapController {
   private readonly map: MapLibreMap;
   private terrain3d = false;
   private terrainSourcesReady = false;
+  private displayMode: MapDisplayMode = 'full';
+  private originalBasemapSymbolVisibility = new Map<string, 'visible' | 'none'>();
 
   constructor(
     container: HTMLElement,
@@ -84,7 +86,42 @@ export class MapController {
 
     this.onLoad(() => {
       this.setupTerrainSources();
+      this.applyDisplayModeToBasemap();
     });
+
+    this.map.on('style.load', () => {
+      this.originalBasemapSymbolVisibility.clear();
+      this.applyDisplayModeToBasemap();
+    });
+  }
+
+  setDisplayMode(mode: MapDisplayMode): void {
+    this.displayMode = mode;
+    if (this.map.isStyleLoaded()) {
+      this.applyDisplayModeToBasemap();
+    }
+  }
+
+  private applyDisplayModeToBasemap(): void {
+    const style = this.map.getStyle();
+    if (!style || !Array.isArray(style.layers)) return;
+    const hideLabels = this.displayMode === 'clean_labels' || this.displayMode === 'cinematic';
+
+    for (const layer of style.layers) {
+      if (layer.type !== 'symbol') continue;
+      if (layer.id.startsWith('blindspot-')) continue;
+      if (!this.originalBasemapSymbolVisibility.has(layer.id)) {
+        const currentVis = this.map.getLayoutProperty(layer.id, 'visibility');
+        this.originalBasemapSymbolVisibility.set(
+          layer.id,
+          currentVis === 'none' ? 'none' : 'visible',
+        );
+      }
+      const nextVis = hideLabels
+        ? 'none'
+        : (this.originalBasemapSymbolVisibility.get(layer.id) ?? 'visible');
+      this.map.setLayoutProperty(layer.id, 'visibility', nextVis);
+    }
   }
 
   private setupTerrainSources(): void {
