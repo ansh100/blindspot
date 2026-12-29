@@ -39,13 +39,17 @@ export interface DefendedTarget {
 export type DefenseTemplateId =
   | 'standard_2_tier'
   | 'indigenous_3_tier'
+  | 'india_bmd_2tier'
   | 'pak_3_tier'
   | 'pak_airbase_shield'
   | 'pla_western_iads'
   | 'pla_plateau_layered'
+  | 'pla_bmd_shield'
   | 'nato_layered_shield'
   | 'nato_point_defense'
-  | 'russia_coastal_iads';
+  | 'nato_bmd_shield'
+  | 'russia_coastal_iads'
+  | 'russia_bmd_shield';
 
 export type FiringDoctrine = '1_shot' | 'shoot_look_shoot' | 'shoot_shoot_look';
 

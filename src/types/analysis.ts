@@ -1,4 +1,4 @@
-import type { GeoPoint, GuidanceType } from './domain';
+import type { FlightProfileType, GeoPoint, GuidanceType } from './domain';
 
 export interface ViewshedStats {
   readonly activeRadarCount: number;
@@ -31,6 +31,9 @@ export interface PathSample {
   readonly cueingSensorLabels: readonly string[];
   readonly nearestDetectingRangeKm: number | null;
   readonly inDopplerNotch?: boolean;
+  readonly instantSpeedMps?: number;
+  readonly pitchDeg?: number;
+  readonly flightPhase?: 'boost' | 'midcourse' | 'reentry';
 }
 
 export type TrackState = 'none' | 'tentative' | 'firm' | 'coasting' | 'dropped';
@@ -121,6 +124,9 @@ export interface PathAnalysisResult {
   readonly threatDestroyedTimeSec: number | null;
   readonly firstFirmTrackTimeSec: number | null;
   readonly routeDemZoom?: 8 | 9 | 10 | 11;
+  readonly apogeeMetersMsl?: number;
+  readonly peakReentrySpeedMps?: number;
+  readonly flightProfile?: FlightProfileType;
   readonly computeTimeMs: number;
 }
 
@@ -148,6 +154,14 @@ export interface SalvoPayloadTrack {
   readonly interceptedByRadarId: string | null;
   readonly interceptedByRadarLabel: string | null;
   readonly waypoints: readonly GeoPoint[];
+  readonly flightProfile?: FlightProfileType;
+  readonly apogeeMetersMsl?: number;
+  readonly trajectorySamples?: readonly {
+    readonly relTimeSec: number;
+    readonly position: GeoPoint;
+    readonly headingDeg: number;
+    readonly altitudeMsl: number;
+  }[];
 }
 
 export interface SalvoInterceptorFlight extends LaunchedInterceptor {

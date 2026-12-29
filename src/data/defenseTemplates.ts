@@ -44,6 +44,19 @@ export const DEFENSE_TEMPLATES: Readonly<Record<DefenseTemplateId, DefenseTempla
       { presetId: 'qrsam', labelPrefix: 'QRSAM', offsetDistM: 4_500, bearingOffsetDeg: -65 },
     ],
   },
+  india_bmd_2tier: {
+    id: 'india_bmd_2tier',
+    faction: 'india',
+    shortLabel: '2-Tier BMD (AD2+AD1+S400)',
+    buttonLabel: 'Deploy 2-Tier BMD Shield (Swordfish + AD-2 + AD-1 + S-400)',
+    toastLabel: 'Swordfish LRTR + AD-2 + AD-1 + S-400',
+    sites: [
+      { presetId: 'swordfish_lrtr', labelPrefix: 'Swordfish LRTR', offsetDistM: 28_000, bearingOffsetDeg: 180 },
+      { presetId: 'bmd_ad2', labelPrefix: 'AD-2 Exo-BMD', offsetDistM: 18_000, bearingOffsetDeg: 35 },
+      { presetId: 'bmd_ad1', labelPrefix: 'AD-1 Endo-BMD', offsetDistM: 12_000, bearingOffsetDeg: -35 },
+      { presetId: 's400', labelPrefix: 'S-400 Terminal', offsetDistM: 8_000, bearingOffsetDeg: 0 },
+    ],
+  },
 
   // ── Pakistan ───────────────────────────────────────────────────────────────
   pak_3_tier: {
@@ -98,6 +111,18 @@ export const DEFENSE_TEMPLATES: Readonly<Record<DefenseTemplateId, DefenseTempla
       { presetId: 'ewr_vhf', labelPrefix: 'VHF EWR', offsetDistM: 18_000, bearingOffsetDeg: -40 },
     ],
   },
+  pla_bmd_shield: {
+    id: 'pla_bmd_shield',
+    faction: 'china',
+    shortLabel: 'PLA BMD (HQ19+HQ9B+EWR)',
+    buttonLabel: 'Deploy PLA BMD Shield (HQ-19 + HQ-9B + VHF EWR)',
+    toastLabel: 'HQ-19 + HQ-9B + VHF EWR',
+    sites: [
+      { presetId: 'hq19', labelPrefix: 'HQ-19 Exo-BMD', offsetDistM: 18_000, bearingOffsetDeg: 180 },
+      { presetId: 'hq9b', labelPrefix: 'HQ-9B Terminal', offsetDistM: 10_000, bearingOffsetDeg: 30 },
+      { presetId: 'ewr_vhf', labelPrefix: 'VHF EWR', offsetDistM: 22_000, bearingOffsetDeg: -35 },
+    ],
+  },
 
   // ── NATO / Allied ──────────────────────────────────────────────────────────
   nato_layered_shield: {
@@ -136,6 +161,24 @@ export const DEFENSE_TEMPLATES: Readonly<Record<DefenseTemplateId, DefenseTempla
       { presetId: 'ewr_vhf', labelPrefix: 'VHF EWR', offsetDistM: 16_000, bearingOffsetDeg: -35 },
     ],
   },
+  nato_bmd_shield: {
+    id: 'nato_bmd_shield',
+    faction: 'nato',
+    shortLabel: 'NATO BMD (TPY2+THAAD+PAC3)',
+    buttonLabel: 'Deploy NATO BMD Shield (AN/TPY-2 + THAAD + Patriot PAC-3)',
+    toastLabel: 'AN/TPY-2 + THAAD + Patriot PAC-3',
+    sites: [
+      { presetId: 'an_tpy2', labelPrefix: 'AN/TPY-2', offsetDistM: 25_000, bearingOffsetDeg: 180 },
+      { presetId: 'thaad', labelPrefix: 'THAAD', offsetDistM: 16_000, bearingOffsetDeg: 30 },
+      {
+        presetId: 'patriot_pac3',
+        labelPrefix: 'Patriot PAC-3',
+        offsetDistM: 8_000,
+        bearingOffsetDeg: -25,
+        orientToThreat: true,
+      },
+    ],
+  },
 
   // ── Russia ─────────────────────────────────────────────────────────────────
   russia_coastal_iads: {
@@ -150,16 +193,28 @@ export const DEFENSE_TEMPLATES: Readonly<Record<DefenseTemplateId, DefenseTempla
       { presetId: 'ewr_vhf', labelPrefix: 'VHF EWR', offsetDistM: 16_000, bearingOffsetDeg: -35 },
     ],
   },
+  russia_bmd_shield: {
+    id: 'russia_bmd_shield',
+    faction: 'russia',
+    shortLabel: 'Russian BMD (S500+S400+EWR)',
+    buttonLabel: 'Deploy Russian BMD Shield (S-500 + S-400 + VHF EWR)',
+    toastLabel: 'S-500 + S-400 + VHF EWR',
+    sites: [
+      { presetId: 's500_bmd', labelPrefix: 'S-500 BMD', offsetDistM: 18_000, bearingOffsetDeg: 180 },
+      { presetId: 's400', labelPrefix: 'S-400 Terminal', offsetDistM: 10_000, bearingOffsetDeg: 30 },
+      { presetId: 'ewr_vhf', labelPrefix: 'VHF EWR', offsetDistM: 22_000, bearingOffsetDeg: -35 },
+    ],
+  },
 };
 
 export const FACTION_DEFENSE_TEMPLATES: Readonly<
   Record<OperatorFaction, readonly DefenseTemplateId[]>
 > = {
-  india: ['standard_2_tier', 'indigenous_3_tier'],
+  india: ['standard_2_tier', 'indigenous_3_tier', 'india_bmd_2tier'],
   pakistan: ['pak_3_tier', 'pak_airbase_shield'],
-  china: ['pla_western_iads', 'pla_plateau_layered'],
-  nato: ['nato_layered_shield', 'nato_point_defense'],
-  russia: ['russia_coastal_iads'],
+  china: ['pla_western_iads', 'pla_plateau_layered', 'pla_bmd_shield'],
+  nato: ['nato_layered_shield', 'nato_point_defense', 'nato_bmd_shield'],
+  russia: ['russia_coastal_iads', 'russia_bmd_shield'],
 };
 
 export function getDefenseTemplatesForFaction(

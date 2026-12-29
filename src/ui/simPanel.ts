@@ -1544,8 +1544,11 @@ export class SimPanel {
     // 3-button Axis selector
     const axisGrid = document.createElement('div');
     axisGrid.className = 'grid grid-cols-3 gap-1';
+    const activeThreat = THREAT_PRESETS[state.threatId];
+    const isBallisticActive =
+      activeThreat.flightProfile === 'ballistic' || activeThreat.flightProfile === 'quasi_ballistic';
     const axes: readonly { readonly id: SensitivitySweepAxis; readonly label: string }[] = [
-      { id: 'altitude', label: 'Altitude (AGL)' },
+      { id: 'altitude', label: isBallisticActive ? 'Apogee (km)' : 'Altitude (AGL)' },
       { id: 'salvo', label: 'Salvo Size' },
       { id: 'rcs', label: 'Target RCS' },
     ];

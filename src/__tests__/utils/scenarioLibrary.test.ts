@@ -44,9 +44,9 @@ function createMemoryStorage(throwQuota = false): Storage {
 }
 
 describe('Zero-Backend Local Scenario Library', () => {
-  it('provides 5 valid built-in Starter Studies including India->Sargodha and Eastern Europe Shield', () => {
+  it('provides 6 valid built-in Starter Studies including Delhi NCR BMD, India->Sargodha and Eastern Europe Shield', () => {
     const studies = buildStarterStudies();
-    expect(studies).toHaveLength(5);
+    expect(studies).toHaveLength(6);
 
     for (const study of studies) {
       expect(study.builtIn).toBe(true);

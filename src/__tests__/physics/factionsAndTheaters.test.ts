@@ -35,8 +35,8 @@ import { decodeCompactScenario, decodeScenarioFromHash, encodeScenarioToHash } f
 const VALID_GUIDANCE: readonly GuidanceType[] = ['active_arh', 'tvm', 'sarh', 'command'];
 
 describe('Milestone 13B: Global Theaters, Reversed Strikes & Faction-Locked IADS', () => {
-  it('validates all 22 presets with operator factions, exact GuidanceType enum, and #s= URL round-trip', () => {
-    expect(RADAR_PRESET_LIST).toHaveLength(22);
+  it('validates all 29 presets with operator factions, exact GuidanceType enum, and #s= URL round-trip', () => {
+    expect(RADAR_PRESET_LIST).toHaveLength(29);
 
     for (const preset of RADAR_PRESET_LIST) {
       expect(validateRadarPreset(preset)).toBe(true);
@@ -113,7 +113,7 @@ describe('Milestone 13B: Global Theaters, Reversed Strikes & Faction-Locked IADS
       for (const pid of universal) {
         expect(isPresetAllowedForFaction(pid, faction, false)).toBe(true);
       }
-      expect(getAllowedPresetsForFaction(faction, true)).toHaveLength(22);
+      expect(getAllowedPresetsForFaction(faction, true)).toHaveLength(29);
     }
 
     // S-400 is operated by India, China, and Russia (not Pakistan or NATO)
@@ -266,9 +266,9 @@ describe('Milestone 13B: Global Theaters, Reversed Strikes & Faction-Locked IADS
       }
     }
 
-    // All 5 Starter Studies decode cleanly
+    // All 6 Starter Studies decode cleanly
     const starters = buildStarterStudies();
-    expect(starters).toHaveLength(5);
+    expect(starters).toHaveLength(6);
     for (const st of starters) {
       const dec = decodeCompactScenario(st.compact);
       expect(dec.kind).toBe('ok');

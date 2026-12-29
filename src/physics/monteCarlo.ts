@@ -20,6 +20,7 @@ import type {
   ThreatProfile,
   WilsonInterval,
 } from '../types';
+import { isBallisticThreat } from './ballisticProfile';
 import {
   C2_SEAD_MAX_PROXIMITY_KM,
   canSamReceiveRemoteCue,
@@ -71,6 +72,7 @@ export interface MonteCarloRunOptions {
   readonly atmosphere?: AtmospherePreset;
   readonly standoffJammer?: StandoffJammer | null;
   readonly selfProtectionJamming?: boolean;
+  readonly apogeeOverrideMeters?: number;
   readonly includeTrialRecords?: boolean;
   readonly shouldCancel?: () => boolean;
   readonly onProgress?: (completedTrials: number, totalTrials: number) => void;
@@ -505,6 +507,7 @@ export function runMonteCarloSimulation(
       atmosphere,
       standoffJammer,
       selfProtectionJamming,
+      apogeeOverrideMeters: options?.apogeeOverrideMeters,
       shouldCancel,
     });
   if (!pathAnalysis) {
@@ -594,6 +597,7 @@ export function runMonteCarloSimulation(
         atmosphere,
         standoffJammer,
         selfProtectionJamming,
+        apogeeOverrideMeters: options?.apogeeOverrideMeters,
         shouldCancel,
       });
     if (!axPath) {
@@ -779,6 +783,7 @@ export function runMonteCarloSimulation(
     armFlightToSamSec = Math.max(5, bestArmTime);
   }
 
+  const flyoutDtSec = isBallisticThreat(threat) ? 0.25 : 1.0;
   // Cache exact 3D ENU flyout/Pitbull geometry per (axis, battery, 1s launch bucket, remote flag)
   const flyoutCache = new Map<string, FlyoutSimulationResult>();
   const getCachedFlyout = (
@@ -807,7 +812,7 @@ export function runMonteCarloSimulation(
       kin: plan.kin,
       sampleElevation,
       atmosphere,
-      dtSec: 1.0,
+      dtSec: flyoutDtSec,
       recordTrack: false,
     });
     flyoutCache.set(key, result);

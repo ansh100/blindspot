@@ -1148,6 +1148,105 @@ async function main() {
 
       return `PAF Sargodha (PAKISTAN IADS lock + Sandbox unlock + HQ-9BE/9P/LY-80/FM-90 + Indian AFS Auto-Plot + 4w salvo) | Kyiv NATO (PAC-3+SAMP/T+NASAMS) OK`;
     });
+
+    // ── Check 12: M14 Ballistic Missile Defense (BMD) & Apogee Profile ───────
+    await runCheck(12, 'M14 Ballistic Missile Defense & High-Alt 2D Profile', async () => {
+      const page = desktopPage;
+
+      // 1. Load built-in 6th Starter Study: Delhi NCR 2-Tier BMD vs. Ballistic Salvo
+      await page.click('#open-library-btn');
+      await page.waitForSelector('#library-load-starter-delhi-bmd', { state: 'visible', timeout: 10_000 });
+      await page.click('#library-load-starter-delhi-bmd');
+      await page.waitForSelector('#library-modal[hidden]', { state: 'attached', timeout: 10_000 });
+      await waitForAppReady(page);
+
+      // 2. Verify all 4 Delhi BMD batteries + Exo/Endo altitude band badges in Radars tab
+      await page.click('#desktop-tab-radars');
+      const radarText = (await page.locator('#desktop-panel-content').textContent()) || '';
+      for (const kw of ['Swordfish LRTR', 'AD-2 Exo-BMD', 'AD-1 Endo-BMD', 'S-400', 'EXO 40–150km', 'ENDO 15–60km']) {
+        assert(radarText.includes(kw), `Delhi BMD Radars tab missing "${kw}"`);
+      }
+
+      // 3. Attack tab -> verify ballistic path verdict & open 2D Profile high-altitude APOGEE badge
+      await page.click('#desktop-tab-attack');
+      await waitForPathVerdict(page, 'Ballistic MRBM');
+      const verdictBadge = (await page.locator('#desktop-verdict-badge').textContent())?.trim() || '';
+      assert(
+        verdictBadge.includes('INTERCEPTED'),
+        `Expected INTERCEPTED verdict on Delhi NCR 2-Tier BMD, got "${verdictBadge}"`,
+      );
+
+      if (await page.locator('#profile-drawer').isHidden()) {
+        await page.click('#desktop-attack-profile-btn');
+      }
+      await page.waitForSelector('#profile-drawer:not([hidden])', { timeout: 10_000 });
+      await page.waitForSelector('#profile-apogee-badge:not([hidden])', { timeout: 10_000 });
+      const profileInfo = await page.evaluate(() => {
+        const apogeeText = document.getElementById('profile-apogee-badge')?.textContent?.trim() || '';
+        const canvas = document.getElementById('profile-chart-canvas');
+        const hasPixels = canvas instanceof HTMLCanvasElement && canvas.width > 100 && canvas.height > 40;
+        return { apogeeText, hasPixels };
+      });
+      assert(
+        profileInfo.apogeeText.includes('APOGEE') && profileInfo.apogeeText.includes('km'),
+        `Expected APOGEE XXX km badge in 2D Profile, got "${profileInfo.apogeeText}"`,
+      );
+      assert(profileInfo.hasPixels, '2D Profile canvas has invalid dimensions on BMD route');
+      await page.click('#profile-close-btn');
+
+      // 4. Run 4-payload Ballistic MRBM Salvo Playback & verify on-path positioning
+      let curPayloads = Number((await page.locator('#desktop-salvo-payloads-val').textContent())?.trim() || '1');
+      while (curPayloads < 4) {
+        await page.click('#desktop-salvo-payloads-inc');
+        curPayloads += 1;
+      }
+      while (curPayloads > 4) {
+        await page.click('#desktop-salvo-payloads-dec');
+        curPayloads -= 1;
+      }
+      await page.waitForFunction(
+        () => {
+          const el = document.getElementById('desktop-salvo-telemetry');
+          const txt = el?.textContent || '';
+          return Boolean(el && !el.hidden && txt.includes('Intercepted') && txt.includes('SAMs Fired'));
+        },
+        { timeout: 25_000 },
+      );
+      await page.evaluate(() => {
+        const slider = document.getElementById('desktop-attack-scrub-slider');
+        if (slider instanceof HTMLInputElement) {
+          slider.value = '500';
+          slider.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      });
+      await page.waitForTimeout(100);
+      const bmdMarkers = await page.evaluate(() => {
+        const list = [];
+        for (const el of document.querySelectorAll('.salvo-payload-marker, .salvo-burst-marker')) {
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none') continue;
+          list.push(cs.position);
+        }
+        return list;
+      });
+      assert(bmdMarkers.length >= 1, 'Expected active ballistic salvo/burst markers at mid-flight');
+      for (const pos of bmdMarkers) {
+        assert(pos === 'absolute', `Ballistic salvo marker has CSS position="${pos}" (must be absolute)`);
+      }
+
+      // 5. Sim tab -> verify Apogee (km) sweep axis label + Monte Carlo BMD engagement
+      await page.click('#desktop-tab-simulate');
+      await page.waitForSelector('#desktop-sweep-axis-altitude', { state: 'visible', timeout: 10_000 });
+      const axisLbl = (await page.locator('#desktop-sweep-axis-altitude').textContent())?.trim() || '';
+      assert(
+        axisLbl === 'Apogee (km)',
+        `Expected ballistic altitude sweep button "Apogee (km)", got "${axisLbl}"`,
+      );
+      await page.click('#desktop-sim-run-btn');
+      await waitForSimResults(page);
+
+      return `Delhi BMD Starter OK | 2D Profile ${profileInfo.apogeeText} | 4w MRBM Salvo (${bmdMarkers.length} active markers, pos=absolute) | Sim Apogee (km) + MC OK`;
+    });
   } finally {
     if (desktopContext) {
       await desktopContext.close();

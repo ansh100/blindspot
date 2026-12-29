@@ -17,6 +17,8 @@ export type HelpTopicId =
   | 'salvo_playback'
   | 'doppler_notch'
   | 'dem_z11_profile'
+  | 'ballistic_trajectory'
+  | 'bmd_upper_tier'
   // Sim Tab
   | 'monte_carlo_ci'
   | 'keepout_ring'
@@ -153,6 +155,22 @@ export const HELP_TOPICS: Readonly<Record<HelpTopicId, HelpTopic>> = {
       'Samples high-resolution z11 elevation pixels directly along the 1D strike corridor while keeping base z8–z10 tiles for wide viewsheds (auto-falling back if >36 tiles).',
     impact:
       'Captures sharp Himalayan ridge masking, minimum visible altitude envelopes, and lofted 3D interceptor arcs with Pitbull handover pins.',
+  },
+  ballistic_trajectory: {
+    id: 'ballistic_trajectory',
+    title: 'Ballistic & Quasi-Ballistic Trajectories',
+    summary:
+      'Ballistic MRBMs climb to 80–160 km exo-atmospheric apogees and dive at Mach 8.5, while Quasi-Ballistic SRBMs fly depressed 35–55 km arcs with a 15G endo-atmospheric pull-up below 20 km.',
+    impact:
+      'High apogees expose ballistic missiles to long-range BMD radars above the terrain horizon, but extreme Mach 5.5–8.5 reentry speeds compress terminal engagement windows and defeat non-BMD SAMs.',
+  },
+  bmd_upper_tier: {
+    id: 'bmd_upper_tier',
+    title: 'Upper-Tier Exo/Endo BMD & Altitude Floors',
+    summary:
+      'Hit-to-kill upper-tier BMD interceptors (AD-2, THAAD, HQ-19, S-500, AD-1) engage ballistic warheads at 15–180 km altitude using IR seekers and DACS thrusters above the dense atmosphere.',
+    impact:
+      'Enforces real minimum intercept altitude floors (15–40 km): upper-tier BMD cannot shoot down low-altitude cruise missiles, requiring layered terminal SAMs (S-400, Patriot PAC-3, Kusha-M3) below.',
   },
   monte_carlo_ci: {
     id: 'monte_carlo_ci',

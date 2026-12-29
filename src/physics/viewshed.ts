@@ -27,6 +27,7 @@ import {
   radarAltitudeMsl,
   targetAltitudeMsl,
 } from './radarMath';
+import { resolveEffectiveBmdViewshedAltMsl } from './ballisticProfile';
 import { computeCoverageVsBrochurePct } from './brochure';
 import type { ElevationSampler } from './terrarium';
 
@@ -171,9 +172,20 @@ export function computeRadarPolarViewshed(
 
   const visibility = new Uint8Array(numRays * numSteps);
 
+  const bmdViewshedAlt = resolveEffectiveBmdViewshedAltMsl(radar, target, options?.threat);
+  const effectiveTarget: TargetProfile =
+    typeof bmdViewshedAlt === 'number'
+      ? {
+          ...target,
+          altitudeMeters: bmdViewshedAlt,
+          altitudeReference: 'msl',
+        }
+      : target;
+
   const radarOperational =
     radar.enabled &&
     effectiveRangeM > 0 &&
+    bmdViewshedAlt !== null &&
     !(radar.mountReference === 'msl' && antennaAltMsl <= groundElevationM);
 
   if (!radarOperational) {
@@ -241,7 +253,7 @@ export function computeRadarPolarViewshed(
       }
       const samplePt = destinationPoint(radar.position, azimuthDeg, distanceM);
       const terrainM = sampleElevation(samplePt);
-      const tgtMsl = targetAltitudeMsl(target, terrainM);
+      const tgtMsl = targetAltitudeMsl(effectiveTarget, terrainM);
 
       const terrainAngle = elevationAngleRad(
         terrainM,

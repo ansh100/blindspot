@@ -17,6 +17,7 @@ import type {
   TargetProfile,
   ThreatProfile,
 } from '../types';
+import { BALLISTIC_APOGEE_SWEEP_KM, isBallisticThreat } from './ballisticProfile';
 import { analyzeAttackPath, resolveEffectiveKeepOutKm, resolveKeepOutMode } from './intercept';
 import { runMonteCarloSimulation } from './monteCarlo';
 import type { ElevationSampler } from './terrarium';
@@ -47,13 +48,14 @@ export interface SensitivitySweepOptions {
 export function getSweepAxisValues(
   axis: SensitivitySweepAxis,
   overrideValues?: readonly number[],
+  threat?: ThreatProfile,
 ): readonly number[] {
   if (overrideValues && overrideValues.length > 0) {
     return overrideValues;
   }
   switch (axis) {
     case 'altitude':
-      return DEFAULT_SWEEP_ALTITUDES_M;
+      return isBallisticThreat(threat) ? BALLISTIC_APOGEE_SWEEP_KM : DEFAULT_SWEEP_ALTITUDES_M;
     case 'salvo':
       return DEFAULT_SWEEP_SALVO_SIZES;
     case 'rcs':
@@ -61,10 +63,13 @@ export function getSweepAxisValues(
   }
 }
 
-export function getSweepAxisLabel(axis: SensitivitySweepAxis): string {
+export function getSweepAxisLabel(
+  axis: SensitivitySweepAxis,
+  threat?: ThreatProfile,
+): string {
   switch (axis) {
     case 'altitude':
-      return 'Altitude (AGL)';
+      return isBallisticThreat(threat) ? 'Apogee (km)' : 'Altitude (AGL)';
     case 'salvo':
       return 'Raid Size (Weapons)';
     case 'rcs':
@@ -72,9 +77,16 @@ export function getSweepAxisLabel(axis: SensitivitySweepAxis): string {
   }
 }
 
-export function formatSweepAxisValue(axis: SensitivitySweepAxis, value: number): string {
+export function formatSweepAxisValue(
+  axis: SensitivitySweepAxis,
+  value: number,
+  threat?: ThreatProfile,
+): string {
   switch (axis) {
     case 'altitude':
+      if (isBallisticThreat(threat)) {
+        return `${value} km`;
+      }
       return value >= 1000 ? `${(value / 1000).toFixed(value % 1000 === 0 ? 0 : 1)} km` : `${value} m`;
     case 'salvo':
       return `${value}w`;
@@ -140,7 +152,8 @@ export function runSensitivitySweep(
 
   const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const axis = sweepConfig.axis;
-  const values = getSweepAxisValues(axis, sweepConfig.values);
+  const ballisticApogeeSweep = axis === 'altitude' && isBallisticThreat(threat);
+  const values = getSweepAxisValues(axis, sweepConfig.values, threat);
   const trialsPerPoint = Math.min(
     MAX_SWEEP_TRIALS_PER_POINT,
     Math.max(MIN_SWEEP_TRIALS_PER_POINT, Math.round(sweepConfig.trialsPerPoint)),
@@ -182,10 +195,12 @@ export function runSensitivitySweep(
       return null;
     }
     const axisValue = values[idx]!;
+    const apogeeOverrideMeters = ballisticApogeeSweep ? axisValue * 1000 : undefined;
 
-    // Force `agl` on every altitude sweep point so 50–2500 m never spawn underground in Ladakh/Tibet.
+    // Force `agl` on aerodynamic altitude sweep points so 50–2500 m never spawn underground in Ladakh/Tibet.
+    // For ballistic/quasi-ballistic threats, sweep Apogee (km) instead of flattening the arc!
     const pointTarget: TargetProfile =
-      axis === 'altitude'
+      axis === 'altitude' && !ballisticApogeeSweep
         ? {
             ...baseTarget,
             altitudeMeters: axisValue,
@@ -220,6 +235,7 @@ export function runSensitivitySweep(
           atmosphere,
           standoffJammer,
           selfProtectionJamming,
+          apogeeOverrideMeters,
           shouldCancel,
         }) ?? undefined;
       if (!precomputedPath) {
@@ -241,6 +257,7 @@ export function runSensitivitySweep(
         atmosphere,
         standoffJammer,
         selfProtectionJamming,
+        apogeeOverrideMeters,
         includeTrialRecords: false,
         shouldCancel,
       },
@@ -252,7 +269,7 @@ export function runSensitivitySweep(
 
     points.push({
       axisValue,
-      label: formatSweepAxisValue(axis, axisValue),
+      label: formatSweepAxisValue(axis, axisValue, threat),
       penetrationRatePct: mc.penetrationRatePct,
       penetrationCi95: mc.penetrationCi95,
       missionKillRatePct: mc.missionKillRatePct,
@@ -292,7 +309,7 @@ export function runSensitivitySweep(
 
   return {
     axis,
-    axisLabel: getSweepAxisLabel(axis),
+    axisLabel: getSweepAxisLabel(axis, threat),
     trialsPerPoint,
     seed: baseSeed,
     points,

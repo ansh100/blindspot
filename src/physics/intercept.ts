@@ -14,6 +14,12 @@ import type {
   ThreatProfile,
 } from '../types/domain';
 import type { DefendedTarget, KeepOutMode } from '../types/simulation';
+import {
+  buildBallisticTrajectorySamples,
+  canBatteryEngageThreatAtAlt,
+  getThreatFlightProfile,
+  isBallisticThreat,
+} from './ballisticProfile';
 import { canSamReceiveRemoteCue, evaluateIaccsConnectivity } from './c2Network';
 import {
   DOPPLER_NOTCH_SCAN_DROP_THRESHOLD,
@@ -109,6 +115,7 @@ export interface PathAnalysisOptions {
   readonly standoffJammer?: StandoffJammer | null;
   readonly selfProtectionJamming?: boolean;
   readonly routeDemZoom?: DemZoom;
+  readonly apogeeOverrideMeters?: number;
   readonly shouldCancel?: () => boolean;
 }
 
@@ -261,6 +268,7 @@ export function evaluateRadarPointLos(
   maxRaySteps: number = DEFAULT_MAX_RAY_STEPS,
   effectiveRangeMOverride?: number,
   effectiveRadiusMeters: number = EFFECTIVE_EARTH_RADIUS_M,
+  useSlantRangeCheck = false,
 ): RadarLosEvaluation {
   if (!prepared.operational) {
     return {
@@ -274,12 +282,13 @@ export function evaluateRadarPointLos(
 
   const activeRangeM = effectiveRangeMOverride ?? prepared.effectiveRangeM;
   const distanceM = haversineDistanceMeters(prepared.radar.position, targetPoint);
-  if (distanceM > activeRangeM) {
+  const slantRangeM = Math.hypot(distanceM, targetMsl - prepared.antennaAltMsl);
+  if ((useSlantRangeCheck ? slantRangeM : distanceM) > activeRangeM) {
     return {
       visible: false,
       inRangeAndSector: false,
       distanceM,
-      slantRangeM: distanceM,
+      slantRangeM,
       minVisibleAltitudeMsl: null,
     };
   }
@@ -297,12 +306,10 @@ export function evaluateRadarPointLos(
       visible: false,
       inRangeAndSector: false,
       distanceM,
-      slantRangeM: distanceM,
+      slantRangeM,
       minVisibleAltitudeMsl: null,
     };
   }
-
-  const slantRangeM = Math.hypot(distanceM, targetMsl - prepared.antennaAltMsl);
 
   // Enforce overhead cone of silence (elevationAngle <= maxElevationDeg).
   if (
@@ -467,7 +474,19 @@ export function analyzeAttackPath(
 
   const speedMps = Math.max(1, (threat.speedKmh * 1000) / 3600);
   const totalDistanceKm = routePoints[routePoints.length - 1]?.distanceKm ?? 0;
-  const totalDurationSec = (totalDistanceKm * 1000) / speedMps;
+  const ballisticMode = isBallisticThreat(threat);
+  const terrainElevsM: number[] = routePoints.map((rp) => sampleElevation(rp.position));
+  const ballisticTraj = ballisticMode
+    ? buildBallisticTrajectorySamples(
+        routePoints,
+        terrainElevsM,
+        threat,
+        options?.apogeeOverrideMeters,
+      )
+    : null;
+  const totalDurationSec = ballisticTraj
+    ? ballisticTraj.totalDurationSec
+    : (totalDistanceKm * 1000) / speedMps;
 
   const c2Connectivity = evaluateIaccsConnectivity(radars);
 
@@ -574,9 +593,17 @@ export function analyzeAttackPath(
     const pt = routePoints[idx];
     if (!pt) continue;
 
-    const timeSec = (pt.distanceKm * 1000) / speedMps;
-    const terrainElevationM = sampleElevation(pt.position);
-    const tgtMsl = targetAltitudeMsl(target, terrainElevationM);
+    const bSample = ballisticTraj?.samples[idx];
+    const prevBSample = idx > 0 ? ballisticTraj?.samples[idx - 1] : undefined;
+    const timeSec = bSample ? bSample.timeSec : (pt.distanceKm * 1000) / speedMps;
+    const sampleDtSec = bSample
+      ? prevBSample
+        ? Math.max(0, bSample.timeSec - prevBSample.timeSec)
+        : 0
+      : dtSec;
+    const terrainElevationM = terrainElevsM[idx] ?? sampleElevation(pt.position);
+    const tgtMsl = bSample ? bSample.altitudeMsl : targetAltitudeMsl(target, terrainElevationM);
+    const sampleSpeedMps = bSample ? bSample.speedMps : speedMps;
 
     const detectingRadarIds: string[] = [];
     const detectingLabels: string[] = [];
@@ -616,6 +643,7 @@ export function analyzeAttackPath(
         maxRaySteps,
         dynamicRangeM,
         atm.effectiveEarthRadiusM,
+        ballisticMode,
       );
 
       if (los.inRangeAndSector && los.minVisibleAltitudeMsl !== null) {
@@ -635,7 +663,7 @@ export function analyzeAttackPath(
         pr.radar.radarBand,
         tgtAglM,
         terrainElevationM,
-        speedMps,
+        sampleSpeedMps,
         aspectDeg,
       );
       if (notchFactor < DOPPLER_NOTCH_SCAN_DROP_THRESHOLD) {
@@ -655,12 +683,13 @@ export function analyzeAttackPath(
         nearestDetectingRangeKm = rangeKm;
       }
 
-      // Organic ground SAM lock: radar sees target AND target is within kinematic envelope & ceiling.
+      // Organic ground SAM lock: radar sees target AND target is within kinematic envelope, altitude floor & BMD tier.
+      const checkRangeM = ballisticMode ? los.slantRangeM : los.distanceM;
       if (
         pr.isSamBattery &&
         los.distanceM >= pr.minRangeM &&
-        los.distanceM <= pr.engagementRangeM &&
-        tgtMsl <= pr.maxCeilingM
+        checkRangeM <= pr.engagementRangeM &&
+        canBatteryEngageThreatAtAlt(pr.radar, threat, tgtMsl)
       ) {
         organicLockSet.add(pr.radar.id);
         lockingRadarIds.push(pr.radar.id);
@@ -678,11 +707,13 @@ export function analyzeAttackPath(
         if (!canSamReceiveRemoteCue(c2Connectivity, pr.radar.id, detectingRadarIds)) {
           continue;
         }
-        if (tgtMsl > pr.maxCeilingM) {
+        if (!canBatteryEngageThreatAtAlt(pr.radar, threat, tgtMsl)) {
           continue;
         }
         const horizM = haversineDistanceMeters(pr.radar.position, pt.position);
-        if (horizM < pr.minRangeM || horizM > pr.engagementRangeM) {
+        const slantRangeM = Math.hypot(horizM, tgtMsl - pr.antennaAltMsl);
+        const checkRangeM = ballisticMode ? slantRangeM : horizM;
+        if (horizM < pr.minRangeM || checkRangeM > pr.engagementRangeM) {
           continue;
         }
         if (pr.radar.sectorEnabled && horizM > 1) {
@@ -698,7 +729,6 @@ export function analyzeAttackPath(
             continue;
           }
         }
-        const slantRangeM = Math.hypot(horizM, tgtMsl - pr.antennaAltMsl);
         lockingRadarIds.push(pr.radar.id);
         remoteLockingRadarIds.push(pr.radar.id);
         lockingSlantRangeById.set(pr.radar.id, slantRangeM);
@@ -715,7 +745,7 @@ export function analyzeAttackPath(
     if (state !== 'undetected') {
       exposedSamples += 1;
       if (idx > 0) {
-        totalExposureSec += dtSec;
+        totalExposureSec += sampleDtSec;
       }
       if (firstDetectionSampleIndex === null) {
         firstDetectionSampleIndex = idx;
@@ -729,7 +759,7 @@ export function analyzeAttackPath(
 
     if (state === 'locked') {
       if (idx > 0) {
-        totalLockSec += dtSec;
+        totalLockSec += sampleDtSec;
       }
       if (lockingRadarIds.length > peakSimultaneousLocks) {
         peakSimultaneousLocks = lockingRadarIds.length;
@@ -820,6 +850,13 @@ export function analyzeAttackPath(
       cueingSensorLabels: detectingLabels,
       nearestDetectingRangeKm,
       inDopplerNotch: hasNotchedDetect && !hasCleanUnnotchedDetect,
+      ...(bSample
+        ? {
+            instantSpeedMps: bSample.speedMps,
+            pitchDeg: bSample.pitchDeg,
+            flightPhase: bSample.phase,
+          }
+        : {}),
     });
   }
 
@@ -854,7 +891,7 @@ export function analyzeAttackPath(
           defendedTarget,
           effectiveKeepOutKm,
           atmosphere,
-          dtSec: 0.5,
+          dtSec: ballisticMode ? 0.25 : 0.5,
         })
       : null;
 
@@ -1178,6 +1215,13 @@ export function analyzeAttackPath(
     threatDestroyedTimeSec: activeRun?.threatDestroyedTimeSec ?? null,
     firstFirmTrackTimeSec: activeRun?.firstFirmTrackTimeSec ?? null,
     routeDemZoom: options?.routeDemZoom,
+    flightProfile: getThreatFlightProfile(threat),
+    ...(ballisticTraj
+      ? {
+          apogeeMetersMsl: ballisticTraj.apogeeMetersMsl,
+          peakReentrySpeedMps: ballisticTraj.peakReentrySpeedMps,
+        }
+      : {}),
     computeTimeMs,
   };
 }

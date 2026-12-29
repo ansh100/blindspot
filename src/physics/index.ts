@@ -122,6 +122,27 @@ export {
 export type { RadarJammerProfile } from './ewMath';
 
 export {
+  BALLISTIC_APOGEE_SWEEP_KM,
+  buildBallisticTrajectorySamples,
+  canBatteryEngageThreatAtAlt,
+  computeBallisticApogeeMeters,
+  evaluateBallisticPoint,
+  getRadarBmdCapability,
+  getRadarMinInterceptAltMeters,
+  getThreatFlightProfile,
+  isBallisticThreat,
+  isUpperTierBmdBattery,
+  resolveEffectiveBmdViewshedAltMsl,
+  sampleTrajectoryAtTime,
+} from './ballisticProfile';
+export type {
+  BallisticRouteNode,
+  BallisticSamplePoint,
+  BallisticTrajectoryResult,
+  TimeIndexedTrajectorySample,
+} from './ballisticProfile';
+
+export {
   colorForCoverageCount,
   compositeViewsheds,
   computeRadarPolarViewshed,

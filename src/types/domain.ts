@@ -21,6 +21,10 @@ export type MapDisplayMode = 'full' | 'clean_labels' | 'cinematic';
 
 export type OperatorFaction = 'india' | 'pakistan' | 'china' | 'nato' | 'russia';
 
+export type FlightProfileType = 'aerodynamic' | 'quasi_ballistic' | 'ballistic';
+
+export type BmdCapability = 'none' | 'terminal' | 'upper_endo' | 'upper_exo';
+
 export type TheaterRegion =
   | 'india_defense'
   | 'india_vs_pakistan'
@@ -68,6 +72,13 @@ export type RadarPresetId =
   | 'hq22'
   | 'hq16b'
   | 'pantsir_shorad'
+  | 'swordfish_lrtr'
+  | 'bmd_ad1'
+  | 'bmd_ad2'
+  | 'an_tpy2'
+  | 'thaad'
+  | 'hq19'
+  | 's500_bmd'
   | 'ewr_vhf'
   | 'awacs'
   | 'iaccs_c2'
@@ -111,8 +122,10 @@ export interface RadarPreset {
   readonly dualPulse: boolean; // Dual-pulse motor reduces late-flight kinematic drag bleed
   readonly commonModeFailureRate: number; // Correlated salvo failure floor (0.05..0.08)
   readonly radarBand: RadarBand;
-  readonly maxElevationDeg: number; // Overhead cone-of-silence ceiling (75..82 ground, 90 AWACS)
+  readonly maxElevationDeg: number; // Overhead cone-of-silence ceiling (75..85 ground, 90 AWACS)
   readonly datalinkRangeKm?: number; // Explicit IACCS C2 datalink radius (280 km for iaccs_c2)
+  readonly minInterceptAltMeters?: number; // Minimum intercept altitude floor (15–40 km for upper-tier BMD KVs)
+  readonly bmdCapable?: BmdCapability; // BMD engagement tier ('none' | 'terminal' | 'upper_endo' | 'upper_exo')
 }
 
 export interface RadarSite {
@@ -144,6 +157,8 @@ export interface RadarSite {
   readonly maxElevationDeg: number;
   readonly emconMode: EmconMode;
   readonly datalinkRangeKm?: number;
+  readonly minInterceptAltMeters?: number;
+  readonly bmdCapable?: BmdCapability;
 }
 
 export type RcsPresetId =
@@ -175,13 +190,16 @@ export type ThreatPresetId =
   | 'stealth_jet'
   | 'fighter_4_5'
   | 'owa_drone'
-  | 'sead_arm';
+  | 'sead_arm'
+  | 'srbm_quasi'
+  | 'mrbm_ballistic';
 
 export interface ThreatProfile {
   readonly id: ThreatPresetId;
   readonly name: string;
   readonly shortName: string;
   readonly speedKmh: number;
+  readonly flightProfile?: FlightProfileType;
   readonly defaultRcsM2: number;
   readonly defaultRcsPresetId: RcsPresetId;
   readonly defaultAltitudeMeters: number;

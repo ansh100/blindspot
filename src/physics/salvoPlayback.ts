@@ -17,6 +17,7 @@ import type {
   TargetProfile,
   ThreatProfile,
 } from '../types';
+import { isBallisticThreat, type TimeIndexedTrajectorySample } from './ballisticProfile';
 import { canSamReceiveRemoteCue, evaluateIaccsConnectivity } from './c2Network';
 import { DOPPLER_NOTCH_SCAN_DROP_THRESHOLD } from './constants';
 import {
@@ -77,6 +78,7 @@ interface AxisPrepared {
   readonly path: PathAnalysisResult;
   readonly kin: ReturnType<typeof precomputeRouteKinematics>;
   readonly totDelaySec: number;
+  readonly trajectorySamples?: readonly TimeIndexedTrajectorySample[];
 }
 
 interface BatteryPoolEntry {
@@ -313,6 +315,8 @@ export function runMultiPayloadPlayback(
   const useSeededPk = options?.useSeededPk ?? (payloadCount > 1 || decoyCount > 0);
   const rng = createMulberry32(seed);
   const threatSpeedMps = Math.max(1, (threat.speedKmh * 1000) / 3600);
+  const ballisticMode = isBallisticThreat(threat);
+  const flyoutDtSec = ballisticMode ? 0.25 : 0.5;
 
   const c2Conn = evaluateIaccsConnectivity(radars);
   const radarById = new Map<string, RadarSite>();
@@ -358,10 +362,38 @@ export function runMultiPayloadPlayback(
   }
 
   const maxAxisDurationSec = Math.max(...rawAxes.map((a) => a.path.totalDurationSec));
-  const axes: readonly AxisPrepared[] = rawAxes.map((a) => ({
-    ...a,
-    totDelaySec: Math.max(0, maxAxisDurationSec - a.path.totalDurationSec),
-  }));
+  const axes: readonly AxisPrepared[] = rawAxes.map((a) => {
+    let trajectorySamples: TimeIndexedTrajectorySample[] | undefined;
+    if (ballisticMode && a.path.samples.length >= 2) {
+      const src = a.path.samples;
+      const stride = Math.max(1, Math.floor(src.length / 90));
+      const decimated: TimeIndexedTrajectorySample[] = [];
+      for (let i = 0; i < src.length; i += stride) {
+        const s = src[i]!;
+        decimated.push({
+          relTimeSec: Number(s.timeSec.toFixed(2)),
+          position: s.position,
+          headingDeg: s.headingDeg,
+          altitudeMsl: Math.round(s.targetAltitudeMsl),
+        });
+      }
+      const last = src[src.length - 1]!;
+      if (decimated[decimated.length - 1]?.relTimeSec !== Number(last.timeSec.toFixed(2))) {
+        decimated.push({
+          relTimeSec: Number(last.timeSec.toFixed(2)),
+          position: last.position,
+          headingDeg: last.headingDeg,
+          altitudeMsl: Math.round(last.targetAltitudeMsl),
+        });
+      }
+      trajectorySamples = decimated;
+    }
+    return {
+      ...a,
+      totDelaySec: Math.max(0, maxAxisDurationSec - a.path.totalDurationSec),
+      trajectorySamples,
+    };
+  });
 
   // 2. Build shared SAM battery pool sorted outer-tier first
   const batteryPool: BatteryPoolEntry[] = [];
@@ -532,7 +564,7 @@ export function runMultiPayloadPlayback(
         launchRelSec = shiftedRel;
       }
 
-      // 3D ENU PN flyout at high-precision dtSec = 0.5 s with continuous sub-step CPA
+      // 3D ENU PN flyout with continuous sub-step CPA (0.25 s for ballistic, 0.5 s for aerodynamic)
       const fly1 = simulateInterceptorFlyout({
         interceptorId: `salvo-flt-${flightSeq}`,
         battery: bat.radar,
@@ -545,7 +577,7 @@ export function runMultiPayloadPlayback(
         kin: ax.kin,
         sampleElevation,
         atmosphere,
-        dtSec: 0.5,
+        dtSec: flyoutDtSec,
         recordTrack: true,
       });
 
@@ -592,7 +624,7 @@ export function runMultiPayloadPlayback(
             kin: ax.kin,
             sampleElevation,
             atmosphere,
-            dtSec: 0.5,
+            dtSec: flyoutDtSec,
             recordTrack: true,
           });
           bat.remainingAmmo -= 1;
@@ -643,7 +675,7 @@ export function runMultiPayloadPlayback(
             kin: ax.kin,
             sampleElevation,
             atmosphere,
-            dtSec: 0.5,
+            dtSec: flyoutDtSec,
             recordTrack: true,
           });
           bat.remainingAmmo -= 1;
@@ -717,6 +749,9 @@ export function runMultiPayloadPlayback(
       interceptedByRadarId,
       interceptedByRadarLabel,
       waypoints: item.waypoints,
+      flightProfile: ax.path.flightProfile,
+      apogeeMetersMsl: ax.path.apogeeMetersMsl,
+      trajectorySamples: ax.trajectorySamples,
     });
   }
 

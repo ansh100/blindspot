@@ -25,10 +25,10 @@ import {
 } from '../../data';
 
 describe('radar presets', () => {
-  it('defines all 22 unique radar & C2 presets with valid specifications', () => {
-    expect(RADAR_PRESET_LIST).toHaveLength(22);
+  it('defines all 29 unique radar, BMD & C2 presets with valid specifications', () => {
+    expect(RADAR_PRESET_LIST).toHaveLength(29);
     const ids = new Set(RADAR_PRESET_LIST.map((p) => p.id));
-    expect(ids.size).toBe(22);
+    expect(ids.size).toBe(29);
 
     for (const preset of RADAR_PRESET_LIST) {
       expect(validateRadarPreset(preset)).toBe(true);
@@ -81,10 +81,10 @@ describe('RCS and threat presets', () => {
     expect(RCS_PRESET_MAP.reference_1m2.rcsM2).toBe(1.0);
   });
 
-  it('defines 6 unique threat profiles including SEAD ARM with valid speeds and defaults', () => {
-    expect(THREAT_PRESET_LIST).toHaveLength(6);
+  it('defines 8 unique threat profiles including SEAD ARM & ballistic missiles with valid speeds and defaults', () => {
+    expect(THREAT_PRESET_LIST).toHaveLength(8);
     const ids = new Set(THREAT_PRESET_LIST.map((t) => t.id));
-    expect(ids.size).toBe(6);
+    expect(ids.size).toBe(8);
     for (const threat of THREAT_PRESET_LIST) {
       expect(threat.speedKmh).toBeGreaterThan(0);
       expect(threat.defaultRcsM2).toBeGreaterThanOrEqual(MIN_RCS_M2);

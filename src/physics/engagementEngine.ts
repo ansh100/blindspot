@@ -14,6 +14,12 @@ import type {
   TrackFile,
   TrackState,
 } from '../types';
+import {
+  canBatteryEngageThreatAtAlt,
+  getRadarBmdCapability,
+  isBallisticThreat,
+  isUpperTierBmdBattery,
+} from './ballisticProfile';
 import { canSamReceiveRemoteCue, evaluateIaccsConnectivity } from './c2Network';
 import {
   DOPPLER_NOTCH_SCAN_DROP_THRESHOLD,
@@ -425,21 +431,34 @@ export function computeTerminalPk(
     clutterFactor = 0.88;
   }
 
+  const bmdCap = getRadarBmdCapability(radar);
+  const upperBmd = bmdCap === 'upper_endo' || bmdCap === 'upper_exo';
+
   let speedFactor = 1.0;
-  if (threatSpeedKmh >= 2500) {
-    speedFactor = 0.8;
-  } else if (threatSpeedKmh >= 1800) {
-    speedFactor = 0.88;
-  } else if (threatSpeedKmh >= 1200) {
-    speedFactor = 0.94;
+  if (!upperBmd) {
+    if (threatSpeedKmh >= 8000) {
+      speedFactor = 0.66;
+    } else if (threatSpeedKmh >= 5000) {
+      speedFactor = 0.76;
+    } else if (threatSpeedKmh >= 2500) {
+      speedFactor = 0.8;
+    } else if (threatSpeedKmh >= 1800) {
+      speedFactor = 0.88;
+    } else if (threatSpeedKmh >= 1200) {
+      speedFactor = 0.94;
+    }
   }
 
-  const nezFactor = computeManeuverNezFactor(
-    targetMaxManeuverG,
-    terminalSpeedMps,
-    peakSpeed,
-    aspectCos,
-  );
+  // Upper-tier endo/exo kill vehicles intercept above aerodynamic pull-up altitudes (>= 20 km)
+  const nezFactor =
+    upperBmd && targetAglMeters >= 20_000
+      ? 1.0
+      : computeManeuverNezFactor(
+          targetMaxManeuverG,
+          terminalSpeedMps,
+          peakSpeed,
+          aspectCos,
+        );
   const rainPkFactor = getAtmosphereParams(atmosphere).bandPkFactor[radar.radarBand];
   const iaccsFactor = engagedViaDatalink ? ACTIVE_IACCS_PK_MOD : 1.0;
   const maxPk = Math.max(0.05, 1 - clamp(radar.commonModeFailureRate, 0, 0.25));
@@ -570,7 +589,10 @@ export function simulateInterceptorFlyout(
     kin,
     sampleElevation,
   } = options;
-  const baseDt = options.dtSec ?? 0.5;
+  const ballisticThreat = isBallisticThreat(threat);
+  const upperBmd = isUpperTierBmdBattery(battery);
+  const baseDt = options.dtSec ?? (ballisticThreat ? 0.25 : 0.5);
+  const boostDurationSec = upperBmd ? 8.0 : BOOST_DURATION_SEC;
   const recordTrack = options.recordTrack ?? true;
   const atmosphere = options.atmosphere ?? 'standard';
   const atm = getAtmosphereParams(atmosphere);
@@ -587,7 +609,8 @@ export function simulateInterceptorFlyout(
   const initTgt = sampleTargetAtTime(kin, launchTimeSec);
   const launchRangeM = Math.max(100, vLen(vSub(initTgt.enuPos, pMsl)));
 
-  const shouldLoft = launchRangeM > LOFT_RANGE_THRESHOLD_M;
+  // Only loft against low/medium-altitude aerodynamic targets; climb directly toward high-altitude BMD arcs
+  const shouldLoft = launchRangeM > LOFT_RANGE_THRESHOLD_M && initTgt.altitudeMsl < 15_000;
   const loftApexAltMsl = shouldLoft
     ? Math.min(maxCeilingM, Math.max(initTgt.altitudeMsl + 2500, 0.14 * launchRangeM))
     : initTgt.altitudeMsl + 600;
@@ -601,7 +624,7 @@ export function simulateInterceptorFlyout(
     peakSpeed * 0.55,
     peakSpeed * 0.72 + Math.max(0, initRadialClosing),
   );
-  const initEstTgo = clamp(launchRangeM / initClosingSpeed, 0.5, 35);
+  const initEstTgo = clamp(launchRangeM / initClosingSpeed, 0.5, ballisticThreat ? 65 : 35);
   const initLead = vAdd(initTgt.enuPos, vScale(initTgt.enuVel, initEstTgo));
   const initAim: EnuVec = shouldLoft
     ? {
@@ -615,7 +638,10 @@ export function simulateInterceptorFlyout(
   let vDir = vNorm(vSub(initAim, pMsl));
   let vMsl = vScale(vDir, speed);
 
-  const maxFlightSec = Math.max(40, (engagementRangeM * 1.45) / (peakSpeed * 0.58));
+  const effective3dReachM = upperBmd
+    ? Math.hypot(engagementRangeM, maxCeilingM)
+    : engagementRangeM;
+  const maxFlightSec = Math.max(40, (effective3dReachM * 1.48) / (peakSpeed * 0.58));
   let t = launchTimeSec;
   let phase: InterceptorPhase = 'boost';
   let pitbullTimeSec: number | null = null;
@@ -683,8 +709,13 @@ export function simulateInterceptorFlyout(
 
     const tgt0 = sampleTargetAtTime(kin, t);
     const curRangeM = vLen(vSub(tgt0.enuPos, pMsl));
-    // Refine sub-step during close terminal homing (< 8 km) for crisp PN convergence
-    const dt = curRangeM < 8000 ? Math.min(baseDt, 0.125) : baseDt;
+    // Refine sub-step during close terminal homing for crisp PN convergence (even at Mach 8+ closing speeds)
+    const dt =
+      ballisticThreat && curRangeM < 12_000
+        ? Math.min(baseDt, 0.08)
+        : curRangeM < 8000
+          ? Math.min(baseDt, 0.125)
+          : baseDt;
     const nextT = Math.min(kin.totalDurationSec, t + dt);
     const stepDt = nextT - t;
     if (stepDt <= 1e-6) {
@@ -739,10 +770,10 @@ export function simulateInterceptorFlyout(
     }
 
     // 2. Speed update: boost -> atmospheric-density drag + optional dual-pulse sustain
-    if (flightTime < BOOST_DURATION_SEC) {
-      const boostFrac = clamp((flightTime + stepDt) / BOOST_DURATION_SEC, 0, 1);
+    if (flightTime < boostDurationSec) {
+      const boostFrac = clamp((flightTime + stepDt) / boostDurationSec, 0, 1);
       speed = peakSpeed * (0.22 + 0.78 * boostFrac);
-      if (phase === 'boost' && flightTime + stepDt >= BOOST_DURATION_SEC) {
+      if (phase === 'boost' && flightTime + stepDt >= boostDurationSec) {
         phase = 'midcourse_loft';
       }
     } else {
@@ -789,7 +820,7 @@ export function simulateInterceptorFlyout(
       const inLoftPhase =
         shouldLoft &&
         phase !== 'terminal_active' &&
-        (flightTime <= BOOST_DURATION_SEC ||
+        (flightTime <= boostDurationSec ||
           (curRangeM > loftReleaseRangeM && geo0.altitudeMsl < loftApexAltMsl * 0.92));
 
       if (inLoftPhase) {
@@ -896,7 +927,7 @@ export function simulateInterceptorFlyout(
 
     // Stop cleanly once range begins opening after CPA inside terminal phase or ballistic loss
     if (
-      flightTime > BOOST_DURATION_SEC + 1.5 &&
+      flightTime > boostDurationSec + 1.5 &&
       newRangeM > prevRangeM + 20 &&
       (minCpaMeters < 4000 || phase === 'ballistic_lost' || segCpa.uStar < 1)
     ) {
@@ -959,6 +990,7 @@ function canBatteryLaunchAtTime(
   batteryAltMsl: number,
   tgt: TargetKinematicState,
   sample: PathSample,
+  threat: ThreatProfile,
   networkedIaccs: boolean,
   hasExternalSensorCue: boolean,
   effectiveRfRadiusM: number,
@@ -973,15 +1005,19 @@ function canBatteryLaunchAtTime(
     !battery.enabled ||
     preset.category === 'airborne' ||
     preset.category === 'ewr' ||
+    preset.category === 'c2' ||
     battery.missileSpeedMps <= 0
   ) {
     return { eligible: false, engagedViaDatalink: false, cueingLabel: null, ambushPopup: false };
   }
-  if (tgt.altitudeMsl > preset.maxCeilingMeters) {
+  if (!canBatteryEngageThreatAtAlt(battery, threat, tgt.altitudeMsl)) {
     return { eligible: false, engagedViaDatalink: false, cueingLabel: null, ambushPopup: false };
   }
   const horizM = haversineDistanceMeters(battery.position, tgt.position);
-  if (horizM < preset.minRangeKm * 1000 || horizM > battery.engagementRangeKm * 1000) {
+  const checkRangeM = isBallisticThreat(threat)
+    ? Math.hypot(horizM, tgt.altitudeMsl - batteryAltMsl)
+    : horizM;
+  if (horizM < preset.minRangeKm * 1000 || checkRangeM > battery.engagementRangeKm * 1000) {
     return { eligible: false, engagedViaDatalink: false, cueingLabel: null, ambushPopup: false };
   }
   // Skynet-style EMCON Ambush: stay RF-silent while external EWR/AWACS holds track until <= 65% engagement range
@@ -1056,7 +1092,7 @@ export function runDeterministicEngagement(
         ? Math.max(0, defendedTarget.keepOutRadiusKm)
         : 0;
   const effectiveKeepOutM = effectiveKeepOutKm * 1000;
-  const dtSec = options?.dtSec ?? 0.5;
+  const dtSec = options?.dtSec ?? (isBallisticThreat(threat) ? 0.25 : 0.5);
   const threatSpeedMps = Math.max(1, (threat.speedKmh * 1000) / 3600);
 
   const emptyTrack: TrackFile = {
@@ -1268,6 +1304,7 @@ export function runDeterministicEngagement(
         antennaAltById.get(battery.id) ?? 0,
         tgt,
         sample,
+        threat,
         batteryLinkedIaccs,
         batteryHasExternalCue,
         atm.effectiveEarthRadiusM,

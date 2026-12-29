@@ -66,8 +66,8 @@ const LOW_SEA_TARGET: TargetProfile = {
 };
 
 describe('Milestone 10A.1 — Radar Bands, VHF EWR Preset & Overhead Cone of Silence', () => {
-  it('tags all 22 radar & C2 presets with valid radarBand/maxElevationDeg and marks ewr_vhf sensor-only', () => {
-    expect(RADAR_PRESET_LIST).toHaveLength(22);
+  it('tags all 29 radar, BMD & C2 presets with valid radarBand/maxElevationDeg and marks ewr_vhf sensor-only', () => {
+    expect(RADAR_PRESET_LIST).toHaveLength(29);
     for (const preset of RADAR_PRESET_LIST) {
       expect(['vhf', 's', 'c', 'x']).toContain(preset.radarBand);
       expect(preset.maxElevationDeg).toBeGreaterThanOrEqual(70);
@@ -90,7 +90,12 @@ describe('Milestone 10A.1 — Radar Bands, VHF EWR Preset & Overhead Cone of Sil
     expect(hasNearbyGroundSam([ewrSite], ORIGIN, 50)).toBe(false);
 
     for (const threat of THREAT_PRESET_LIST) {
-      expect(threat.aspectRcs.nose).toBe(1.0);
+      if (threat.flightProfile === 'ballistic' || threat.flightProfile === 'quasi_ballistic') {
+        expect(threat.aspectRcs.nose).toBeGreaterThan(0);
+        expect(threat.aspectRcs.nose).toBeLessThanOrEqual(1.0);
+      } else {
+        expect(threat.aspectRcs.nose).toBe(1.0);
+      }
       expect(threat.aspectRcs.beam).toBeGreaterThan(1.0);
       expect(threat.aspectRcs.tail).toBeGreaterThan(1.0);
       expect(threat.vhfResonanceMultiplier).toBeGreaterThanOrEqual(1.2);

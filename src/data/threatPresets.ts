@@ -8,6 +8,7 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     name: 'Cruise Missile',
     shortName: 'Cruise',
     speedKmh: 880,
+    flightProfile: 'aerodynamic',
     defaultRcsM2: 0.1,
     defaultRcsPresetId: 'cruise_missile',
     defaultAltitudeMeters: 60,
@@ -24,6 +25,7 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     name: 'Supersonic Cruise',
     shortName: 'Supersonic',
     speedKmh: 3300,
+    flightProfile: 'aerodynamic',
     defaultRcsM2: 0.15,
     defaultRcsPresetId: 'custom',
     defaultAltitudeMeters: 50,
@@ -40,6 +42,7 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     name: 'Stealth Jet',
     shortName: 'Stealth',
     speedKmh: 1120,
+    flightProfile: 'aerodynamic',
     defaultRcsM2: 0.005,
     defaultRcsPresetId: 'stealth_jet',
     defaultAltitudeMeters: 10000,
@@ -56,6 +59,7 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     name: '4.5-Gen Fighter',
     shortName: 'Fighter',
     speedKmh: 1450,
+    flightProfile: 'aerodynamic',
     defaultRcsM2: 3.0,
     defaultRcsPresetId: 'fighter_4_5',
     defaultAltitudeMeters: 1500,
@@ -72,6 +76,7 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     name: 'OWA Drone',
     shortName: 'Drone',
     speedKmh: 185,
+    flightProfile: 'aerodynamic',
     defaultRcsM2: 0.05,
     defaultRcsPresetId: 'owa_drone',
     defaultAltitudeMeters: 120,
@@ -88,6 +93,7 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     name: 'Anti-Radiation Missile',
     shortName: 'SEAD ARM',
     speedKmh: 4400,
+    flightProfile: 'aerodynamic',
     defaultRcsM2: 0.1,
     defaultRcsPresetId: 'cruise_missile',
     defaultAltitudeMeters: 12000,
@@ -99,6 +105,40 @@ export const THREAT_PRESETS: Readonly<Record<ThreatPresetId, ThreatProfile>> = {
     vhfResonanceMultiplier: 2.0,
     description: 'Mach 3.6 RudraM-II / AARGM-ER class SEAD anti-radiation missile.',
   },
+  srbm_quasi: {
+    id: 'srbm_quasi',
+    name: 'Quasi-Ballistic SRBM (Pralay / Iskander-M)',
+    shortName: 'Quasi-SRBM',
+    speedKmh: 6700, // Mach 5.5 reentry
+    flightProfile: 'quasi_ballistic',
+    defaultRcsM2: 0.08,
+    defaultRcsPresetId: 'custom',
+    defaultAltitudeMeters: 15000, // Nominal slider anchor; actual trajectory uses 35–55 km depressed arc
+    defaultAltitudeReference: 'msl',
+    unitCostUsdK: 2500,
+    isExpendable: true,
+    maxManeuverG: 15.0, // Terminal pull-up maneuver below 20 km
+    aspectRcs: { nose: 0.7, beam: 3.5, tail: 2.0 },
+    vhfResonanceMultiplier: 1.4,
+    description: 'Depressed 35–55 km endo-atmospheric SRBM diving at Mach 5.5 with 15G terminal pull-up.',
+  },
+  mrbm_ballistic: {
+    id: 'mrbm_ballistic',
+    name: 'Ballistic MRBM (Shaheen-II / DF-21 / Agni-II)',
+    shortName: 'Ballistic MRBM',
+    speedKmh: 10400, // Mach 8.5 reentry
+    flightProfile: 'ballistic',
+    defaultRcsM2: 0.05,
+    defaultRcsPresetId: 'custom',
+    defaultAltitudeMeters: 15000, // Nominal slider anchor; actual trajectory uses 80–160 km parabolic arc
+    defaultAltitudeReference: 'msl',
+    unitCostUsdK: 4500,
+    isExpendable: true,
+    maxManeuverG: 2.0,
+    aspectRcs: { nose: 0.5, beam: 4.0, tail: 2.0 },
+    vhfResonanceMultiplier: 1.2,
+    description: 'High-apogee 80–160 km exo-atmospheric ballistic missile plunging at Mach 8.5.',
+  },
 };
 
 export const THREAT_PRESET_LIST: readonly ThreatProfile[] = [
@@ -108,4 +148,6 @@ export const THREAT_PRESET_LIST: readonly ThreatProfile[] = [
   THREAT_PRESETS.fighter_4_5,
   THREAT_PRESETS.owa_drone,
   THREAT_PRESETS.sead_arm,
+  THREAT_PRESETS.srbm_quasi,
+  THREAT_PRESETS.mrbm_ballistic,
 ];

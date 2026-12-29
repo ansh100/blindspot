@@ -1,5 +1,10 @@
 import { Marker, type GeoJSONSource, type Map as MapLibreMap } from 'maplibre-gl';
-import { computeRouteLengthMeters, haversineDistanceMeters, initialBearingDeg } from '../physics';
+import {
+  computeRouteLengthMeters,
+  haversineDistanceMeters,
+  initialBearingDeg,
+  sampleTrajectoryAtTime,
+} from '../physics';
 import type {
   AttackAxis,
   GeoPoint,
@@ -274,6 +279,58 @@ export function interpolateSampleAtProgress(
       lng: s0.position.lng + (s1.position.lng - s0.position.lng) * t,
     },
     headingDeg: s0.headingDeg,
+    altitudeMsl: s0.targetAltitudeMsl + (s1.targetAltitudeMsl - s0.targetAltitudeMsl) * t,
+    terrainM: s0.terrainElevationM + (s1.terrainElevationM - s0.terrainElevationM) * t,
+  };
+}
+
+/**
+ * Pure time-indexed sample interpolation along `samples` (used for variable-speed ballistic
+ * and quasi-ballistic trajectories so live playback stays 1:1 synchronized with SAM flyouts).
+ */
+export function interpolateSampleAtTime(
+  samples: readonly PathSample[],
+  timeSec: number,
+): {
+  readonly sample: PathSample;
+  readonly position: GeoPoint;
+  readonly headingDeg: number;
+  readonly altitudeMsl: number;
+  readonly terrainM: number;
+} | null {
+  const n = samples.length;
+  if (n === 0) return null;
+  if (n === 1) {
+    const s0 = samples[0]!;
+    return {
+      sample: s0,
+      position: s0.position,
+      headingDeg: s0.headingDeg,
+      altitudeMsl: s0.targetAltitudeMsl,
+      terrainM: s0.terrainElevationM,
+    };
+  }
+  const first = samples[0]!;
+  const last = samples[n - 1]!;
+  const clampedT = Math.min(last.timeSec, Math.max(first.timeSec, Number.isFinite(timeSec) ? timeSec : 0));
+  let lo = 0;
+  let hi = n - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((samples[mid]?.timeSec ?? 0) <= clampedT) lo = mid;
+    else hi = mid;
+  }
+  const s0 = samples[lo]!;
+  const s1 = samples[hi]!;
+  const span = Math.max(1e-6, s1.timeSec - s0.timeSec);
+  const t = Math.min(1, Math.max(0, (clampedT - s0.timeSec) / span));
+  return {
+    sample: t < 0.5 ? s0 : s1,
+    position: {
+      lat: s0.position.lat + (s1.position.lat - s0.position.lat) * t,
+      lng: s0.position.lng + (s1.position.lng - s0.position.lng) * t,
+    },
+    headingDeg: t < 0.5 ? s0.headingDeg : s1.headingDeg,
     altitudeMsl: s0.targetAltitudeMsl + (s1.targetAltitudeMsl - s0.targetAltitudeMsl) * t,
     terrainM: s0.terrainElevationM + (s1.terrainElevationM - s0.terrainElevationM) * t,
   };
@@ -844,12 +901,22 @@ export class PathLayer {
         continue;
       }
 
-      // Strictly on-path geodesic interpolation along multi-segment polyline
-      const frac = Math.min(1, Math.max(0, (currentTimeSec - payload.launchTimeSec) / duration));
-      const sample = interpolatePolylineWithBearing(payload.waypoints, frac * totalLenM);
-      if (sample) {
-        entry.marker.setLngLat([sample.position.lng, sample.position.lat]);
-        entry.iconWrap.style.transform = `rotate(${sample.bearingDeg.toFixed(1)}deg)`;
+      // Strictly on-path interpolation: time-indexed for variable-speed ballistic profiles,
+      // uniform arc-length geodesic for constant-speed aerodynamic threats.
+      const relTimeSec = Math.max(0, currentTimeSec - payload.launchTimeSec);
+      if (payload.trajectorySamples && payload.trajectorySamples.length >= 2) {
+        const bPt = sampleTrajectoryAtTime(payload.trajectorySamples, relTimeSec);
+        if (bPt) {
+          entry.marker.setLngLat([bPt.position.lng, bPt.position.lat]);
+          entry.iconWrap.style.transform = `rotate(${bPt.headingDeg.toFixed(1)}deg)`;
+        }
+      } else {
+        const frac = Math.min(1, Math.max(0, relTimeSec / duration));
+        const sample = interpolatePolylineWithBearing(payload.waypoints, frac * totalLenM);
+        if (sample) {
+          entry.marker.setLngLat([sample.position.lng, sample.position.lat]);
+          entry.iconWrap.style.transform = `rotate(${sample.bearingDeg.toFixed(1)}deg)`;
+        }
       }
       entry.root.dataset['state'] = 'airborne';
       if (burst) burst.root.dataset['visible'] = 'false';
@@ -1072,10 +1139,16 @@ export class PathLayer {
     const destroyedAt = this.analysis?.threatDestroyedTimeSec ?? null;
     const currentTimeSec = this.progress * totalDur;
     const isDestroyedNow = destroyedAt !== null && totalDur > 0 && currentTimeSec >= destroyedAt;
+    const isBallistic =
+      this.analysis?.flightProfile === 'ballistic' ||
+      this.analysis?.flightProfile === 'quasi_ballistic';
+    const effectiveTimeSec = isDestroyedNow ? destroyedAt : currentTimeSec;
     const effectiveProgress =
       isDestroyedNow && totalDur > 0 ? Math.min(1, destroyedAt / totalDur) : this.progress;
 
-    const interp = interpolateSampleAtProgress(samples, effectiveProgress);
+    const interp = isBallistic
+      ? interpolateSampleAtTime(samples, effectiveTimeSec)
+      : interpolateSampleAtProgress(samples, effectiveProgress);
     if (!interp) {
       if (this.threatMarker) {
         this.threatMarker.remove();
@@ -1106,7 +1179,11 @@ export class PathLayer {
           : interp.sample.state === 'detected'
             ? 'DETECT'
             : 'MASKED';
-      this.threatBadgeEl.textContent = `${stateTag} · ${Math.round(interp.altitudeMsl).toLocaleString()}m`;
+      const altText =
+        interp.altitudeMsl >= 10_000
+          ? `${(interp.altitudeMsl / 1000).toFixed(1)}km`
+          : `${Math.round(interp.altitudeMsl).toLocaleString()}m`;
+      this.threatBadgeEl.textContent = `${stateTag} · ${altText}`;
     }
   }
 

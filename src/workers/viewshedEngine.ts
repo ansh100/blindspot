@@ -72,6 +72,12 @@ const QUALITY_PROFILES: Readonly<Record<ViewshedQuality, QualityProfile>> = {
 
 const MAX_POLAR_CACHE_ENTRIES = 64;
 const MAX_CANCELLED_IDS_TRACKED = 128;
+/**
+ * Cap terrain DEM tile-fetch radius for ultra-long-range BMD radars (600–900 km)
+ * so mobile Safari never fetches hundreds of tiles; beyond 280 km from ground level
+ * 4/3-Earth curvature already masks low terrain ridges.
+ */
+const MAX_TERRAIN_TILE_FETCH_KM = 280;
 
 const EMPTY_CORNERS: OverlayCorners = [
   [0, 0],
@@ -112,6 +118,7 @@ function buildPolarCacheKey(
     radar.sectorAzimuthDeg,
     radar.radarBand,
     radar.maxElevationDeg,
+    radar.minInterceptAltMeters ?? 0,
     target.altitudeMeters,
     target.altitudeReference,
     target.rcsM2,
@@ -171,7 +178,7 @@ function collectRequiredTiles(
 
   for (const radar of radars) {
     const rangeKm = effectiveStaticRadarRangeKm(radar, target, atmosphere, threat);
-    const rangeM = rangeKm * 1000;
+    const rangeM = Math.min(rangeKm, MAX_TERRAIN_TILE_FETCH_KM) * 1000;
     if (rangeM <= 0) {
       continue;
     }

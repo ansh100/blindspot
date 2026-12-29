@@ -1,5 +1,5 @@
 import { THREAT_PRESET_LIST, THREAT_PRESETS } from '../data';
-import { interpolateSampleAtProgress } from '../map/pathLayer';
+import { interpolateSampleAtProgress, interpolateSampleAtTime } from '../map/pathLayer';
 import {
   getActiveAxisWaypoints,
   isMultiPayloadSalvoActive,
@@ -442,9 +442,12 @@ export class AttackPanel {
     // 4. Threat Profile Selector
     const threatBox = document.createElement('div');
     threatBox.className = 'space-y-1.5';
+    const threatHeader = document.createElement('div');
+    threatHeader.className = 'flex items-center gap-1';
     const threatLabel = document.createElement('div');
     threatLabel.className = 'text-[11px] font-semibold uppercase tracking-wider text-slate-300';
     threatLabel.textContent = 'Threat Profile (Syncs Altitude & RCS)';
+    threatHeader.append(threatLabel, createHelpButton('ballistic_trajectory', this.scope));
 
     const threatGrid = document.createElement('div');
     threatGrid.className = 'grid grid-cols-2 gap-1.5';
@@ -460,12 +463,18 @@ export class AttackPanel {
       nameEl.textContent = threat.name;
       const specEl = document.createElement('div');
       specEl.className = 'font-mono-tabular text-[10px] opacity-80 truncate';
-      specEl.textContent = `${threat.speedKmh} km/h · ${threat.defaultRcsM2} m²`;
+      const machVal = (threat.speedKmh / 1224).toFixed(1);
+      specEl.textContent =
+        threat.flightProfile === 'ballistic'
+          ? `Mach ${machVal} · Ballistic`
+          : threat.flightProfile === 'quasi_ballistic'
+            ? `Mach ${machVal} · Quasi-BMD`
+            : `${threat.speedKmh} km/h · ${threat.defaultRcsM2} m²`;
       btn.append(nameEl, specEl);
       this.threatBtns.set(threat.id, btn);
       threatGrid.append(btn);
     }
-    threatBox.append(threatLabel, threatGrid);
+    threatBox.append(threatHeader, threatGrid);
 
     section.append(verdictCard, playBox, salvoBox, routeBox, axesBox, threatBox);
     frag.append(section);
@@ -537,7 +546,15 @@ export class AttackPanel {
     }
 
     const samples = state.pathAnalysis?.samples ?? [];
-    const interp = interpolateSampleAtProgress(samples, state.playbackProgress);
+    const isBallistic =
+      state.pathAnalysis?.flightProfile === 'ballistic' ||
+      state.pathAnalysis?.flightProfile === 'quasi_ballistic';
+    const interp = isBallistic
+      ? interpolateSampleAtTime(
+          samples,
+          state.playbackProgress * (state.pathAnalysis?.totalDurationSec ?? 0),
+        )
+      : interpolateSampleAtProgress(samples, state.playbackProgress);
     if (!interp) {
       this.cursorStatusEl.textContent = state.pathComputing ? 'ANALYZING…' : 'READY';
       this.cursorStatusEl.className =
@@ -565,7 +582,12 @@ export class AttackPanel {
         'font-mono-tabular text-[10px] font-semibold px-2 py-0.5 rounded-md bg-sky-500/18 text-sky-200 border border-sky-400/40';
     }
 
-    this.cursorTelemetryEl.textContent = `${s.distanceKm.toFixed(1)} km · T+${formatDuration(s.timeSec)} · ${Math.round(interp.altitudeMsl).toLocaleString()}m MSL`;
+    const altStr =
+      interp.altitudeMsl >= 10_000
+        ? `${(interp.altitudeMsl / 1000).toFixed(1)}km MSL`
+        : `${Math.round(interp.altitudeMsl).toLocaleString()}m MSL`;
+    const phaseSuffix = s.flightPhase ? ` · ${s.flightPhase.toUpperCase()}` : '';
+    this.cursorTelemetryEl.textContent = `${s.distanceKm.toFixed(1)} km · T+${formatDuration(s.timeSec)} · ${altStr}${phaseSuffix}`;
   }
 
   private patch(state: ScenarioState): void {
@@ -688,7 +710,10 @@ export class AttackPanel {
       const activeAx = state.attackAxes.find((a) => a.id === state.activeAxisId);
       const axPrefix = state.attackAxes.length > 1 && activeAx ? `${activeAx.label} · ` : '';
       if (analysis && analysis.totalDistanceKm > 0) {
-        this.routeMetaEl.textContent = `${axPrefix}${activeWps.length} WPT · ${analysis.totalDistanceKm.toFixed(0)} km · ${formatDuration(analysis.totalDurationSec)} (${threat.shortName})`;
+        const bmdSuffix = analysis.apogeeMetersMsl
+          ? ` · Apogee ${Math.round(analysis.apogeeMetersMsl / 1000)}km`
+          : '';
+        this.routeMetaEl.textContent = `${axPrefix}${activeWps.length} WPT · ${analysis.totalDistanceKm.toFixed(0)} km · ${formatDuration(analysis.totalDurationSec)}${bmdSuffix} (${threat.shortName})`;
       } else {
         this.routeMetaEl.textContent = `${axPrefix}${activeWps.length} WPT`;
       }

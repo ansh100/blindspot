@@ -203,6 +203,7 @@ export class RadarPanel {
       listTitle,
       createHelpButton('radar_bands', this.scope),
       createHelpButton('cone_of_silence', this.scope),
+      createHelpButton('bmd_upper_tier', this.scope),
     );
     this.activeCountEl = document.createElement('span');
     this.activeCountEl.className = 'font-mono-tabular text-[11px] text-emerald-400';
@@ -403,6 +404,14 @@ export class RadarPanel {
 
       const formatPresetSpec = (preset: (typeof allowedPresets)[number]): string => {
         const bandTag = preset.radarBand.toUpperCase();
+        const minAltKm = Math.round((preset.minInterceptAltMeters ?? 0) / 1000);
+        const maxAltKm = Math.round(preset.maxCeilingMeters / 1000);
+        if (preset.bmdCapable === 'upper_exo') {
+          return `${minAltKm}–${maxAltKm}k EXO · ${preset.engagementRangeKm}km`;
+        }
+        if (preset.bmdCapable === 'upper_endo') {
+          return `${minAltKm}–${maxAltKm}k ENDO · ${preset.engagementRangeKm}km`;
+        }
         return preset.category === 'c2'
           ? `${preset.datalinkRangeKm ?? 280}km · C2 Relay`
           : preset.category === 'ewr'
@@ -1077,6 +1086,16 @@ export class RadarPanel {
       const tags: string[] = isC2
         ? ['C2 RELAY']
         : [radar.radarBand === 'vhf' ? 'VHF' : `${radar.radarBand.toUpperCase()}-Band`];
+      const presetObj = RADAR_PRESETS[radar.presetId];
+      const minAltKm = Math.round((radar.minInterceptAltMeters ?? presetObj.minInterceptAltMeters ?? 0) / 1000);
+      const maxAltKm = Math.round(presetObj.maxCeilingMeters / 1000);
+      if (presetObj.bmdCapable === 'upper_exo') {
+        tags.push(`EXO ${minAltKm}–${maxAltKm}km`);
+      } else if (presetObj.bmdCapable === 'upper_endo') {
+        tags.push(`ENDO ${minAltKm}–${maxAltKm}km`);
+      } else if (presetObj.bmdCapable === 'terminal') {
+        tags.push('BMD TERM');
+      }
       if (!factionAllowed) {
         tags.push('OUT OF FACTION');
       }

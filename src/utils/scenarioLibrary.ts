@@ -369,6 +369,54 @@ export function buildStarterStudies(): readonly SavedScenarioRecord[] {
     secondaryAxes: [{ id: 'axis-2', label: 'Axis 2 (Kursk)', waypoints: kyivAx2 }],
   });
 
+  // 6. Delhi NCR 2-Tier BMD vs. Ballistic Salvo (Swordfish LRTR + AD-2 + AD-1 + S-400 + IACCS C2)
+  const delhi = DEFENDED_TARGET_MAP['hq_wac_delhi']!;
+  const bmdBearing = 295; // WNW MRBM launch corridor (~380 km -> ~160 km apogee)
+  const delhiBmdRoute: readonly GeoPoint[] = [
+    destinationPoint(delhi.position, bmdBearing, 380_000),
+    destinationPoint(delhi.position, bmdBearing, 190_000),
+    delhi.position,
+  ];
+  const study6Compact = encodeScenarioToCompact({
+    hotspotId: 'delhi_ncr',
+    customTitle: 'Delhi NCR 2-Tier BMD vs. Ballistic Salvo',
+    camera: {
+      center: { lat: 29.15, lng: 75.65 },
+      zoom: 6.4,
+      pitch: 0,
+      bearing: 0,
+      is3D: false,
+    },
+    showBrochure: true,
+    networkedIaccs: true,
+    atmosphere: 'standard',
+    target: {
+      altitudeMeters: THREAT_PRESETS.mrbm_ballistic.defaultAltitudeMeters,
+      altitudeReference: THREAT_PRESETS.mrbm_ballistic.defaultAltitudeReference,
+      rcsM2: THREAT_PRESETS.mrbm_ballistic.defaultRcsM2,
+      rcsPresetId: THREAT_PRESETS.mrbm_ballistic.defaultRcsPresetId,
+    },
+    radars: [
+      createRadarFromPreset('swordfish_lrtr', destinationPoint(delhi.position, 290, 40_000), 'st6-lrtr', {
+        label: 'Swordfish LRTR NCR',
+      }),
+      createRadarFromPreset('bmd_ad2', destinationPoint(delhi.position, 325, 22_000), 'st6-ad2', {
+        label: 'AD-2 Exo-BMD Delhi',
+      }),
+      createRadarFromPreset('bmd_ad1', destinationPoint(delhi.position, 255, 14_000), 'st6-ad1', {
+        label: 'AD-1 Endo-BMD Delhi',
+      }),
+      createRadarFromPreset('s400', destinationPoint(delhi.position, 115, 10_000), 'st6-s400', {
+        label: 'S-400 Terminal NCR',
+      }),
+      createRadarFromPreset('iaccs_c2', destinationPoint(delhi.position, 165, 15_000), 'st6-c2', {
+        label: 'IACCS BMD C2',
+      }),
+    ],
+    threatId: 'mrbm_ballistic',
+    waypoints: delhiBmdRoute,
+  });
+
   return [
     {
       id: 'starter-ladakh-masking',
@@ -429,6 +477,18 @@ export function buildStarterStudies(): readonly SavedScenarioRecord[] {
       defendedTargetId: 'kyiv_metro',
       compact: study5Compact,
       simOverrides: { raidSize: 8, decoyCount: 2, seadArmCount: 0, totWindowSec: 12, doctrine: 'shoot_shoot_look' },
+    },
+    {
+      id: 'starter-delhi-bmd',
+      title: 'Delhi NCR 2-Tier BMD vs. Ballistic Salvo',
+      notes: 'Swordfish LRTR, AD-2 Exo-BMD, AD-1 Endo-BMD, S-400 & IACCS C2 intercepting a Mach 8.5 MRBM ballistic arc.',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+      builtIn: true,
+      badge: 'Starter · Upper-Tier BMD',
+      defendedTargetId: 'hq_wac_delhi',
+      compact: study6Compact,
+      simOverrides: { raidSize: 4, decoyCount: 0, seadArmCount: 0, doctrine: 'shoot_shoot_look' },
     },
   ];
 }

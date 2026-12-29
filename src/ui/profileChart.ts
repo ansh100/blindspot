@@ -26,6 +26,7 @@ export class ProfileChart {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly titleMetaEl: HTMLElement;
+  private readonly apogeeBadgeEl: HTMLElement;
   private readonly verdictPillEl: HTMLElement;
   private readonly resizeObserver: ResizeObserver;
   private readonly callbacks: ProfileChartCallbacks;
@@ -76,10 +77,16 @@ export class ProfileChart {
     this.verdictPillEl.className =
       'font-mono-tabular text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 truncate';
 
+    this.apogeeBadgeEl = document.createElement('span');
+    this.apogeeBadgeEl.id = 'profile-apogee-badge';
+    this.apogeeBadgeEl.hidden = true;
+    this.apogeeBadgeEl.className =
+      'font-mono-tabular text-[10px] font-semibold px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 border border-violet-400/45 shrink-0';
+
     this.titleMetaEl = document.createElement('span');
     this.titleMetaEl.className = 'hidden sm:inline font-mono-tabular text-[10px] text-slate-400 truncate';
 
-    leftMeta.append(title, this.verdictPillEl, this.titleMetaEl);
+    leftMeta.append(title, this.verdictPillEl, this.apogeeBadgeEl, this.titleMetaEl);
 
     const closeBtn = document.createElement('button');
     closeBtn.id = 'profile-close-btn';
@@ -201,6 +208,17 @@ export class ProfileChart {
             ? 'font-mono-tabular text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 truncate'
             : 'font-mono-tabular text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-200 truncate';
       const demTag = analysis?.routeDemZoom ? `DEM z${analysis.routeDemZoom} · ` : '';
+      const isBallistic =
+        analysis?.flightProfile === 'ballistic' || analysis?.flightProfile === 'quasi_ballistic';
+      if (isBallistic && analysis?.apogeeMetersMsl) {
+        const apogeeKm = Math.round(analysis.apogeeMetersMsl / 1000);
+        const mach = ((analysis.peakReentrySpeedMps ?? 0) / 340).toFixed(1);
+        this.apogeeBadgeEl.hidden = false;
+        this.apogeeBadgeEl.textContent = `▲ APOGEE ${apogeeKm} km · M${mach}`;
+      } else {
+        this.apogeeBadgeEl.hidden = true;
+        this.apogeeBadgeEl.textContent = '';
+      }
       this.titleMetaEl.textContent = `${demTag}${analysis?.totalDistanceKm.toFixed(0) ?? 0} km · drag chart to scrub`;
     } else {
       this.togglePillEl.innerHTML =
@@ -208,6 +226,8 @@ export class ProfileChart {
       this.verdictPillEl.textContent = 'NO ROUTE';
       this.verdictPillEl.className =
         'font-mono-tabular text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-slate-400';
+      this.apogeeBadgeEl.hidden = true;
+      this.apogeeBadgeEl.textContent = '';
       this.titleMetaEl.textContent = '';
     }
 
@@ -277,19 +297,32 @@ export class ProfileChart {
       }
     }
 
-    const yMin = Math.min(0, Math.floor((minElev - 150) / 500) * 500);
-    const baseYMax = Math.max(
-      yMin + 1000,
-      threatAndTerrainMax + Math.max(300, (threatAndTerrainMax - yMin) * 0.18),
-    );
-    const yMaxWithLoftCap =
-      maxLoftApex > baseYMax
-        ? Math.min(
-            maxLoftApex + 400,
-            Math.max(baseYMax * 1.6, threatAndTerrainMax + 6000),
-          )
-        : baseYMax;
-    const yMax = Math.ceil(yMaxWithLoftCap / 500) * 500;
+    const isBallistic =
+      this.analysis.flightProfile === 'ballistic' ||
+      this.analysis.flightProfile === 'quasi_ballistic' ||
+      (this.analysis.apogeeMetersMsl ?? 0) > 22_000;
+
+    let yMin: number;
+    let yMax: number;
+    if (isBallistic) {
+      yMin = 0;
+      const peakM = Math.max(threatAndTerrainMax, this.analysis.apogeeMetersMsl ?? 0, maxLoftApex);
+      yMax = Math.max(60_000, Math.ceil((peakM * 1.18) / 20_000) * 20_000);
+    } else {
+      yMin = Math.min(0, Math.floor((minElev - 150) / 500) * 500);
+      const baseYMax = Math.max(
+        yMin + 1000,
+        threatAndTerrainMax + Math.max(300, (threatAndTerrainMax - yMin) * 0.18),
+      );
+      const yMaxWithLoftCap =
+        maxLoftApex > baseYMax
+          ? Math.min(
+              maxLoftApex + 400,
+              Math.max(baseYMax * 1.6, threatAndTerrainMax + 6000),
+            )
+          : baseYMax;
+      yMax = Math.ceil(yMaxWithLoftCap / 500) * 500;
+    }
     const totalDistKm = Math.max(0.001, this.analysis.totalDistanceKm);
     const currentTimeSec =
       Math.min(1, Math.max(0, this.progress)) * this.analysis.totalDurationSec;
@@ -297,6 +330,38 @@ export class ProfileChart {
     const xOf = (distKm: number): number => PAD_LEFT + (distKm / totalDistKm) * plotW;
     const yOf = (elevM: number): number =>
       PAD_TOP + plotH - ((elevM - yMin) / Math.max(1, yMax - yMin)) * plotH;
+
+    // Shaded Upper-Tier Exo/Endo BMD Band (15 km – 150 km) when ballistic scale is active
+    if (isBallistic) {
+      const bandTopY = yOf(Math.min(yMax, 150_000));
+      const bandBotY = yOf(Math.min(yMax, 15_000));
+      if (bandBotY > bandTopY) {
+        ctx.fillStyle = 'rgba(139, 92, 246, 0.09)';
+        ctx.fillRect(PAD_LEFT, bandTopY, plotW, bandBotY - bandTopY);
+      }
+      ctx.save();
+      ctx.strokeStyle = 'rgba(167, 139, 250, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.font = '600 8.5px "JetBrains Mono", monospace';
+      ctx.fillStyle = 'rgba(196, 181, 253, 0.72)';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'bottom';
+      for (const floor of [
+        { altM: 15_000, lbl: '15km ENDO BMD' },
+        { altM: 40_000, lbl: '40km EXO BMD' },
+      ]) {
+        if (floor.altM < yMax * 0.92) {
+          const fy = yOf(floor.altM);
+          ctx.beginPath();
+          ctx.moveTo(PAD_LEFT, fy);
+          ctx.lineTo(PAD_LEFT + plotW, fy);
+          ctx.stroke();
+          ctx.fillText(floor.lbl, PAD_LEFT + plotW - 4, fy - 2);
+        }
+      }
+      ctx.restore();
+    }
 
     // Horizontal gridlines & Y elevation labels
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
@@ -306,7 +371,7 @@ export class ProfileChart {
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
 
-    const yTicks = 3;
+    const yTicks = isBallistic ? 4 : 3;
     for (let i = 0; i <= yTicks; i++) {
       const val = yMin + (i / yTicks) * (yMax - yMin);
       const y = yOf(val);
@@ -314,7 +379,12 @@ export class ProfileChart {
       ctx.moveTo(PAD_LEFT, y);
       ctx.lineTo(PAD_LEFT + plotW, y);
       ctx.stroke();
-      const label = val >= 1000 ? `${(val / 1000).toFixed(1)}k` : `${Math.round(val)}m`;
+      const label =
+        yMax >= 30_000
+          ? `${Math.round(val / 1000)}km`
+          : val >= 1000
+            ? `${(val / 1000).toFixed(1)}k`
+            : `${Math.round(val)}m`;
       ctx.fillText(label, PAD_LEFT - 6, y);
     }
 
@@ -505,6 +575,37 @@ export class ProfileChart {
 
     ctx.restore();
 
+    // Ballistic Apogee peak callout badge directly above the crest
+    if (isBallistic && samples.length >= 2) {
+      let peakSample = samples[0]!;
+      for (const s of samples) {
+        if (s.targetAltitudeMsl > peakSample.targetAltitudeMsl) {
+          peakSample = s;
+        }
+      }
+      const apogeeKm = Math.round(peakSample.targetAltitudeMsl / 1000);
+      const apLabel = `▲ APOGEE ${apogeeKm} km`;
+      ctx.save();
+      ctx.font = '600 9px "JetBrains Mono", monospace';
+      const w = ctx.measureText(apLabel).width + 8;
+      const px = xOf(peakSample.distanceKm);
+      const py = yOf(peakSample.targetAltitudeMsl);
+      const bx = Math.min(PAD_LEFT + plotW - w - 2, Math.max(PAD_LEFT + 2, px - w / 2));
+      const by = Math.max(PAD_TOP + 2, py - 18);
+      ctx.fillStyle = 'rgba(76, 29, 149, 0.88)';
+      ctx.strokeStyle = 'rgba(167, 139, 250, 0.8)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, w, 14, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#ede9fe';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(apLabel, bx + 4, by + 7);
+      ctx.restore();
+    }
+
     // Clipped extreme-loft peak badges pinned cleanly at top border (LOFT XX.X km)
     for (const loft of loftCallouts.slice(0, 2)) {
       ctx.save();
@@ -574,10 +675,19 @@ export class ProfileChart {
       );
     }
 
-    // Live interactive scrubber cursor
+    // Live interactive scrubber cursor (time-indexed for variable-speed ballistic profiles)
     const clampedP = Math.min(1, Math.max(0, this.progress));
-    const cursorIdx = Math.min(samples.length - 1, Math.round(clampedP * (samples.length - 1)));
-    const cursorSample = samples[cursorIdx];
+    let cursorSample = samples[Math.min(samples.length - 1, Math.round(clampedP * (samples.length - 1)))];
+    if (isBallistic && samples.length >= 2) {
+      let lo = 0;
+      let hi = samples.length - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if ((samples[mid]?.timeSec ?? 0) <= currentTimeSec) lo = mid;
+        else hi = mid;
+      }
+      cursorSample = samples[lo];
+    }
     if (cursorSample) {
       const cx = xOf(cursorSample.distanceKm);
       const cy = yOf(cursorSample.targetAltitudeMsl);
