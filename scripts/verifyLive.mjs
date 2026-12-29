@@ -638,8 +638,10 @@ async function main() {
           `Mobile Physics modal horizontal overflow: ${infoOverflow.scrollWidth} > ${infoOverflow.innerWidth}`,
         );
         assert(
-          infoOverflow.text.includes('BLINDSPOT V2.0') && infoOverflow.text.includes('Bullington'),
-          'Expected V2.0 Physics modal sections on mobile',
+          infoOverflow.text.includes('BLINDSPOT V2.1') &&
+            infoOverflow.text.includes('Bullington') &&
+            infoOverflow.text.includes('Faction-Locked'),
+          'Expected V2.1 Physics modal sections on mobile',
         );
         await mobilePage.click('#info-modal-close-btn');
 
@@ -829,23 +831,25 @@ async function main() {
       await page.waitForSelector('#soj-jammer-marker', { state: 'visible', timeout: 15_000 });
       await page.waitForSelector('.radar-marker-dot[data-category="c2"]', { timeout: 15_000 });
 
-      // 5. Open V2.0 Physics & Methodology modal on desktop and verify all 5 V2.0 sections
+      // 5. Open V2.1 Physics & Methodology modal on desktop and verify all 7 V2.1 sections
       await page.click('#info-modal-btn');
       await page.waitForSelector('#info-modal', { state: 'visible', timeout: 10_000 });
       const infoText = (await page.locator('#info-modal').textContent()) || '';
       for (const kw of [
-        'BLINDSPOT V2.0',
+        'BLINDSPOT V2.1',
         'Bullington',
         'Pulse-Doppler',
         'Active 3D ENU Kill Chain',
         'EMCON Ambush',
         'Operations Research & Multi-Axis Workbench',
+        'Live Multi-Payload Salvo Playback',
+        'Faction-Locked IADS',
       ]) {
-        assert(infoText.includes(kw), `V2.0 Physics modal missing section keyword "${kw}"`);
+        assert(infoText.includes(kw), `V2.1 Physics modal missing section keyword "${kw}"`);
       }
       await page.click('#info-modal-close-btn');
 
-      return `2-Axis Pincer + C2 node (${routeCount} routes, c2_node+c2_datalink GeoJSON) | Library + Starter Study + V2.0 Physics Modal OK`;
+      return `2-Axis Pincer + C2 node (${routeCount} routes, c2_node+c2_datalink GeoJSON) | Library + Starter Study + V2.1 Physics Modal OK`;
     });
 
     // ── Check 10: M13A Contextual ? Popovers, Clean/Cinematic Mode & Salvo Playback ──

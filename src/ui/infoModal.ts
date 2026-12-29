@@ -1,6 +1,7 @@
 /**
- * Modal explaining BlindSpot V2.0's complete open-source physics, RF propagation,
- * active 3D ENU kill chain, EW/SEAD/C2 survivability, and Operations Research model,
+ * Modal explaining BlindSpot V2.1's complete open-source physics, RF propagation,
+ * active 3D ENU kill chain, EW/SEAD/C2 survivability, Operations Research engine,
+ * Live Multi-Payload Salvo Playback, and Global Faction-Locked IADS model,
  * plus unclassified educational disclaimer and open data attributions.
  */
 export class PhysicsInfoModal {
@@ -32,7 +33,7 @@ export class PhysicsInfoModal {
     titleWrap.className = 'space-y-0.5 min-w-0';
     const kicker = document.createElement('div');
     kicker.className = 'text-[10px] font-semibold uppercase tracking-[0.16em] text-emerald-400';
-    kicker.textContent = 'BLINDSPOT V2.0 · OPEN PHYSICS & OR ENGINE';
+    kicker.textContent = 'BLINDSPOT V2.1 · OPEN PHYSICS & OR ENGINE';
     const title = document.createElement('h2');
     title.id = 'info-modal-title';
     title.className = 'text-base font-semibold text-slate-100';
@@ -95,6 +96,18 @@ export class PhysicsInfoModal {
         body: 'Executes seeded Monte Carlo raids across 1–4 TOT-synchronized attack axes sharing SAM channels, magazines, and sector azimuths, with common-mode salvo failure caps and 8% BDA error. Includes a 360° Threat-Axis Vulnerability Rose, Terrain Gap-Filler Site Optimizer, Common Random Numbers (CRN) sensitivity sweeps (Altitude AGL, Salvo, RCS), same-seed A/B layout diffing, local Scenario Library, and CSV / JSON / RFC 7946 GeoJSON exports.',
         accent: 'text-indigo-300',
       },
+      {
+        heading: '6. Live Multi-Payload Salvo Playback & Display Modes',
+        formula: '1–12 Payloads + 0–4 Decoys · dt=0.5s 3D PN · ARH Pitbull Release · Seeded Pk',
+        body: 'Simulates deterministic 1–12 weapon + 0–4 decoy waves across 1–4 TOT-synchronized corridors against the live shared SAM battery pool. Runs high-precision dt = 0.5 s 3D ENU Proportional Navigation flyouts with on-route sub-step CPA, ARH Pitbull fire-control channel release, chronological outer-to-inner tier fallback, and Mulberry32 seeded Pk + common-mode failure rolls. Pair with Clean Map or Cinematic HUD modes for uncluttered live playback.',
+        accent: 'text-sky-300',
+      },
+      {
+        heading: '7. Global Theaters, Reversed Strikes & Faction-Locked IADS',
+        formula: '11 Theaters · 54 Sites · 22 SAM/Sensor Presets · 5 Factions · 22 ? Help Popovers',
+        body: 'Spans 11 theaters across Defending India, India → Pakistan, India → China/Tibet, Taiwan Strait, Eastern Europe, Black Sea, and Persian Gulf, with 22 radar/SAM presets across 5 operator factions (India, Pakistan, China/PLA, NATO, Russia). Strict defender faction locking prevents cross-border arsenal mismatches across placement, Quick-Deploy templates, and Gap-Filler optimization, with an optional Sandbox Unlock toggle and 22 contextual ? info popovers.',
+        accent: 'text-lime-300',
+      },
     ];
 
     for (const item of sections) {
@@ -138,7 +151,7 @@ export class PhysicsInfoModal {
       'pt-2 border-t panel-divider flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400';
     attrib.innerHTML =
       '<span>Data: <strong class="text-slate-300 font-medium">OpenFreeMap</strong> · <strong class="text-slate-300 font-medium">OpenStreetMap</strong> · <strong class="text-slate-300 font-medium">AWS Terrarium DEM</strong> · <strong class="text-slate-300 font-medium">Nominatim</strong></span>' +
-      '<span class="font-mono-tabular text-slate-500">v2.0.0 · 100% Client-Side</span>';
+      '<span class="font-mono-tabular text-slate-500">v2.1.0 · 100% Client-Side</span>';
 
     dialog.append(header, list, disclaimer, attrib);
     this.element.append(dialog);

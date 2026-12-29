@@ -65,6 +65,14 @@ async function waitForDemReady(page) {
   await page.waitForTimeout(1400);
 }
 
+async function dismissToast(page) {
+  const toastClose = page.locator('#toast-banner button[aria-label="Dismiss notification"]');
+  if (await toastClose.isVisible().catch(() => false)) {
+    await toastClose.click();
+    await page.waitForTimeout(200);
+  }
+}
+
 async function loadStarterAndGetHash(page, starterId) {
   await page.click('#open-library-btn');
   await page.waitForSelector('#library-modal:not([hidden])', { timeout: 10_000 });
@@ -76,7 +84,9 @@ async function loadStarterAndGetHash(page, starterId) {
     () => window.location.hash.startsWith('#s=') && window.location.hash.length > 20,
     { timeout: 10_000 },
   );
-  return await page.evaluate(() => window.location.hash);
+  const hash = await page.evaluate(() => window.location.hash);
+  await dismissToast(page);
+  return hash;
 }
 
 async function main() {
@@ -93,37 +103,79 @@ async function main() {
     await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
     await waitForDemReady(page);
 
-    // Extract verified #s=... hashes for all 3 built-in Starter Studies
+    // Extract verified #s=... hashes for all 5 built-in Starter Studies
     const hashes = {};
     hashes['starter-ladakh-masking'] = await loadStarterAndGetHash(page, 'starter-ladakh-masking');
     hashes['starter-arabian-sea-emcon'] = await loadStarterAndGetHash(
       page,
       'starter-arabian-sea-emcon',
     );
+    hashes['starter-eastern-europe-shield'] = await loadStarterAndGetHash(
+      page,
+      'starter-eastern-europe-shield',
+    );
     hashes['starter-chabua-pincer'] = await loadStarterAndGetHash(page, 'starter-chabua-pincer');
+    hashes['starter-india-strike-sargodha'] = await loadStarterAndGetHash(
+      page,
+      'starter-india-strike-sargodha',
+    );
 
-    // Dismiss any active toast before capturing screenshots
-    const toastClose = page.locator('#toast-banner button[aria-label="Dismiss notification"]');
-    if (await toastClose.isVisible().catch(() => false)) {
-      await toastClose.click();
-    }
-    await page.waitForTimeout(400);
-
-    // 1. Hero desktop screenshot (1440x900): Chabua 3-Tier Pincer + 2D Profile open
+    // 1. Hero desktop screenshot (1440x900):
+    //    India Strike on PAF Sargodha, Payloads = 6, Decoys = 2 (8s Stagger),
+    //    Cinematic display mode, scrubbed mid-flight (~0.62) with active SAM trails & on-route bursts.
     await page.click('#desktop-tab-attack');
-    const drawerHidden = await page.locator('#profile-drawer').isHidden();
-    if (drawerHidden) {
-      await page.click('#desktop-attack-profile-btn');
+    await page.waitForSelector('#desktop-salvo-payloads-inc', { state: 'visible', timeout: 10_000 });
+    await page.click('#desktop-salvo-spacing-staggered_8s');
+    for (let i = 0; i < 5; i++) {
+      await page.click('#desktop-salvo-payloads-inc');
     }
-    await page.waitForSelector('#profile-drawer:not([hidden])', { timeout: 10_000 });
-    await page.waitForTimeout(1500);
+    for (let i = 0; i < 2; i++) {
+      await page.click('#desktop-salvo-decoys-inc');
+    }
+    await page.waitForFunction(
+      () => {
+        const el = document.getElementById('desktop-salvo-telemetry');
+        const txt = el?.textContent || '';
+        return Boolean(el && !el.hidden && txt.includes('Intercepted') && txt.includes('SAMs Fired'));
+      },
+      { timeout: 25_000 },
+    );
+
+    // Cycle Full HUD -> Clean Map -> Cinematic
+    await page.click('#map-display-btn');
+    await page.click('#map-display-btn');
+    await page.waitForFunction(
+      () => document.getElementById('app')?.dataset?.mapDisplay === 'cinematic',
+      { timeout: 5_000 },
+    );
+
+    // Scrub into active terminal engagement (~86%) so SAM trails, Pitbull arcs, on-route bursts & incoming payloads are all live
+    await page.evaluate(() => {
+      const slider = document.getElementById('desktop-attack-scrub-slider');
+      if (slider instanceof HTMLInputElement) {
+        slider.value = '860';
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    });
+    await dismissToast(page);
+    await page.waitForTimeout(1000);
     await page.screenshot({
       path: path.join(OUT_DIR, 'hero-pincer-desktop.png'),
       type: 'png',
     });
 
-    // 2. Operations Research Workbench screenshot (1440x900): Sim tab with MC KPIs + Salvo Sweep SVG
-    await page.click('#desktop-attack-profile-btn'); // hide profile drawer so map breathes
+    // Restore Full HUD before workbench screenshot
+    await page.click('#map-display-btn');
+
+    // 2. Operations Research Workbench screenshot (1440x900):
+    //    Chabua 3-Tier IADS vs. Supersonic Pincer — Sim tab showing MC KPIs, Per-Axis breakdown & Salvo Sweep SVG
+    await page.click('#open-library-btn');
+    await page.waitForSelector('#library-modal:not([hidden])', { timeout: 10_000 });
+    await page.click('#library-load-starter-chabua-pincer');
+    await page.waitForSelector('#library-modal[hidden]', { state: 'attached', timeout: 10_000 });
+    await waitForDemReady(page);
+    await dismissToast(page);
+
     await page.click('#desktop-tab-simulate');
     await page.click('#desktop-sim-run-btn');
     await page.waitForSelector('#desktop-sim-penetration-banner', { timeout: 35_000 });
@@ -139,22 +191,22 @@ async function main() {
     await page.click('#desktop-sweep-run-btn');
     await page.waitForSelector('#desktop-sweep-svg', { state: 'visible', timeout: 35_000 });
 
-    // Scroll desktop panel cleanly to show Monte Carlo Results + Salvo Sensitivity Sweep SVG together
+    // Scroll desktop panel cleanly to show Monte Carlo Results + Per-Axis Breakdown + Salvo Sweep SVG
     await page.evaluate(() => {
       const panel = document.getElementById('desktop-panel-content');
       const sweepCard = document.getElementById('desktop-sweep-card');
       if (panel && sweepCard) {
-        panel.scrollTop = Math.max(0, sweepCard.offsetTop - 340);
+        panel.scrollTop = Math.max(0, sweepCard.offsetTop - 360);
       }
     });
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(700);
     await page.screenshot({
       path: path.join(OUT_DIR, 'workbench-sim-desktop.png'),
       type: 'png',
     });
     await desktopCtx.close();
 
-    // 3. Mobile screenshot (390x844): Chabua 3-Tier Pincer with mobile sheet at half snap
+    // 3. Mobile screenshot (390x844): India Strike on PAF Sargodha with mobile sheet at half snap
     const mobileCtx = await browser.newContext({
       viewport: { width: 390, height: 844 },
       isMobile: true,
@@ -162,13 +214,13 @@ async function main() {
       deviceScaleFactor: 2,
     });
     const mobilePage = await mobileCtx.newPage();
-    await mobilePage.goto(`${TARGET_URL}${hashes['starter-chabua-pincer']}`, {
+    await mobilePage.goto(`${TARGET_URL}${hashes['starter-india-strike-sargodha']}`, {
       waitUntil: 'domcontentloaded',
       timeout: 45_000,
     });
     await waitForDemReady(mobilePage);
     await mobilePage.click('#sheet-handle'); // collapsed -> half
-    await mobilePage.click('#mobile-tab-attack');
+    await mobilePage.click('#mobile-tab-radars');
     await mobilePage.waitForTimeout(1000);
     await mobilePage.screenshot({
       path: path.join(OUT_DIR, 'mobile-view.png'),
