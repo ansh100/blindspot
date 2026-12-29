@@ -65,6 +65,7 @@ export interface CompactScenarioV1 {
   readonly ax?: readonly CompactSecondaryAxisV1[];
   readonly tw?: number;
   readonly sb?: 0 | 1;
+  readonly t3?: 1;
   readonly t: readonly [altM: number, ref: 'a' | 'm', rcs: number];
   readonly r: readonly CompactRadarV1[];
   readonly p?: {

@@ -534,13 +534,22 @@ async function main() {
           `Expected mobile export buttons >= 44px touch targets, got ${JSON.stringify(exportHeights)}`,
         );
 
-        const simOverflow = await mobilePage.evaluate(() => ({
-          scrollWidth: document.documentElement.scrollWidth,
-          innerWidth: window.innerWidth,
-        }));
+        const simOverflow = await mobilePage.evaluate(() => {
+          const btn3d = document.getElementById('terrain-3d-btn');
+          const r3d = btn3d ? btn3d.getBoundingClientRect() : null;
+          return {
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            btn3dInViewport: Boolean(r3d && r3d.width > 0 && r3d.left >= 0 && r3d.right <= window.innerWidth + 0.5),
+          };
+        });
         assert(
           simOverflow.scrollWidth <= simOverflow.innerWidth,
           `Mobile Sim tab horizontal overflow: ${simOverflow.scrollWidth} > ${simOverflow.innerWidth}`,
+        );
+        assert(
+          simOverflow.btn3dInViewport,
+          `Mobile #terrain-3d-btn clipped outside 390px viewport: ${JSON.stringify(simOverflow)}`,
         );
 
         const sliderDrag = await mobilePage.evaluate(() => {
@@ -1246,6 +1255,83 @@ async function main() {
       await waitForSimResults(page);
 
       return `Delhi BMD Starter OK | 2D Profile ${profileInfo.apogeeText} | 4w MRBM Salvo (${bmdMarkers.length} active markers, pos=absolute) | Sim Apogee (km) + MC OK`;
+    });
+
+    // ── Check 13: True 3D Terrain Mode, Display-Mode & Share Persistence ────
+    await runCheck(13, 'True 3D Terrain Mode, Display Cycle & Share Round-Trip', async () => {
+      const page = desktopPage;
+
+      // 1. Switch to Ladakh / Leh AFS (steep Himalayan terrain)
+      await page.selectOption('#hotspot-select', 'ladakh');
+      await waitForAppReady(page);
+
+      const read3dState = (targetPage) =>
+        targetPage.evaluate(() => {
+          const app = document.getElementById('app');
+          const btn = document.getElementById('terrain-3d-btn');
+          return {
+            attr: app?.getAttribute('data-terrain-3d') || '',
+            pressed: btn?.getAttribute('aria-pressed') || '',
+            label: btn?.textContent?.trim() || '',
+          };
+        });
+
+      const init = await read3dState(page);
+      assert(
+        init.attr === 'false' && init.pressed === 'false',
+        `Expected initial 2D state, got ${JSON.stringify(init)}`,
+      );
+
+      // 2. Toggle 3D Terrain ON
+      await page.click('#terrain-3d-btn');
+      await page.waitForTimeout(700);
+      const onState = await read3dState(page);
+      assert(
+        onState.attr === 'true' && onState.pressed === 'true',
+        `Expected 3D terrain active after clicking #terrain-3d-btn, got ${JSON.stringify(onState)}`,
+      );
+
+      // 3. Cycle #map-display-btn (Full HUD -> Clean Map -> Cinematic -> Full HUD) while 3D is ON
+      for (let i = 0; i < 3; i++) {
+        await page.click('#map-display-btn');
+        await page.waitForTimeout(120);
+        const mid = await read3dState(page);
+        assert(
+          mid.attr === 'true' && mid.pressed === 'true',
+          `3D terrain dropped during display mode cycle step ${i + 1}: ${JSON.stringify(mid)}`,
+        );
+      }
+
+      // 4. Share #s=... with 3D ON and verify t3=1 restores 3D in a fresh browser context
+      await page.click('#share-scenario-btn');
+      await page.waitForFunction(() => window.location.hash.startsWith('#s='), { timeout: 10_000 });
+      const sharedUrl3d = await page.evaluate(() => window.location.href);
+
+      const ctx3d = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      try {
+        const page3d = await ctx3d.newPage();
+        attachErrorCollectors(page3d, errors, 'share-3d');
+        await page3d.goto(sharedUrl3d, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+        await waitForAppReady(page3d);
+        const restored = await read3dState(page3d);
+        assert(
+          restored.attr === 'true' && restored.pressed === 'true',
+          `Expected restored #s= link to preserve 3D terrain, got ${JSON.stringify(restored)}`,
+        );
+      } finally {
+        await ctx3d.close();
+      }
+
+      // 5. Toggle #terrain-3d-btn back to 2D
+      await page.click('#terrain-3d-btn');
+      await page.waitForTimeout(550);
+      const offState = await read3dState(page);
+      assert(
+        offState.attr === 'false' && offState.pressed === 'false',
+        `Expected 2D state after toggling #terrain-3d-btn OFF, got ${JSON.stringify(offState)}`,
+      );
+
+      return `Ladakh 3D toggle (attr=true, ${onState.label}) | Display cycle persisted | #s= t3=1 restored 3D | 2D reset OK`;
     });
   } finally {
     if (desktopContext) {

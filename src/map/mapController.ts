@@ -13,7 +13,9 @@ export const OPENFREEMAP_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/
 
 const HILLSHADE_DEM_SOURCE_ID = 'blindspot-hillshade-dem';
 const TERRAIN_DEM_SOURCE_ID = 'blindspot-terrain-dem';
-const HILLSHADE_LAYER_ID = 'blindspot-hillshade-layer';
+const HILLSHADE_LAYER_ID = 'blindspot-3d-hillshade';
+const TERRAIN_EXAGGERATION = 1.4;
+const TERRAIN_3D_PITCH = 56;
 
 let workerConfigured = false;
 
@@ -57,7 +59,7 @@ export class MapController {
       bearing: initialCamera?.bearing ?? 0,
       minZoom: 2,
       maxZoom: 16,
-      maxPitch: 75,
+      maxPitch: 68,
       canvasContextAttributes: {
         preserveDrawingBuffer: true,
       },
@@ -85,12 +87,14 @@ export class MapController {
     );
 
     this.onLoad(() => {
-      this.setupTerrainSources();
+      this.ensureTerrainLayers();
       this.applyDisplayModeToBasemap();
     });
 
     this.map.on('style.load', () => {
+      this.terrainSourcesReady = false;
       this.originalBasemapSymbolVisibility.clear();
+      this.ensureTerrainLayers();
       this.applyDisplayModeToBasemap();
     });
   }
@@ -124,8 +128,8 @@ export class MapController {
     }
   }
 
-  private setupTerrainSources(): void {
-    if (this.terrainSourcesReady) {
+  private ensureTerrainLayers(): void {
+    if (!this.map.isStyleLoaded() && !this.map.getStyle()) {
       return;
     }
 
@@ -137,38 +141,96 @@ export class MapController {
       maxzoom: 12,
     };
 
-    if (!this.map.getSource(HILLSHADE_DEM_SOURCE_ID)) {
-      this.map.addSource(HILLSHADE_DEM_SOURCE_ID, demConfig);
-    }
-    if (!this.map.getSource(TERRAIN_DEM_SOURCE_ID)) {
-      this.map.addSource(TERRAIN_DEM_SOURCE_ID, demConfig);
-    }
+    try {
+      if (!this.map.getSource(HILLSHADE_DEM_SOURCE_ID)) {
+        this.map.addSource(HILLSHADE_DEM_SOURCE_ID, demConfig);
+      }
+      if (!this.map.getSource(TERRAIN_DEM_SOURCE_ID)) {
+        this.map.addSource(TERRAIN_DEM_SOURCE_ID, demConfig);
+      }
 
-    if (!this.map.getLayer(HILLSHADE_LAYER_ID)) {
-      const style = this.map.getStyle();
-      const beforeLayerId = style.layers.find(
-        (layer) => layer.type === 'line' || layer.type === 'symbol',
-      )?.id;
+      if (!this.map.getLayer(HILLSHADE_LAYER_ID)) {
+        const style = this.map.getStyle();
+        const layers = Array.isArray(style?.layers) ? style.layers : [];
+        // Insert strictly below every blindspot-* overlay (viewshed, brochure, C2, routes) and basemap lines/symbols
+        const beforeLayerId = layers.find(
+          (layer) =>
+            layer.id.startsWith('blindspot-') ||
+            layer.type === 'line' ||
+            layer.type === 'symbol',
+        )?.id;
 
-      this.map.addLayer(
-        {
-          id: HILLSHADE_LAYER_ID,
-          type: 'hillshade',
-          source: HILLSHADE_DEM_SOURCE_ID,
-          paint: {
-            'hillshade-shadow-color': '#020617',
-            'hillshade-highlight-color': '#475569',
-            'hillshade-accent-color': '#0f172a',
-            'hillshade-exaggeration': 0.48,
+        this.map.addLayer(
+          {
+            id: HILLSHADE_LAYER_ID,
+            type: 'hillshade',
+            source: HILLSHADE_DEM_SOURCE_ID,
+            layout: {
+              visibility: this.terrain3d ? 'visible' : 'none',
+            },
+            paint: {
+              'hillshade-shadow-color': '#020617',
+              'hillshade-highlight-color': '#64748b',
+              'hillshade-accent-color': '#0f172a',
+              'hillshade-exaggeration': 0.28,
+            },
           },
-        },
-        beforeLayerId,
-      );
+          beforeLayerId,
+        );
+      }
+
+      this.terrainSourcesReady = true;
+      this.applyTerrainToStyle();
+    } catch {
+      // Software-WebGL or partial style load fallback: remain safely in 2D without throwing
+      this.terrain3d = false;
+    }
+  }
+
+  private applyTerrainToStyle(): void {
+    if (!this.terrainSourcesReady) {
+      return;
+    }
+    try {
+      if (this.map.getLayer(HILLSHADE_LAYER_ID)) {
+        this.map.setLayoutProperty(
+          HILLSHADE_LAYER_ID,
+          'visibility',
+          this.terrain3d ? 'visible' : 'none',
+        );
+      }
+    } catch {
+      // Ignore layout updates if style is mid-transition
     }
 
-    this.terrainSourcesReady = true;
-    if (this.terrain3d) {
-      this.map.setTerrain({ source: TERRAIN_DEM_SOURCE_ID, exaggeration: 1.5 });
+    try {
+      this.map.setTerrain(
+        this.terrain3d
+          ? { source: TERRAIN_DEM_SOURCE_ID, exaggeration: TERRAIN_EXAGGERATION }
+          : null,
+      );
+    } catch {
+      this.terrain3d = false;
+    }
+
+    try {
+      if (typeof this.map.setSky === 'function') {
+        if (this.terrain3d) {
+          this.map.setSky({
+            'sky-color': '#0b1220',
+            'horizon-color': '#1e293b',
+            'sky-horizon-blend': 0.5,
+          });
+        } else {
+          this.map.setSky({
+            'sky-color': '#0b0f14',
+            'horizon-color': '#0b0f14',
+            'sky-horizon-blend': 0,
+          });
+        }
+      }
+    } catch {
+      // Sky rendering is optional visual polish
     }
   }
 
@@ -198,15 +260,11 @@ export class MapController {
 
   applyCameraSnapshot(camera: ScenarioCameraSnapshot): void {
     this.terrain3d = camera.is3D;
-    if (this.terrainSourcesReady) {
-      this.map.setTerrain(
-        camera.is3D ? { source: TERRAIN_DEM_SOURCE_ID, exaggeration: 1.5 } : null,
-      );
-    }
+    this.applyTerrainToStyle();
     this.map.jumpTo({
       center: [camera.center.lng, camera.center.lat],
       zoom: camera.zoom,
-      pitch: camera.pitch,
+      pitch: camera.is3D ? Math.max(camera.pitch, 35) : camera.pitch,
       bearing: camera.bearing,
     });
   }
@@ -220,25 +278,29 @@ export class MapController {
     return this.terrain3d;
   }
 
+  getPitch(): number {
+    return this.map.getPitch();
+  }
+
   setTerrain3D(enabled: boolean): void {
     this.terrain3d = enabled;
     if (!this.terrainSourcesReady) {
       return;
     }
 
-    if (enabled) {
-      this.map.setTerrain({ source: TERRAIN_DEM_SOURCE_ID, exaggeration: 1.5 });
+    this.applyTerrainToStyle();
+
+    if (this.terrain3d) {
       this.map.easeTo({
-        pitch: 55,
-        duration: 700,
+        pitch: TERRAIN_3D_PITCH,
+        duration: 600,
         essential: true,
       });
     } else {
-      this.map.setTerrain(null);
       this.map.easeTo({
         pitch: 0,
         bearing: 0,
-        duration: 500,
+        duration: 450,
         essential: true,
       });
     }
@@ -252,7 +314,7 @@ export class MapController {
     this.map.flyTo({
       center: [hotspot.camera.center[0], hotspot.camera.center[1]],
       zoom: hotspot.camera.zoom,
-      pitch: this.terrain3d ? 55 : 0,
+      pitch: this.terrain3d ? TERRAIN_3D_PITCH : 0,
       duration: 1100,
       essential: true,
     });
@@ -262,7 +324,7 @@ export class MapController {
     this.map.flyTo({
       center: [point.lng, point.lat],
       zoom: zoom ?? Math.max(this.map.getZoom(), 7.5),
-      pitch: this.terrain3d ? 55 : 0,
+      pitch: this.terrain3d ? TERRAIN_3D_PITCH : 0,
       duration: 950,
       essential: true,
     });

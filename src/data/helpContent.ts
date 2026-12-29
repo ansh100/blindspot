@@ -26,7 +26,9 @@ export type HelpTopicId =
   | 'networked_iaccs'
   | 'sead_arms'
   | 'sensitivity_sweep'
-  | 'ab_diff';
+  | 'ab_diff'
+  // Map Controls
+  | 'terrain_3d';
 
 export interface HelpTopic {
   readonly id: HelpTopicId;
@@ -227,6 +229,14 @@ export const HELP_TOPICS: Readonly<Record<HelpTopicId, HelpTopic>> = {
       'Pins your current simulation as Baseline (A) and re-runs a modified defense layout (B) on the exact same PRNG seed.',
     impact:
       'Isolates true tactical delta across Penetration %, Mission-Kill %, Interceptors, Radars Suppressed, and Cost-Exchange (Def:Off) with green = improvement.',
+  },
+  terrain_3d: {
+    id: 'terrain_3d',
+    title: 'True 3D Terrain Mode (1.4× DEM)',
+    summary:
+      'Extrudes live AWS Mapzen Terrarium DEM elevation directly inside MapLibre with subtle dark hillshade relief and a 56° tactical horizon tilt. Right-drag (desktop) or two-finger drag (mobile) to orbit and tilt.',
+    impact:
+      'Makes Himalayan ridge lines, Indus valley corridors, and mountain radar-shadow blind spots immediately intuitive in 3D while keeping viewsheds, SAM arcs, and salvo markers crisp.',
   },
 };
 

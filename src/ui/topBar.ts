@@ -1,6 +1,7 @@
 import { isHotspotId, THEATER_REGION_LABELS, THEATER_REGION_ORDER } from '../data';
 import { getAtmosphereParams } from '../physics';
 import type { AtmospherePreset, HotspotId, HotspotPreset, MapDisplayMode } from '../types';
+import { createHelpButton } from './helpPopover';
 
 export interface TopBarCallbacks {
   readonly onSelectHotspot: (hotspotId: HotspotId) => void;
@@ -217,10 +218,10 @@ export class TopBar {
     });
 
     this.terrain3dBtn = document.createElement('button');
-    this.terrain3dBtn.id = 'toggle-3d-btn';
+    this.terrain3dBtn.id = 'terrain-3d-btn';
     this.terrain3dBtn.type = 'button';
-    this.terrain3dBtn.textContent = '3D Terrain';
-    this.terrain3dBtn.title = 'Toggle 2D / 3D terrain camera';
+    this.terrain3dBtn.textContent = '2D / 3D';
+    this.terrain3dBtn.title = 'Toggle 3D Terrarium DEM terrain (1.4× relief · right-drag / two-finger tilt)';
     this.terrain3dBtn.addEventListener('click', () => {
       callbacks.onToggle3D();
     });
@@ -246,10 +247,14 @@ export class TopBar {
     this.atmospherePill.className =
       'tactical-surface pointer-events-auto font-mono-tabular flex items-center h-9 px-2.5 rounded-lg text-[10px] font-semibold shadow-lg shadow-black/40 whitespace-nowrap';
 
+    const terrain3dHelpBtn = createHelpButton('terrain_3d', 'desktop');
+    terrain3dHelpBtn.classList.add('pointer-events-auto', 'hidden', 'sm:inline-flex');
+
     if (searchToggleBtn) {
       this.controlsBar.append(
         this.brochureBtn,
         this.terrain3dBtn,
+        terrain3dHelpBtn,
         this.displayModeBtn,
         searchToggleBtn,
         this.statusPill,
@@ -259,6 +264,7 @@ export class TopBar {
       this.controlsBar.append(
         this.brochureBtn,
         this.terrain3dBtn,
+        terrain3dHelpBtn,
         this.displayModeBtn,
         this.statusPill,
         this.atmospherePill,
@@ -305,8 +311,9 @@ export class TopBar {
 
   setTerrain3DActive(active: boolean): void {
     this.terrain3dBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    this.terrain3dBtn.textContent = active ? '3D ON' : '2D / 3D';
     this.terrain3dBtn.className = active
-      ? 'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium tracking-wide transition-colors cursor-pointer text-cyan-300 border border-cyan-500/45 bg-cyan-500/12 shadow-lg shadow-black/40 whitespace-nowrap'
+      ? 'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-semibold tracking-wide transition-colors cursor-pointer text-cyan-200 border border-cyan-400/55 bg-cyan-500/18 shadow-lg shadow-black/40 whitespace-nowrap'
       : 'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium tracking-wide transition-colors cursor-pointer text-slate-300 hover:text-white hover:bg-white/8 shadow-lg shadow-black/40 whitespace-nowrap';
   }
 

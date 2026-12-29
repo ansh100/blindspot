@@ -53,6 +53,7 @@ import {
   toggleNetworkedIaccsInState,
   toggleSandboxUnlockFactionsInState,
   toggleSelfProtectionJammingInState,
+  toggleTerrain3DState,
   undoWaypointInState,
   updateRadarInState,
   updateSalvoConfigInState,
@@ -200,9 +201,14 @@ function bootstrap(): void {
     return Math.min(1, Math.max(0, elapsedSec / s.pathAnalysis.totalDurationSec));
   };
 
+  const applyTerrain3DAttr = (): void => {
+    appRoot.setAttribute('data-terrain-3d', store.getState().terrain3d ? 'true' : 'false');
+  };
+
   const applyMapDisplayMode = (): void => {
     const mode = store.getState().mapDisplayMode;
     appRoot.dataset['mapDisplay'] = mode;
+    applyTerrain3DAttr();
     mapController.setDisplayMode(mode);
     overlayLayer.setDisplayMode(mode);
     pathLayer.setDisplayMode(mode);
@@ -947,6 +953,7 @@ function bootstrap(): void {
       nextState = updateSimConfigInState(nextState, record.simOverrides);
     }
     store.setState(nextState);
+    applyTerrain3DAttr();
     mapController.applyCameraSnapshot(decodedRes.scenario.camera);
     overlayLayer.setBrochureVisible(nextState.showBrochure);
     syncMapVectors();
@@ -1069,10 +1076,12 @@ function bootstrap(): void {
         const hotspot = HOTSPOT_MAP[hotspotId];
         const prevProfileOpen = store.getState().profileOpen;
         const prevDisplayMode = store.getState().mapDisplayMode;
+        const prevTerrain3d = store.getState().terrain3d;
         store.setState({
           ...createInitialScenarioState(hotspot),
           profileOpen: prevProfileOpen,
           mapDisplayMode: prevDisplayMode,
+          terrain3d: prevTerrain3d,
         });
         mapController.flyToHotspot(hotspot);
         overlayLayer.setBrochureVisible(true);
@@ -1095,9 +1104,10 @@ function bootstrap(): void {
         overlayLayer.setBrochureVisible(nextShow);
       },
       onToggle3D: () => {
-        const next3d = !store.getState().terrain3d;
-        store.patchState({ terrain3d: next3d });
-        mapController.setTerrain3D(next3d);
+        const nextState = toggleTerrain3DState(store.getState());
+        store.setState(nextState);
+        applyTerrain3DAttr();
+        mapController.setTerrain3D(nextState.terrain3d);
       },
       onCycleMapDisplayMode: () => {
         store.setState(cycleMapDisplayModeInState(store.getState()));
@@ -1663,6 +1673,7 @@ function bootstrap(): void {
 
     const restored = createScenarioStateFromDecoded(decoded.scenario);
     store.setState(restored);
+    applyTerrain3DAttr();
     mapController.applyCameraSnapshot(decoded.scenario.camera);
     overlayLayer.setBrochureVisible(restored.showBrochure);
     syncMapVectors();

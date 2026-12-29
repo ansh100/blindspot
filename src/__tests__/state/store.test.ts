@@ -28,6 +28,7 @@ import {
   resetWaypointsToHotspotDefault,
   selectThreatPresetInState,
   switchTargetToAgl,
+  toggleTerrain3DState,
   undoWaypointInState,
   updateRadarInState,
 } from '../../state/store';
@@ -224,5 +225,17 @@ describe('attack vector route & threat preset state helpers', () => {
     const reset = resetWaypointsToHotspotDefault(afterUndo);
     expect(reset.waypoints).toHaveLength(defaultCount);
     expect(reset.waypoints[0]).toEqual(DEFAULT_HOTSPOT.sampleWaypoints[0]);
+  });
+
+  it('defaults terrain3d to false and toggles cleanly via toggleTerrain3DState', () => {
+    const initial = createInitialScenarioState(DEFAULT_HOTSPOT);
+    expect(initial.terrain3d).toBe(false);
+
+    const enabled = toggleTerrain3DState(initial);
+    expect(enabled.terrain3d).toBe(true);
+    expect(toggleTerrain3DState(enabled, true)).toBe(enabled);
+
+    const disabled = toggleTerrain3DState(enabled);
+    expect(disabled.terrain3d).toBe(false);
   });
 });

@@ -237,6 +237,7 @@ export function encodeScenarioToCompact(input: ShareableScenarioInput): CompactS
     ...(secondaryAxesEncoded.length > 0 ? { ax: secondaryAxesEncoded } : {}),
     ...(totWindowSec !== undefined ? { tw: totWindowSec } : {}),
     ...(input.sandboxUnlockFactions ? { sb: 1 as const } : {}),
+    ...(input.camera.is3D ? { t3: 1 as const } : {}),
     t: [targetAltM, targetRef, targetRcs],
     r: radars,
     p: {
@@ -392,10 +393,12 @@ export function decodeCompactScenario(parsed: unknown): DecodeUrlStateResult {
     return { kind: 'corrupted', reason: 'Unsupported payload version' };
   }
 
-  const camera = decodeCamera(parsed['c']);
-  if (!camera) {
+  const rawCamera = decodeCamera(parsed['c']);
+  if (!rawCamera) {
     return { kind: 'corrupted', reason: 'Missing or invalid camera state' };
   }
+  const camera: ScenarioCameraSnapshot =
+    parsed['t3'] === 1 && !rawCamera.is3D ? { ...rawCamera, is3D: true } : rawCamera;
 
   const target = decodeTarget(parsed['t']);
   if (!target) {

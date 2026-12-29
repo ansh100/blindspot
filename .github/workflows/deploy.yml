@@ -32,6 +32,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Purity check
+        run: npm run check:purity
+
       - name: Unit tests
         run: npm test
 

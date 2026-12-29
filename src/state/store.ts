@@ -1483,6 +1483,20 @@ export function deployOptimizedCandidateInState(
   });
 }
 
+export function toggleTerrain3DState(
+  state: ScenarioState,
+  enabled?: boolean,
+): ScenarioState {
+  const next = enabled ?? !state.terrain3d;
+  if (next === state.terrain3d) {
+    return state;
+  }
+  return {
+    ...state,
+    terrain3d: next,
+  };
+}
+
 export type StateListener = (state: ScenarioState) => void;
 
 export class ScenarioStore {

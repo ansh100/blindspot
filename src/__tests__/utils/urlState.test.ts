@@ -18,7 +18,9 @@ import {
 import type { ShareableScenarioInput } from '../../types';
 import { buildTacticalCardSummary, slugifyScenarioFilename } from '../../ui/cardExporter';
 import {
+  decodeCompactScenario,
   decodeScenarioFromHash,
+  encodeScenarioToCompact,
   encodeScenarioToHash,
   extractStateParamFromHash,
   MAX_CUSTOM_TITLE_LEN,
@@ -153,6 +155,51 @@ describe('urlState codec', () => {
     if (decoded.kind !== 'ok') return;
     expect(decoded.scenario.waypoints).toEqual([]);
     expect(decoded.scenario.customTitle).toBeNull();
+  });
+
+  it('omits t3 when terrain3d is false, emits t3=1 when true, and decodes both t3=1 and legacy c[5]', () => {
+    const base = createInitialScenarioState(DEFAULT_HOTSPOT);
+    const compact2d = encodeScenarioToCompact({
+      hotspotId: base.hotspot.id,
+      camera: { center: { lat: 34.0, lng: 78.0 }, zoom: 7.4, pitch: 0, bearing: 0, is3D: false },
+      showBrochure: true,
+      target: base.target,
+      radars: base.radars,
+      threatId: base.threatId,
+      waypoints: base.waypoints,
+    });
+    expect(compact2d.t3).toBeUndefined();
+
+    const compact3d = encodeScenarioToCompact({
+      hotspotId: base.hotspot.id,
+      camera: { center: { lat: 34.0, lng: 78.0 }, zoom: 7.4, pitch: 56, bearing: 0, is3D: true },
+      showBrochure: true,
+      target: base.target,
+      radars: base.radars,
+      threatId: base.threatId,
+      waypoints: base.waypoints,
+    });
+    expect(compact3d.t3).toBe(1);
+
+    // Decode with t3=1 even if c[5] is omitted or 0
+    const decodedT3Only = decodeCompactScenario({
+      ...compact2d,
+      t3: 1,
+    });
+    expect(decodedT3Only.kind).toBe('ok');
+    if (decodedT3Only.kind === 'ok') {
+      expect(decodedT3Only.scenario.camera.is3D).toBe(true);
+    }
+
+    // Legacy decode with c[5]=1 and no t3 key
+    const decodedLegacy = decodeCompactScenario({
+      ...compact2d,
+      c: [78.0, 34.0, 7.4, 48, 0, 1],
+    });
+    expect(decodedLegacy.kind).toBe('ok');
+    if (decodedLegacy.kind === 'ok') {
+      expect(decodedLegacy.scenario.camera.is3D).toBe(true);
+    }
   });
 
   it('returns kind=none when hash does not carry an s parameter', () => {
