@@ -634,6 +634,13 @@ export class OverlayLayer {
     }
   }
 
+  setViewshedVisible(visible: boolean): void {
+    if (!this.styleReady || !this.map.getLayer(VIEWSHED_LAYER_ID)) {
+      return;
+    }
+    this.map.setLayoutProperty(VIEWSHED_LAYER_ID, 'visibility', visible ? 'visible' : 'none');
+  }
+
   setBrochureVisible(visible: boolean): void {
     this.brochureVisible = visible;
     if (!this.styleReady || !this.map.getLayer(BROCHURE_LAYER_ID)) {

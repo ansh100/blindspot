@@ -28,7 +28,9 @@ export type HelpTopicId =
   | 'sensitivity_sweep'
   | 'ab_diff'
   // Map Controls
-  | 'terrain_3d';
+  | 'terrain_3d'
+  | 'strategic_overview'
+  | 'cuas_ew_dome';
 
 export interface HelpTopic {
   readonly id: HelpTopicId;
@@ -237,6 +239,22 @@ export const HELP_TOPICS: Readonly<Record<HelpTopicId, HelpTopic>> = {
       'Extrudes live AWS Mapzen Terrarium DEM elevation directly inside MapLibre with subtle dark hillshade relief and a 56° tactical horizon tilt. Right-drag (desktop) or two-finger drag (mobile) to orbit and tilt.',
     impact:
       'Makes Himalayan ridge lines, Indus valley corridors, and mountain radar-shadow blind spots immediately intuitive in 3D while keeping viewsheds, SAM arcs, and salvo markers crisp.',
+  },
+  strategic_overview: {
+    id: 'strategic_overview',
+    title: 'South Asia Strategic IADS Overview (2026)',
+    summary:
+      'Displays public / OSINT regional air-defense estimates across India, Pakistan, and China Western Theater Command in pure WebGL without launching boot-time DEM raycasting.',
+    impact:
+      'Filter by nation or defense tier, inspect any hub, and click Focus & Defend or Plan Strike Here to drill down into live Terrarium DEM raycasting and full-spectrum layered simulation.',
+  },
+  cuas_ew_dome: {
+    id: 'cuas_ew_dome',
+    title: 'Counter-UAS & EW Soft-Kill Dome',
+    summary:
+      'Models close-in RF/GPS soft-kill jamming and radar-guided AAA (e.g. DRDO D4 / Akash Tarang, KORKUT / ŞAHİN, PLA C-UAS) protecting airbases out to 12 km below 4 km altitude.',
+    impact:
+      'Neutralizes low-cost OWA drone swarms (Pk 0.85) so long-range SAMs conserve expensive S-400 / HQ-9 interceptors, with modest close-in (≤4 km) CIWS capability against subsonic cruise missiles.',
   },
 };
 

@@ -54,8 +54,8 @@ const BASE_CONFIG: MonteCarloConfig = {
 };
 
 describe('Global & Indian Subcontinent Defended Target Catalog', () => {
-  it('contains 54 valid verified sites across all 5 categories and 7 sectors', () => {
-    expect(DEFENDED_TARGET_CATALOG).toHaveLength(54);
+  it('contains 58 valid verified sites across all 5 categories and 7 sectors', () => {
+    expect(DEFENDED_TARGET_CATALOG).toHaveLength(58);
 
     const ids = new Set<string>();
     const categories = new Set<string>();

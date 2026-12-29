@@ -200,8 +200,8 @@ describe('Milestone 13A: Deterministic Multi-Payload Salvo Playback & Help Dicti
     expect(salvo.lateKeepOutRealCount + salvo.leakerRealCount).toBe(2);
   });
 
-  it('defines complete, non-empty contextual help entries for all 25 HelpTopicIds', () => {
-    expect(HELP_TOPIC_IDS.length).toBe(25);
+  it('defines complete, non-empty contextual help entries for all 27 HelpTopicIds', () => {
+    expect(HELP_TOPIC_IDS.length).toBe(27);
     for (const id of HELP_TOPIC_IDS) {
       const entry = HELP_TOPICS[id];
       expect(entry.id).toBe(id);

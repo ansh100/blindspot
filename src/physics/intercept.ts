@@ -21,6 +21,7 @@ import {
   isBallisticThreat,
 } from './ballisticProfile';
 import { canSamReceiveRemoteCue, evaluateIaccsConnectivity } from './c2Network';
+import { canCuasEngageThreatAtRange } from './cuasMath';
 import {
   DOPPLER_NOTCH_SCAN_DROP_THRESHOLD,
   EFFECTIVE_EARTH_RADIUS_M,
@@ -683,13 +684,14 @@ export function analyzeAttackPath(
         nearestDetectingRangeKm = rangeKm;
       }
 
-      // Organic ground SAM lock: radar sees target AND target is within kinematic envelope, altitude floor & BMD tier.
+      // Organic ground SAM lock: radar sees target AND target is within kinematic envelope, altitude floor, BMD tier & C-UAS rules.
       const checkRangeM = ballisticMode ? los.slantRangeM : los.distanceM;
       if (
         pr.isSamBattery &&
         los.distanceM >= pr.minRangeM &&
         checkRangeM <= pr.engagementRangeM &&
-        canBatteryEngageThreatAtAlt(pr.radar, threat, tgtMsl)
+        canBatteryEngageThreatAtAlt(pr.radar, threat, tgtMsl) &&
+        canCuasEngageThreatAtRange(pr.radar, threat, tgtMsl, los.distanceM)
       ) {
         organicLockSet.add(pr.radar.id);
         lockingRadarIds.push(pr.radar.id);
@@ -711,6 +713,9 @@ export function analyzeAttackPath(
           continue;
         }
         const horizM = haversineDistanceMeters(pr.radar.position, pt.position);
+        if (!canCuasEngageThreatAtRange(pr.radar, threat, tgtMsl, horizM)) {
+          continue;
+        }
         const slantRangeM = Math.hypot(horizM, tgtMsl - pr.antennaAltMsl);
         const checkRangeM = ballisticMode ? slantRangeM : horizM;
         if (horizM < pr.minRangeM || checkRangeM > pr.engagementRangeM) {

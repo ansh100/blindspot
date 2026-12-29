@@ -103,6 +103,7 @@ export interface TacticalShellCallbacks {
   readonly onTargetChange: (target: TargetProfile, quality: ViewshedQuality) => void;
   readonly onToggleBrochure: () => void;
   readonly onToggle3D: () => void;
+  readonly onToggleStrategicOverview: () => void;
   readonly onCycleMapDisplayMode: () => void;
   readonly onStartPlaceRadar: (presetId: RadarPresetId) => void;
   readonly onStartReposition: (radarId: string) => void;
@@ -308,6 +309,7 @@ export class TacticalShell {
         onToggleSidebar: () => this.toggleDesktopSidebar(),
         onToggleBrochure: () => callbacks.onToggleBrochure(),
         onToggle3D: () => callbacks.onToggle3D(),
+        onToggleStrategicOverview: () => callbacks.onToggleStrategicOverview(),
         onCycleMapDisplayMode: () => callbacks.onCycleMapDisplayMode(),
         onShare: () => callbacks.onShare(),
         onExportCard: () => callbacks.onExportCard(),
@@ -475,6 +477,15 @@ export class TacticalShell {
     }
   }
 
+  selectTab(tab: UiTab): void {
+    if (this.activeTab !== tab) {
+      this.setActiveTab(tab);
+    }
+    if (!this.desktopExpanded && window.matchMedia('(min-width: 768px)').matches) {
+      this.toggleDesktopSidebar();
+    }
+  }
+
   private bindSheetGestures(): void {
     this.sheetHandle.addEventListener('pointerdown', (event: PointerEvent) => {
       this.isDragging = true;
@@ -521,6 +532,7 @@ export class TacticalShell {
 
   private syncTopBar(): void {
     this.topBar.setActiveHotspot(this.state.hotspot.id);
+    this.topBar.setStrategicActive(this.state.viewMode === 'strategic_overview');
     this.topBar.setBrochureActive(this.state.showBrochure);
     this.topBar.setTerrain3DActive(this.state.terrain3d);
     this.topBar.setMapDisplayMode(this.state.mapDisplayMode);

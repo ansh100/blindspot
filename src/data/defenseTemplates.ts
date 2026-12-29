@@ -57,6 +57,22 @@ export const DEFENSE_TEMPLATES: Readonly<Record<DefenseTemplateId, DefenseTempla
       { presetId: 's400', labelPrefix: 'S-400 Terminal', offsetDistM: 8_000, bearingOffsetDeg: 0 },
     ],
   },
+  india_full_spectrum: {
+    id: 'india_full_spectrum',
+    faction: 'india',
+    shortLabel: 'Full-Spectrum National IADS',
+    buttonLabel: 'Deploy Full-Spectrum Indian IADS (S-400 + Barak-8 + SPYDER + SAMAR + C-UAS + C2)',
+    toastLabel: 'S-400 + Barak-8 + SPYDER-MR + SAMAR + C-UAS + EWR + IACCS C2',
+    sites: [
+      { presetId: 's400', labelPrefix: 'S-400', offsetDistM: 16_000, bearingOffsetDeg: 180 },
+      { presetId: 'barak_8', labelPrefix: 'Barak-8', offsetDistM: 10_500, bearingOffsetDeg: 45 },
+      { presetId: 'spyder_mr', labelPrefix: 'SPYDER-MR', offsetDistM: 7_000, bearingOffsetDeg: -45 },
+      { presetId: 'samar_shorad', labelPrefix: 'SAMAR', offsetDistM: 3_000, bearingOffsetDeg: 0 },
+      { presetId: 'cuas_ew_dome', labelPrefix: 'DRDO C-UAS', offsetDistM: 1_500, bearingOffsetDeg: 90 },
+      { presetId: 'ewr_vhf', labelPrefix: 'VHF EWR', offsetDistM: 20_000, bearingOffsetDeg: -135 },
+      { presetId: 'iaccs_c2', labelPrefix: 'IACCS C2', offsetDistM: 12_000, bearingOffsetDeg: 135 },
+    ],
+  },
 
   // ── Pakistan ───────────────────────────────────────────────────────────────
   pak_3_tier: {
@@ -82,6 +98,22 @@ export const DEFENSE_TEMPLATES: Readonly<Record<DefenseTemplateId, DefenseTempla
       { presetId: 'hq9p', labelPrefix: 'HQ-9/P', offsetDistM: 12_000, bearingOffsetDeg: 180 },
       { presetId: 'ly80', labelPrefix: 'LY-80', offsetDistM: 6_000, bearingOffsetDeg: 25 },
       { presetId: 'fm90', labelPrefix: 'FM-90', offsetDistM: 2_500, bearingOffsetDeg: -25 },
+    ],
+  },
+  pak_full_spectrum: {
+    id: 'pak_full_spectrum',
+    faction: 'pakistan',
+    shortLabel: 'Full-Spectrum Pak IADS',
+    buttonLabel: 'Deploy Full-Spectrum Pak IADS (HQ-9BE + HQ-16FE + Spada + HQ-17AE + C-UAS + C2)',
+    toastLabel: 'HQ-9BE + HQ-9/P + HQ-16FE + Spada 2000 + HQ-17AE + C-UAS + C2',
+    sites: [
+      { presetId: 'hq9be', labelPrefix: 'HQ-9BE', offsetDistM: 16_000, bearingOffsetDeg: 180 },
+      { presetId: 'hq9p', labelPrefix: 'HQ-9/P', offsetDistM: 11_000, bearingOffsetDeg: 45 },
+      { presetId: 'hq16fe', labelPrefix: 'HQ-16FE', offsetDistM: 8_500, bearingOffsetDeg: -45 },
+      { presetId: 'spada_2000', labelPrefix: 'Spada 2000', offsetDistM: 4_000, bearingOffsetDeg: 15 },
+      { presetId: 'hq17a', labelPrefix: 'HQ-17AE', offsetDistM: 2_800, bearingOffsetDeg: -25 },
+      { presetId: 'cuas_ew_dome', labelPrefix: 'C-UAS/EW', offsetDistM: 1_400, bearingOffsetDeg: 95 },
+      { presetId: 'iaccs_c2', labelPrefix: 'PAF ADGES C2', offsetDistM: 13_000, bearingOffsetDeg: 145 },
     ],
   },
 
@@ -121,6 +153,22 @@ export const DEFENSE_TEMPLATES: Readonly<Record<DefenseTemplateId, DefenseTempla
       { presetId: 'hq19', labelPrefix: 'HQ-19 Exo-BMD', offsetDistM: 18_000, bearingOffsetDeg: 180 },
       { presetId: 'hq9b', labelPrefix: 'HQ-9B Terminal', offsetDistM: 10_000, bearingOffsetDeg: 30 },
       { presetId: 'ewr_vhf', labelPrefix: 'VHF EWR', offsetDistM: 22_000, bearingOffsetDeg: -35 },
+    ],
+  },
+  pla_full_spectrum: {
+    id: 'pla_full_spectrum',
+    faction: 'china',
+    shortLabel: 'Full-Spectrum WTC IADS',
+    buttonLabel: 'Deploy Full-Spectrum PLA WTC IADS (S-400 + HQ-9B + HQ-22 + HQ-17A + C-UAS + C2)',
+    toastLabel: 'S-400 + HQ-9B + HQ-22 + HQ-16B + HQ-17A + C-UAS + JY-27A + WTC C2',
+    sites: [
+      { presetId: 's400', labelPrefix: 'S-400', offsetDistM: 17_000, bearingOffsetDeg: 180 },
+      { presetId: 'hq9b', labelPrefix: 'HQ-9B', offsetDistM: 11_000, bearingOffsetDeg: 45 },
+      { presetId: 'hq22', labelPrefix: 'HQ-22', offsetDistM: 8_500, bearingOffsetDeg: -45 },
+      { presetId: 'hq17a', labelPrefix: 'HQ-17A', offsetDistM: 3_000, bearingOffsetDeg: 15 },
+      { presetId: 'cuas_ew_dome', labelPrefix: 'PLA C-UAS', offsetDistM: 1_400, bearingOffsetDeg: -30 },
+      { presetId: 'ewr_vhf', labelPrefix: 'JY-27A VHF', offsetDistM: 21_000, bearingOffsetDeg: -140 },
+      { presetId: 'iaccs_c2', labelPrefix: 'WTC Joint C2', offsetDistM: 12_500, bearingOffsetDeg: 140 },
     ],
   },
 
@@ -179,6 +227,27 @@ export const DEFENSE_TEMPLATES: Readonly<Record<DefenseTemplateId, DefenseTempla
       },
     ],
   },
+  nato_full_spectrum: {
+    id: 'nato_full_spectrum',
+    faction: 'nato',
+    shortLabel: 'Full-Spectrum NATO IAMD',
+    buttonLabel: 'Deploy Full-Spectrum NATO IAMD (Patriot + SAMP/T + NASAMS + C-UAS + EWR + C2)',
+    toastLabel: 'Patriot PAC-3 + SAMP/T NG + NASAMS-3 + C-UAS + EWR + NATO C2',
+    sites: [
+      {
+        presetId: 'patriot_pac3',
+        labelPrefix: 'Patriot PAC-3',
+        offsetDistM: 12_000,
+        bearingOffsetDeg: 180,
+        orientToThreat: true,
+      },
+      { presetId: 'sampt_ng', labelPrefix: 'SAMP/T NG', offsetDistM: 9_000, bearingOffsetDeg: 40 },
+      { presetId: 'nasams3', labelPrefix: 'NASAMS-3', offsetDistM: 4_500, bearingOffsetDeg: -35 },
+      { presetId: 'cuas_ew_dome', labelPrefix: 'C-UAS/EW', offsetDistM: 1_500, bearingOffsetDeg: 90 },
+      { presetId: 'ewr_vhf', labelPrefix: 'VHF EWR', offsetDistM: 18_000, bearingOffsetDeg: -135 },
+      { presetId: 'iaccs_c2', labelPrefix: 'NATO C2', offsetDistM: 12_000, bearingOffsetDeg: 135 },
+    ],
+  },
 
   // ── Russia ─────────────────────────────────────────────────────────────────
   russia_coastal_iads: {
@@ -205,16 +274,30 @@ export const DEFENSE_TEMPLATES: Readonly<Record<DefenseTemplateId, DefenseTempla
       { presetId: 'ewr_vhf', labelPrefix: 'VHF EWR', offsetDistM: 22_000, bearingOffsetDeg: -35 },
     ],
   },
+  russia_full_spectrum: {
+    id: 'russia_full_spectrum',
+    faction: 'russia',
+    shortLabel: 'Full-Spectrum Russian IADS',
+    buttonLabel: 'Deploy Full-Spectrum Russian IADS (S-400 + Pantsir + C-UAS + Nebo-M + C2)',
+    toastLabel: 'S-400 + Pantsir-S1 + C-UAS/EW + Nebo-M VHF + IADS C2',
+    sites: [
+      { presetId: 's400', labelPrefix: 'S-400', offsetDistM: 14_000, bearingOffsetDeg: 180 },
+      { presetId: 'pantsir_shorad', labelPrefix: 'Pantsir-S1', offsetDistM: 4_000, bearingOffsetDeg: 25 },
+      { presetId: 'cuas_ew_dome', labelPrefix: 'EW C-UAS', offsetDistM: 1_500, bearingOffsetDeg: -45 },
+      { presetId: 'ewr_vhf', labelPrefix: 'Nebo-M VHF', offsetDistM: 18_000, bearingOffsetDeg: -135 },
+      { presetId: 'iaccs_c2', labelPrefix: 'IADS C2', offsetDistM: 12_000, bearingOffsetDeg: 135 },
+    ],
+  },
 };
 
 export const FACTION_DEFENSE_TEMPLATES: Readonly<
   Record<OperatorFaction, readonly DefenseTemplateId[]>
 > = {
-  india: ['standard_2_tier', 'indigenous_3_tier', 'india_bmd_2tier'],
-  pakistan: ['pak_3_tier', 'pak_airbase_shield'],
-  china: ['pla_western_iads', 'pla_plateau_layered', 'pla_bmd_shield'],
-  nato: ['nato_layered_shield', 'nato_point_defense', 'nato_bmd_shield'],
-  russia: ['russia_coastal_iads', 'russia_bmd_shield'],
+  india: ['standard_2_tier', 'indigenous_3_tier', 'india_bmd_2tier', 'india_full_spectrum'],
+  pakistan: ['pak_3_tier', 'pak_airbase_shield', 'pak_full_spectrum'],
+  china: ['pla_western_iads', 'pla_plateau_layered', 'pla_bmd_shield', 'pla_full_spectrum'],
+  nato: ['nato_layered_shield', 'nato_point_defense', 'nato_bmd_shield', 'nato_full_spectrum'],
+  russia: ['russia_coastal_iads', 'russia_bmd_shield', 'russia_full_spectrum'],
 };
 
 export function getDefenseTemplatesForFaction(

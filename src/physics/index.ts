@@ -143,6 +143,19 @@ export type {
 } from './ballisticProfile';
 
 export {
+  canCuasEngageThreatAtRange,
+  CUAS_CRUISE_CIWS_PK,
+  CUAS_CRUISE_MAX_RANGE_M,
+  CUAS_DRONE_PK,
+  CUAS_MAX_CEILING_M,
+  hasActiveCuasCoverageForRoute,
+  isCuasSoftKillBattery,
+  LR_SAM_CONSERVATION_RANGE_KM,
+  resolveCuasTerminalPk,
+  shouldLongRangeSamHoldFireForCuas,
+} from './cuasMath';
+
+export {
   colorForCoverageCount,
   compositeViewsheds,
   computeRadarPolarViewshed,

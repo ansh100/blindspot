@@ -60,6 +60,30 @@ body,
   height: 100%;
 }
 
+/* Strategic Overview mode isolation: hide tactical panels & DOM markers cleanly */
+#app[data-view-mode='strategic_overview'] #desktop-drawer,
+#app[data-view-mode='strategic_overview'] #mobile-sheet,
+#app[data-view-mode='strategic_overview'] #toggle-profile-btn,
+#app[data-view-mode='strategic_overview'] #profile-drawer,
+#app[data-view-mode='strategic_overview'] .radar-marker,
+#app[data-view-mode='strategic_overview'] .target-diamond-marker,
+#app[data-view-mode='strategic_overview'] .threat-marker,
+#app[data-view-mode='strategic_overview'] .event-pin-marker,
+#app[data-view-mode='strategic_overview'] .interceptor-marker,
+#app[data-view-mode='strategic_overview'] .intercept-flash-marker,
+#app[data-view-mode='strategic_overview'] .secondary-threat-marker,
+#app[data-view-mode='strategic_overview'] .salvo-payload-marker,
+#app[data-view-mode='strategic_overview'] .salvo-burst-marker,
+#app[data-view-mode='strategic_overview'] .salvo-impact-marker,
+#app[data-view-mode='strategic_overview'] #soj-jammer-marker {
+  display: none !important;
+}
+
+#app[data-view-mode='strategic_overview'] #map-controls-bar {
+  left: 12px !important;
+  max-width: calc(100vw - 72px) !important;
+}
+
 /* Position MapLibre controls cleanly away from header and mobile sheet */
 .maplibregl-ctrl-top-right {
   top: calc(var(--top-bar-height) + var(--safe-top) + 12px);

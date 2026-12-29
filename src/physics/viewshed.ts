@@ -29,6 +29,7 @@ import {
 } from './radarMath';
 import { resolveEffectiveBmdViewshedAltMsl } from './ballisticProfile';
 import { computeCoverageVsBrochurePct } from './brochure';
+import { isCuasSoftKillBattery } from './cuasMath';
 import type { ElevationSampler } from './terrarium';
 
 export interface RgbaColor {
@@ -182,10 +183,17 @@ export function computeRadarPolarViewshed(
         }
       : target;
 
+  const cuasDisabledForThreat =
+    isCuasSoftKillBattery(radar) &&
+    options?.threat !== undefined &&
+    options.threat.id !== 'owa_drone' &&
+    options.threat.id !== 'cruise_missile';
+
   const radarOperational =
     radar.enabled &&
     effectiveRangeM > 0 &&
     bmdViewshedAlt !== null &&
+    !cuasDisabledForThreat &&
     !(radar.mountReference === 'msl' && antennaAltMsl <= groundElevationM);
 
   if (!radarOperational) {

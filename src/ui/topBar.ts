@@ -8,6 +8,7 @@ export interface TopBarCallbacks {
   readonly onToggleSidebar: () => void;
   readonly onToggleBrochure: () => void;
   readonly onToggle3D: () => void;
+  readonly onToggleStrategicOverview: () => void;
   readonly onCycleMapDisplayMode: () => void;
   readonly onShare: () => void;
   readonly onExportCard: () => void;
@@ -22,6 +23,7 @@ export class TopBar {
   private readonly sidebarToggleBtn: HTMLButtonElement;
   private readonly brochureBtn: HTMLButtonElement;
   private readonly terrain3dBtn: HTMLButtonElement;
+  private readonly strategicBtn: HTMLButtonElement;
   private readonly displayModeBtn: HTMLButtonElement;
   private readonly shareBtn: HTMLButtonElement;
   private readonly exportBtn: HTMLButtonElement;
@@ -226,6 +228,15 @@ export class TopBar {
       callbacks.onToggle3D();
     });
 
+    this.strategicBtn = document.createElement('button');
+    this.strategicBtn.id = 'strategic-overview-btn';
+    this.strategicBtn.type = 'button';
+    this.strategicBtn.textContent = 'Theater Map';
+    this.strategicBtn.title = 'Toggle South Asia Strategic IADS Overview (India · Pakistan · China WTC)';
+    this.strategicBtn.addEventListener('click', () => {
+      callbacks.onToggleStrategicOverview();
+    });
+
     this.displayModeBtn = document.createElement('button');
     this.displayModeBtn.id = 'map-display-btn';
     this.displayModeBtn.type = 'button';
@@ -252,6 +263,7 @@ export class TopBar {
 
     if (searchToggleBtn) {
       this.controlsBar.append(
+        this.strategicBtn,
         this.brochureBtn,
         this.terrain3dBtn,
         terrain3dHelpBtn,
@@ -262,6 +274,7 @@ export class TopBar {
       );
     } else {
       this.controlsBar.append(
+        this.strategicBtn,
         this.brochureBtn,
         this.terrain3dBtn,
         terrain3dHelpBtn,
@@ -272,6 +285,7 @@ export class TopBar {
     }
 
     this.setActiveHotspot(initialHotspotId);
+    this.setStrategicActive(false);
     this.setBrochureActive(true);
     this.setTerrain3DActive(false);
     this.setMapDisplayMode('full');
@@ -300,6 +314,14 @@ export class TopBar {
     } else {
       this.controlsBar.style.left = '12px';
     }
+  }
+
+  setStrategicActive(active: boolean): void {
+    this.strategicBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    this.strategicBtn.textContent = active ? 'Theater Map ●' : 'Theater Map';
+    this.strategicBtn.className = active
+      ? 'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-semibold tracking-wide transition-colors cursor-pointer text-amber-200 border border-amber-400/55 bg-amber-500/18 shadow-lg shadow-black/40 whitespace-nowrap'
+      : 'tactical-surface pointer-events-auto min-h-[38px] md:min-h-[36px] px-2.5 rounded-lg text-[11px] font-medium tracking-wide transition-colors cursor-pointer text-slate-200 hover:text-white border border-slate-600/45 hover:bg-white/8 shadow-lg shadow-black/40 whitespace-nowrap';
   }
 
   setBrochureActive(active: boolean): void {

@@ -87,6 +87,21 @@ async function waitForAppReady(page) {
   );
 }
 
+async function waitForStrategicOverviewReady(page) {
+  await page.waitForSelector('#map-container canvas', { timeout: 30_000 });
+  await page.waitForFunction(
+    () => {
+      const app = document.getElementById('app');
+      const status = document.getElementById('viewshed-status');
+      return (
+        app?.getAttribute('data-view-mode') === 'strategic_overview' &&
+        (status?.textContent || '').includes('THEATER OVERVIEW')
+      );
+    },
+    { timeout: 30_000 },
+  );
+}
+
 async function waitForPathVerdict(page, expectedThreatShortName) {
   await page.waitForTimeout(350);
   await page.waitForFunction(
@@ -156,6 +171,83 @@ async function main() {
     attachErrorCollectors(desktopPage, errors, 'desktop');
 
     await desktopPage.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+    await waitForStrategicOverviewReady(desktopPage);
+
+    // ── Check 14: M15 Full-Spectrum South Asia Strategic Overview ─────────────
+    await runCheck(14, 'M15 South Asia Strategic Overview & Full-Spectrum Drill-Down', async () => {
+      const page = desktopPage;
+
+      // 1. Fresh load opens in strategic_overview with zero boot DEM storm and all 3 nation summaries
+      const initInfo = await page.evaluate(() => ({
+        viewMode: document.getElementById('app')?.getAttribute('data-view-mode') || '',
+        status: document.getElementById('viewshed-status')?.textContent?.trim() || '',
+        count: document.getElementById('strategic-visible-count')?.textContent?.trim() || '',
+        hudText: document.getElementById('strategic-hud')?.textContent || '',
+      }));
+      assert(
+        initInfo.viewMode === 'strategic_overview' && initInfo.status === 'THEATER OVERVIEW',
+        `Expected strategic_overview landing page, got ${JSON.stringify(initInfo)}`,
+      );
+      for (const kw of ['India', 'Pakistan', 'China', 'Public / OSINT', '40/40 sites']) {
+        assert(
+          initInfo.hudText.includes(kw) || initInfo.count.includes(kw),
+          `Strategic HUD missing "${kw}"`,
+        );
+      }
+
+      // 2. Toggle Country & Tier filters cleanly
+      await page.click('#strategic-filter-china');
+      const afterChinaOff = (await page.locator('#strategic-visible-count').textContent())?.trim() || '';
+      assert(afterChinaOff.includes('28/40'), `Expected 28/40 sites with China off, got "${afterChinaOff}"`);
+
+      await page.click('#strategic-tier-shorad_cuas');
+      const afterTierOff = (await page.locator('#strategic-visible-count').textContent())?.trim() || '';
+      assert(afterTierOff.includes('22/40'), `Expected 22/40 sites with China+SHORAD off, got "${afterTierOff}"`);
+
+      // Restore filters
+      await page.click('#strategic-tier-shorad_cuas');
+      await page.click('#strategic-filter-china');
+
+      // 3. Atomic Quick-Action Drill-Down -> Strike PAF Sargodha (Full Pak IADS)
+      await page.click('#strategic-qj-qj-sargodha-strike');
+      await waitForAppReady(page);
+      const tacticalMode = await page.locator('#app').getAttribute('data-view-mode');
+      assert(tacticalMode === 'tactical', `Expected tactical mode after drill-down, got "${tacticalMode}"`);
+
+      // Verify full-spectrum faction-legal Pakistani batteries deployed (incl. HQ-16FE, C-UAS, C2)
+      await page.click('#desktop-tab-radars');
+      const pakFsText = (await page.locator('#desktop-panel-content').textContent()) || '';
+      for (const sys of ['HQ-9BE', 'HQ-16FE', 'Spada 2000', 'HQ-17AE', 'C-UAS', 'ADGES C2']) {
+        assert(pakFsText.includes(sys), `Full-spectrum Sargodha drill-down missing "${sys}"`);
+      }
+
+      // 4. Verify #s=... deep link boots directly into tactical mode (bypassing Strategic Overview)
+      await page.click('#share-scenario-btn');
+      await page.waitForFunction(() => window.location.hash.startsWith('#s='), { timeout: 10_000 });
+      const deepLinkUrl = await page.evaluate(() => window.location.href);
+      const dlCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      try {
+        const dlPage = await dlCtx.newPage();
+        attachErrorCollectors(dlPage, errors, 'deeplink-tactical');
+        await dlPage.goto(deepLinkUrl, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+        await waitForAppReady(dlPage);
+        const dlMode = await dlPage.locator('#app').getAttribute('data-view-mode');
+        assert(dlMode === 'tactical', `Expected #s= deep link to boot directly into tactical, got "${dlMode}"`);
+      } finally {
+        await dlCtx.close();
+      }
+
+      // 5. Click #strategic-overview-btn -> clean return to Strategic Overview
+      await page.click('#strategic-overview-btn');
+      await waitForStrategicOverviewReady(page);
+      const returnedMode = await page.locator('#app').getAttribute('data-view-mode');
+      assert(returnedMode === 'strategic_overview', `Expected return to strategic_overview, got "${returnedMode}"`);
+
+      return `Fresh landing=strategic_overview (40 sites, zero boot DEM) | Filters (40->28->22) | Sargodha Strike Full-Spectrum (HQ-9BE/16FE/Spada/17AE/C-UAS/C2) | #s= direct tactical | Theater Map return OK`;
+    });
+
+    // Transition cleanly into Ladakh tactical theater for Checks 1–13
+    await desktopPage.selectOption('#hotspot-select', 'ladakh');
     await waitForAppReady(desktopPage);
 
     // ── Check 1: Patch 9.5 Keep-Out & Attack/Sim Parity (Chabua AFS) ──────────
@@ -492,6 +584,32 @@ async function main() {
         attachErrorCollectors(mobilePage, errors, 'mobile');
 
         await mobilePage.goto(TARGET_URL, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+        await waitForStrategicOverviewReady(mobilePage);
+
+        // Verify Strategic Overview mobile pill & expanded drawer have zero horizontal overflow
+        const stratMobCollapsed = await mobilePage.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          pillVisible: Boolean(document.getElementById('strategic-hud-mobile-toggle')?.getBoundingClientRect().height),
+        }));
+        assert(
+          stratMobCollapsed.scrollWidth <= stratMobCollapsed.innerWidth && stratMobCollapsed.pillVisible,
+          `Mobile Strategic Overview collapsed check failed: ${JSON.stringify(stratMobCollapsed)}`,
+        );
+
+        await mobilePage.click('#strategic-hud-mobile-toggle');
+        await mobilePage.waitForSelector('#strategic-hud:not([hidden])', { timeout: 10_000 });
+        const stratMobExpanded = await mobilePage.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }));
+        assert(
+          stratMobExpanded.scrollWidth <= stratMobExpanded.innerWidth,
+          `Mobile Strategic Overview expanded overflow: ${stratMobExpanded.scrollWidth} > ${stratMobExpanded.innerWidth}`,
+        );
+
+        // Enter tactical mode on mobile via Theater Map toggle button
+        await mobilePage.click('#strategic-overview-btn');
         await waitForAppReady(mobilePage);
 
         // Tap mobile sheet handle to expand to 'expanded' (collapsed -> half -> expanded)

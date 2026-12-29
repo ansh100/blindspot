@@ -22,6 +22,12 @@ import {
 } from './ballisticProfile';
 import { canSamReceiveRemoteCue, evaluateIaccsConnectivity } from './c2Network';
 import {
+  canCuasEngageThreatAtRange,
+  hasActiveCuasCoverageForRoute,
+  resolveCuasTerminalPk,
+  shouldLongRangeSamHoldFireForCuas,
+} from './cuasMath';
+import {
   DOPPLER_NOTCH_SCAN_DROP_THRESHOLD,
   EARTH_RADIUS_M,
   EFFECTIVE_EARTH_RADIUS_M,
@@ -412,7 +418,14 @@ export function computeTerminalPk(
   targetMaxManeuverG = 1.5,
   aspectCos = -1.0,
   atmosphere: AtmospherePreset = 'standard',
+  threat?: ThreatProfile,
 ): number {
+  if (threat) {
+    const cuasPk = resolveCuasTerminalPk(radar, threat);
+    if (cuasPk !== null) {
+      return cuasPk;
+    }
+  }
   const peakSpeed = Math.max(300, radar.missileSpeedMps);
   const energyRatio = terminalSpeedMps / peakSpeed;
   const energyFactor =
@@ -896,6 +909,7 @@ export function simulateInterceptorFlyout(
         threat.maxManeuverG,
         aspectCos,
         atmosphere,
+        threat,
       );
       const hitEnu = vAdd(pMsl, vScale(vSub(pMslNext, pMsl), segCpa.uStar));
       const hitGeo = enuToGeo(kin.origin, hitEnu);
@@ -1014,6 +1028,9 @@ function canBatteryLaunchAtTime(
     return { eligible: false, engagedViaDatalink: false, cueingLabel: null, ambushPopup: false };
   }
   const horizM = haversineDistanceMeters(battery.position, tgt.position);
+  if (!canCuasEngageThreatAtRange(battery, threat, tgt.altitudeMsl, horizM)) {
+    return { eligible: false, engagedViaDatalink: false, cueingLabel: null, ambushPopup: false };
+  }
   const checkRangeM = isBallisticThreat(threat)
     ? Math.hypot(horizM, tgt.altitudeMsl - batteryAltMsl)
     : horizM;
@@ -1291,7 +1308,12 @@ export function runDeterministicEngagement(
         })
       : [];
 
+    const routeHasCuas = hasActiveCuasCoverageForRoute(radars, samples, threat, ammoById);
+
     for (const battery of samBatteries) {
+      if (shouldLongRangeSamHoldFireForCuas(battery, threat, routeHasCuas)) {
+        continue;
+      }
       const batteryLinkedIaccs =
         networkedIaccs &&
         canSamReceiveRemoteCue(c2Connectivity, battery.id, sample.detectingRadarIds);

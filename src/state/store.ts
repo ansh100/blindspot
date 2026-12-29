@@ -1,9 +1,11 @@
 import {
+  buildAttackRouteToTarget,
   createRadarFromPreset,
   DEFENDED_TARGET_MAP,
   DEFENSE_TEMPLATES,
   findNearestOpposingOrigin,
   getDefaultDefenseTemplateForFaction,
+  getFullSpectrumDefenseForTarget,
   HOTSPOT_MAP,
   MAX_LAT,
   MIN_LAT,
@@ -68,6 +70,7 @@ import type {
   StandoffJammer,
   TargetProfile,
   ThreatPresetId,
+  ViewMode,
   ViewshedStats,
   VulnerabilityRoseResult,
 } from '../types';
@@ -133,6 +136,7 @@ export interface ScenarioState {
   readonly target: TargetProfile;
   readonly showBrochure: boolean;
   readonly terrain3d: boolean;
+  readonly viewMode: ViewMode;
   readonly mapDisplayMode: MapDisplayMode;
   readonly networkedIaccs: boolean;
   readonly atmosphere: AtmospherePreset;
@@ -225,7 +229,10 @@ export function createDefaultStandoffJammer(hotspot: HotspotPreset): StandoffJam
   };
 }
 
-export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioState {
+export function createInitialScenarioState(
+  hotspot: HotspotPreset,
+  viewMode: ViewMode = 'tactical',
+): ScenarioState {
   const radars = instantiateHotspotRadars(hotspot);
   const defaultTargetId =
     hotspot.defaultDefendedTargetId ?? (hotspot.id === 'ladakh' ? 'leh_afs' : null);
@@ -237,6 +244,7 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     target: { ...hotspot.defaultTarget },
     showBrochure: true,
     terrain3d: false,
+    viewMode,
     mapDisplayMode: 'full',
     networkedIaccs: false,
     atmosphere: hotspot.defaultAtmosphere ?? 'standard',
@@ -247,8 +255,8 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     selectedRadarId: radars[0]?.id ?? null,
     interactionMode: { kind: 'idle' },
     stats: null,
-    statusText: 'DEM LOADING…',
-    statusTone: 'computing',
+    statusText: viewMode === 'strategic_overview' ? 'THEATER OVERVIEW' : 'DEM LOADING…',
+    statusTone: viewMode === 'strategic_overview' ? 'neutral' : 'computing',
     threatId: hotspot.defaultThreatId,
     waypoints: hotspot.sampleWaypoints.map((wp) => ({ ...wp })),
     attackAxes: [
@@ -305,6 +313,7 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
     target: decoded.target,
     showBrochure: decoded.showBrochure,
     terrain3d: decoded.camera.is3D,
+    viewMode: 'tactical',
     mapDisplayMode: 'full',
     networkedIaccs: decoded.networkedIaccs,
     atmosphere: decoded.atmosphere,
@@ -1494,6 +1503,82 @@ export function toggleTerrain3DState(
   return {
     ...state,
     terrain3d: next,
+  };
+}
+
+export function setViewModeInState(
+  state: ScenarioState,
+  viewMode: ViewMode,
+): ScenarioState {
+  if (state.viewMode === viewMode) {
+    return state;
+  }
+  return {
+    ...state,
+    viewMode,
+    interactionMode: { kind: 'idle' },
+    isPlaying: false,
+    statusText: viewMode === 'strategic_overview' ? 'THEATER OVERVIEW' : state.statusText,
+    statusTone: viewMode === 'strategic_overview' ? 'neutral' : state.statusTone,
+  };
+}
+
+/**
+ * Atomic Strategic Overview -> Tactical drill-down reducer:
+ * Switches to `tactical`, loads the target's full-spectrum faction-legal defense package
+ * (<= 8 batteries including C-UAS/SHORAD + sensor/C2), enables IACCS, and (in 'strike' mode)
+ * auto-plots an opposing-faction inbound strike corridor.
+ */
+export function enterStrategicDrillDownInState(
+  state: ScenarioState,
+  targetId: string,
+  hotspotId: HotspotPreset['id'],
+  mode: 'defend' | 'strike',
+): ScenarioState {
+  const hotspot = HOTSPOT_MAP[hotspotId];
+  const target = DEFENDED_TARGET_MAP[targetId];
+  const base = createInitialScenarioState(hotspot, 'tactical');
+  if (!target) {
+    return {
+      ...base,
+      terrain3d: state.terrain3d,
+      mapDisplayMode: state.mapDisplayMode,
+      profileOpen: state.profileOpen,
+    };
+  }
+
+  const fullRadars = getFullSpectrumDefenseForTarget(target.id);
+  const opposingOrigin = findNearestOpposingOrigin(target);
+  const waypoints =
+    mode === 'strike'
+      ? buildAttackRouteToTarget(opposingOrigin, target)
+      : buildAttackRouteToTarget(opposingOrigin, target);
+
+  return {
+    ...base,
+    terrain3d: state.terrain3d,
+    mapDisplayMode: state.mapDisplayMode,
+    profileOpen: state.profileOpen,
+    defendedTargetId: target.id,
+    radars: fullRadars.length > 0 ? fullRadars : base.radars,
+    selectedRadarId: fullRadars[0]?.id ?? base.selectedRadarId,
+    networkedIaccs: true,
+    sandboxUnlockFactions: false,
+    waypoints,
+    attackAxes: [
+      {
+        id: 'axis-1',
+        label: 'Axis 1',
+        waypoints,
+      },
+    ],
+    activeAxisId: 'axis-1',
+    simConfig: {
+      ...base.simConfig,
+      networkedIaccs: true,
+    },
+    statusText: 'RAYCASTING…',
+    statusTone: 'computing',
   };
 }
 

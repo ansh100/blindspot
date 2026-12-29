@@ -19,6 +19,10 @@ export type EmconMode = 'always_on' | 'ambush';
 
 export type MapDisplayMode = 'full' | 'clean_labels' | 'cinematic';
 
+export type ViewMode = 'strategic_overview' | 'tactical';
+
+export type StrategicTier = 'strategic_bmd' | 'medium_sam' | 'shorad_cuas' | 'sensor_c2';
+
 export type OperatorFaction = 'india' | 'pakistan' | 'china' | 'nato' | 'russia';
 
 export type FlightProfileType = 'aerodynamic' | 'quasi_ballistic' | 'ballistic';
@@ -62,15 +66,21 @@ export type RadarPresetId =
   | 'sampt_ng'
   | 'nasams3'
   | 'barak_8'
+  | 'spyder_mr'
   | 'akash_ng'
   | 'qrsam'
+  | 'samar_shorad'
   | 'hq9p'
   | 'hq9be'
+  | 'hq16fe'
   | 'ly80'
+  | 'spada_2000'
   | 'fm90'
   | 'hq9b'
   | 'hq22'
   | 'hq16b'
+  | 'hq17a'
+  | 'cuas_ew_dome'
   | 'pantsir_shorad'
   | 'swordfish_lrtr'
   | 'bmd_ad1'
@@ -126,6 +136,7 @@ export interface RadarPreset {
   readonly datalinkRangeKm?: number; // Explicit IACCS C2 datalink radius (280 km for iaccs_c2)
   readonly minInterceptAltMeters?: number; // Minimum intercept altitude floor (15–40 km for upper-tier BMD KVs)
   readonly bmdCapable?: BmdCapability; // BMD engagement tier ('none' | 'terminal' | 'upper_endo' | 'upper_exo')
+  readonly isCuasSoftKill?: boolean; // Dedicated Counter-UAS / EW Soft-Kill & CIWS point-defense dome
 }
 
 export interface RadarSite {
@@ -159,6 +170,7 @@ export interface RadarSite {
   readonly datalinkRangeKm?: number;
   readonly minInterceptAltMeters?: number;
   readonly bmdCapable?: BmdCapability;
+  readonly isCuasSoftKill?: boolean;
 }
 
 export type RcsPresetId =

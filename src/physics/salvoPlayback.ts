@@ -19,6 +19,11 @@ import type {
 } from '../types';
 import { isBallisticThreat, type TimeIndexedTrajectorySample } from './ballisticProfile';
 import { canSamReceiveRemoteCue, evaluateIaccsConnectivity } from './c2Network';
+import {
+  hasActiveCuasCoverageForRoute,
+  isCuasSoftKillBattery,
+  shouldLongRangeSamHoldFireForCuas,
+} from './cuasMath';
 import { DOPPLER_NOTCH_SCAN_DROP_THRESHOLD } from './constants';
 import {
   ACTIVE_IACCS_HANDOFF_SEC,
@@ -533,6 +538,14 @@ export function runMultiPayloadPlayback(
     const ax = axes[item.axisIndex]!;
     const candidates = axisCandidateEngagements[item.axisIndex] ?? [];
 
+    const cuasAmmoMap = new Map<string, number>();
+    for (const bp of batteryPool) {
+      if (isCuasSoftKillBattery(bp.radar)) {
+        cuasAmmoMap.set(bp.radar.id, bp.remainingAmmo);
+      }
+    }
+    const axisHasCuas = hasActiveCuasCoverageForRoute(radars, ax.path.samples, threat, cuasAmmoMap);
+
     let outcome: SalvoPayloadOutcome = 'leaker';
     let interceptTimeSec: number | null = null;
     let interceptPosition: GeoPoint | null = null;
@@ -543,6 +556,9 @@ export function runMultiPayloadPlayback(
     for (const { bIdx, win } of candidates) {
       const bat = batteryPool[bIdx]!;
       if (bat.remainingAmmo <= 0) continue;
+      if (shouldLongRangeSamHoldFireForCuas(bat.radar, threat, axisHasCuas)) {
+        continue;
+      }
 
       // If we already have a late hit inside Keep-Out, do not engage AFTER that late hit time
       if (

@@ -23,11 +23,13 @@ export type {
   RcsPreset,
   RcsPresetId,
   StandoffJammer,
+  StrategicTier,
   TargetProfile,
   TheaterRegion,
   ThreatPresetId,
   ThreatProfile,
   UiTab,
+  ViewMode,
 } from './domain';
 
 export type {

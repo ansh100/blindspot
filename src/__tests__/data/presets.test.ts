@@ -25,10 +25,10 @@ import {
 } from '../../data';
 
 describe('radar presets', () => {
-  it('defines all 29 unique radar, BMD & C2 presets with valid specifications', () => {
-    expect(RADAR_PRESET_LIST).toHaveLength(29);
+  it('defines all 35 unique radar, BMD, C-UAS & C2 presets with valid specifications', () => {
+    expect(RADAR_PRESET_LIST).toHaveLength(35);
     const ids = new Set(RADAR_PRESET_LIST.map((p) => p.id));
-    expect(ids.size).toBe(29);
+    expect(ids.size).toBe(35);
 
     for (const preset of RADAR_PRESET_LIST) {
       expect(validateRadarPreset(preset)).toBe(true);

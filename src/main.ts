@@ -7,6 +7,7 @@ import {
   findNearestOpposingOrigin,
   HOTSPOT_MAP,
   HOTSPOTS,
+  STRATEGIC_CAMERA_DEFAULT,
   THREAT_PRESETS,
 } from './data';
 import { EwLayer } from './map/ewLayer';
@@ -14,6 +15,11 @@ import { MapController } from './map/mapController';
 import { MarkerLayer } from './map/markerLayer';
 import { OverlayLayer } from './map/overlayLayer';
 import { PathLayer } from './map/pathLayer';
+import {
+  DEFAULT_STRATEGIC_FILTERS,
+  type StrategicFilterState,
+  StrategicLayer,
+} from './map/strategicLayer';
 import { DefendedTargetLayer } from './map/targetLayer';
 import {
   destinationPoint,
@@ -32,6 +38,7 @@ import {
   cycleMapDisplayModeInState,
   deleteRadarFromState,
   deployOptimizedCandidateInState,
+  enterStrategicDrillDownInState,
   getActiveAxisWaypoints,
   getSecondaryAttackAxes,
   invalidateRoseAndOptimizer,
@@ -49,6 +56,7 @@ import {
   setAllSamsEmconInState,
   setAtmosphereInState,
   setPrimaryWaypointsInState,
+  setViewModeInState,
   switchTargetToAgl,
   toggleNetworkedIaccsInState,
   toggleSandboxUnlockFactionsInState,
@@ -68,6 +76,7 @@ import type {
   DefenseTemplateId,
   EmconMode,
   GeoPoint,
+  HotspotId,
   MonteCarloConfig,
   OptimizedSiteCandidate,
   RadarPresetId,
@@ -86,6 +95,7 @@ import { PlacementBanner } from './ui/placementBanner';
 import { ProfileChart } from './ui/profileChart';
 import { TacticalShell } from './ui/shell';
 import type { OriginPlotChoice } from './ui/simPanel';
+import { StrategicHud } from './ui/strategicHud';
 import { ToastBanner } from './ui/toast';
 import type { SavedScenarioRecord } from './utils/scenarioLibrary';
 import { decodeCompactScenario, decodeScenarioFromHash, encodeScenarioToHash } from './utils/urlState';
@@ -145,8 +155,9 @@ function bootstrap(): void {
   const initialState =
     initialDecoded.kind === 'ok'
       ? createScenarioStateFromDecoded(initialDecoded.scenario)
-      : createInitialScenarioState(DEFAULT_HOTSPOT);
-  const initialCamera = initialDecoded.kind === 'ok' ? initialDecoded.scenario.camera : undefined;
+      : createInitialScenarioState(DEFAULT_HOTSPOT, 'strategic_overview');
+  const initialCamera =
+    initialDecoded.kind === 'ok' ? initialDecoded.scenario.camera : STRATEGIC_CAMERA_DEFAULT;
 
   const store = new ScenarioStore(initialState);
   const mapController = new MapController(mapContainer, initialState.hotspot, initialCamera);
@@ -155,6 +166,11 @@ function bootstrap(): void {
   const pathLayer = new PathLayer(map);
   const targetLayer = new DefendedTargetLayer(map, (candidate) => {
     handleDeployOptimizedCandidate(candidate);
+  });
+  let strategicFilters: StrategicFilterState = DEFAULT_STRATEGIC_FILTERS;
+  let strategicHud: StrategicHud | null = null;
+  const strategicLayer = new StrategicLayer(map, (site) => {
+    strategicHud?.setSelectedSite(site);
   });
   const ewLayer = new EwLayer(map, {
     onJammerMove: (position: GeoPoint, quality: ViewshedQuality) => {
@@ -205,6 +221,16 @@ function bootstrap(): void {
     appRoot.setAttribute('data-terrain-3d', store.getState().terrain3d ? 'true' : 'false');
   };
 
+  const applyViewMode = (): void => {
+    const mode = store.getState().viewMode;
+    const isOverview = mode === 'strategic_overview';
+    appRoot.setAttribute('data-view-mode', mode);
+    strategicLayer.setVisible(isOverview);
+    strategicHud?.setVisible(isOverview);
+    overlayLayer.setViewshedVisible(!isOverview);
+    overlayLayer.setBrochureVisible(!isOverview && store.getState().showBrochure);
+  };
+
   const applyMapDisplayMode = (): void => {
     const mode = store.getState().mapDisplayMode;
     appRoot.dataset['mapDisplay'] = mode;
@@ -212,6 +238,7 @@ function bootstrap(): void {
     mapController.setDisplayMode(mode);
     overlayLayer.setDisplayMode(mode);
     pathLayer.setDisplayMode(mode);
+    strategicLayer.setDisplayMode(mode);
   };
 
   const stopPlaybackLoop = (): void => {
@@ -272,6 +299,18 @@ function bootstrap(): void {
 
   const syncMapVectors = (): void => {
     const s = store.getState();
+    if (s.viewMode === 'strategic_overview') {
+      overlayLayer.updateBrochureRings([], s.target, s.atmosphere);
+      overlayLayer.updateSectorPreview([], s.target, null, s.atmosphere);
+      overlayLayer.updateC2Datalinks([], false);
+      markerLayer.sync([], {}, null);
+      pathLayer.sync([], null, 0, []);
+      pathLayer.syncSalvo(null, 0);
+      targetLayer.sync(null, 0, 'off', false);
+      targetLayer.syncCandidates([]);
+      ewLayer.sync({ ...s.standoffJammer, enabled: false });
+      return;
+    }
     const threat = THREAT_PRESETS[s.threatId];
     overlayLayer.updateBrochureRings(s.radars, s.target, s.atmosphere, threat);
     overlayLayer.updateSectorPreview(s.radars, s.target, s.selectedRadarId, s.atmosphere, threat);
@@ -287,6 +326,9 @@ function bootstrap(): void {
 
   const dispatchSalvoPlayback = (): void => {
     const s = store.getState();
+    if (s.viewMode === 'strategic_overview') {
+      return;
+    }
     if (!isMultiPayloadSalvoActive(s) || s.waypoints.length < 2) {
       terrainClient.cancelChannel('salvo');
       if (s.salvoResult !== null || s.salvoComputing) {
@@ -336,6 +378,9 @@ function bootstrap(): void {
 
   const dispatchPathAnalysis = (): void => {
     const s = store.getState();
+    if (s.viewMode === 'strategic_overview') {
+      return;
+    }
     const activeWps = getActiveAxisWaypoints(s);
     const otherAxes = s.attackAxes.filter((ax) => ax.id !== s.activeAxisId);
     if (activeWps.length < 2) {
@@ -384,6 +429,9 @@ function bootstrap(): void {
 
   const dispatchViewshed = (quality: ViewshedQuality): void => {
     const s = store.getState();
+    if (s.viewMode === 'strategic_overview') {
+      return;
+    }
     store.patchState({
       statusText: quality === 'preview' ? 'PREVIEW…' : 'RAYCASTING…',
       statusTone: 'computing',
@@ -953,6 +1001,7 @@ function bootstrap(): void {
       nextState = updateSimConfigInState(nextState, record.simOverrides);
     }
     store.setState(nextState);
+    applyViewMode();
     applyTerrain3DAttr();
     mapController.applyCameraSnapshot(decodedRes.scenario.camera);
     overlayLayer.setBrochureVisible(nextState.showBrochure);
@@ -1078,11 +1127,12 @@ function bootstrap(): void {
         const prevDisplayMode = store.getState().mapDisplayMode;
         const prevTerrain3d = store.getState().terrain3d;
         store.setState({
-          ...createInitialScenarioState(hotspot),
+          ...createInitialScenarioState(hotspot, 'tactical'),
           profileOpen: prevProfileOpen,
           mapDisplayMode: prevDisplayMode,
           terrain3d: prevTerrain3d,
         });
+        applyViewMode();
         mapController.flyToHotspot(hotspot);
         overlayLayer.setBrochureVisible(true);
         applyMapDisplayMode();
@@ -1108,6 +1158,33 @@ function bootstrap(): void {
         store.setState(nextState);
         applyTerrain3DAttr();
         mapController.setTerrain3D(nextState.terrain3d);
+      },
+      onToggleStrategicOverview: () => {
+        const cur = store.getState();
+        if (cur.viewMode === 'tactical') {
+          stopPlaybackLoop();
+          terrainClient.cancelChannel('viewshed');
+          terrainClient.cancelChannel('path');
+          terrainClient.cancelChannel('salvo');
+          store.setState(setViewModeInState(cur, 'strategic_overview'));
+          applyViewMode();
+          syncMapVectors();
+          map.flyTo({
+            center: [STRATEGIC_CAMERA_DEFAULT.center.lng, STRATEGIC_CAMERA_DEFAULT.center.lat],
+            zoom: STRATEGIC_CAMERA_DEFAULT.zoom,
+            pitch: cur.terrain3d ? 48 : 0,
+            bearing: 0,
+            duration: 950,
+            essential: true,
+          });
+        } else {
+          store.setState(setViewModeInState(cur, 'tactical'));
+          applyViewMode();
+          mapController.flyToHotspot(cur.hotspot);
+          syncMapVectors();
+          dispatchViewshed('full');
+          dispatchPathAnalysis();
+        }
       },
       onCycleMapDisplayMode: () => {
         store.setState(cycleMapDisplayModeInState(store.getState()));
@@ -1576,7 +1653,68 @@ function bootstrap(): void {
     locationSearch.toggleButton,
   );
 
+  const handleStrategicDrillDown = (
+    targetId: string,
+    hotspotId: HotspotId,
+    mode: 'defend' | 'strike',
+  ): void => {
+    stopPlaybackLoop();
+    terrainClient.cancelChannel('path');
+    terrainClient.cancelChannel('salvo');
+    terrainClient.cancelChannel('simulation');
+    terrainClient.cancelChannel('rose');
+    terrainClient.cancelChannel('optimizer');
+    terrainClient.cancelChannel('sweep');
+    clearLocationHash();
+    lastWrittenHash = '';
+
+    const next = enterStrategicDrillDownInState(store.getState(), targetId, hotspotId, mode);
+    store.setState(next);
+    applyViewMode();
+    applyMapDisplayMode();
+    shell.selectTab(mode === 'strike' ? 'attack' : 'radars');
+
+    const target = resolveDefendedTarget(next.defendedTargetId);
+    if (target) {
+      mapController.flyToPoint(target.position, 7.2);
+    } else {
+      mapController.flyToHotspot(next.hotspot);
+    }
+
+    syncMapVectors();
+    dispatchViewshed('full');
+    dispatchPathAnalysis();
+
+    if (target) {
+      toast.show(
+        mode === 'strike'
+          ? `Strike Corridor Plotted → ${target.name} (${next.radars.length}-site full-spectrum IADS)`
+          : `Defending ${target.name} (${next.radars.length}-site full-spectrum layered IADS)`,
+        { tone: 'success', durationMs: 4200 },
+      );
+    }
+  };
+
+  strategicHud = new StrategicHud(strategicFilters, {
+    onChangeFilters: (next) => {
+      strategicFilters = next;
+      strategicLayer.setFilters(next);
+      strategicHud?.setFilters(next);
+    },
+    onFocusDefend: (targetId, hotspotId) => {
+      handleStrategicDrillDown(targetId, hotspotId, 'defend');
+    },
+    onPlanStrike: (targetId, hotspotId) => {
+      handleStrategicDrillDown(targetId, hotspotId, 'strike');
+    },
+    onDismissSiteCard: () => {
+      strategicLayer.setSelectedSite(null);
+      strategicHud?.setSelectedSite(null);
+    },
+  });
+
   appRoot.append(
+    strategicHud.rootEl,
     locationSearch.popover,
     placementBanner.element,
     profileChart.togglePillEl,
@@ -1616,6 +1754,9 @@ function bootstrap(): void {
   });
 
   const unsubscribeMapClick = mapController.onMapClick((point) => {
+    if (store.getState().viewMode === 'strategic_overview') {
+      return;
+    }
     if (store.getState().interactionMode.kind !== 'idle') {
       completePlacementAt(point);
     }
@@ -1673,6 +1814,7 @@ function bootstrap(): void {
 
     const restored = createScenarioStateFromDecoded(decoded.scenario);
     store.setState(restored);
+    applyViewMode();
     applyTerrain3DAttr();
     mapController.applyCameraSnapshot(decoded.scenario.camera);
     overlayLayer.setBrochureVisible(restored.showBrochure);
@@ -1681,13 +1823,16 @@ function bootstrap(): void {
   };
   window.addEventListener('hashchange', handleHashChange);
 
-  // Initial visual payoff: viewshed, brochure rings, markers, defended target, and default attack vector!
-  overlayLayer.setBrochureVisible(store.getState().showBrochure);
+  // Initial visual payoff: Strategic Overview (zero DEM storm) on fresh load,
+  // or immediate Tactical DEM raycasting on #s=... deep links.
+  applyViewMode();
   applyMapDisplayMode();
   syncMapVectors();
   profileChart.update(store.getState().pathAnalysis, 0, false);
-  dispatchViewshed('full');
-  dispatchPathAnalysis();
+  if (store.getState().viewMode === 'tactical') {
+    dispatchViewshed('full');
+    dispatchPathAnalysis();
+  }
 
   if (initialDecoded.kind === 'corrupted') {
     toast.show('Shared link was incomplete — loaded default theater', {
@@ -1717,6 +1862,8 @@ function bootstrap(): void {
       unsubscribeView();
       toast.destroy();
       infoModal?.destroy();
+      strategicHud?.destroy();
+      strategicLayer.destroy();
       profileChart.destroy();
       locationSearch.destroy();
       targetLayer.destroy();

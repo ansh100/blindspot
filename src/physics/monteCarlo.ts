@@ -29,6 +29,11 @@ import {
   isC2Node,
 } from './c2Network';
 import {
+  hasActiveCuasCoverageForRoute,
+  isCuasSoftKillBattery,
+  shouldLongRangeSamHoldFireForCuas,
+} from './cuasMath';
+import {
   BDA_DELAY_SEC,
   BDA_ERROR_RATE,
   computeManeuverNezFactor,
@@ -1056,10 +1061,32 @@ export function runMonteCarloSimulation(
       let sawChannelSaturation = false;
       let sawLowPkMiss = false;
 
+      // Pure WTA magazine conservation: if a live C-UAS dome covers this drone corridor, LR-SAMs hold fire
+      const liveCuasRadars: RadarSite[] = [];
+      if (threat.id === 'owa_drone') {
+        for (let bi = 0; bi < batteries.length; bi++) {
+          const b = batteries[bi];
+          if (
+            b &&
+            isCuasSoftKillBattery(b.radar) &&
+            (remainingAmmo[bi] ?? 0) > 0 &&
+            (suppressedUntilSec[bi] ?? Number.NEGATIVE_INFINITY) <= entity.sortArrivalSec
+          ) {
+            liveCuasRadars.push(b.radar);
+          }
+        }
+      }
+      const axisHasLiveCuas =
+        liveCuasRadars.length > 0 &&
+        hasActiveCuasCoverageForRoute(liveCuasRadars, plan.path.samples, threat);
+
       for (const win of plan.lockWindows) {
         const battery = batteries[win.batteryIndex];
         const channels = channelBusyUntil[win.batteryIndex];
         if (!battery || !channels) continue;
+        if (shouldLongRangeSamHoldFireForCuas(battery.radar, threat, axisHasLiveCuas)) {
+          continue;
+        }
 
         const firstMetric = win.samples[0];
         if (!firstMetric) continue;
