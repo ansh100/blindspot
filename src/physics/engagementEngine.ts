@@ -868,14 +868,16 @@ export function simulateInterceptorFlyout(
       );
       const hitEnu = vAdd(pMsl, vScale(vSub(pMslNext, pMsl), segCpa.uStar));
       const hitGeo = enuToGeo(kin.origin, hitEnu);
-      interceptPosition = hitGeo.position;
-      interceptAltitudeMsl = hitGeo.altitudeMsl;
+      // Anchor interceptPosition strictly on the payload's route trajectory at CPA time
+      // (within <= CPA_INTERCEPT_RADIUS_M of the missile) so bursts and trails meet cleanly on-route.
+      interceptPosition = cpaTgt.position;
+      interceptAltitudeMsl = cpaTgt.altitudeMsl;
       interceptDistanceKm = cpaTgt.distanceKm;
       pushTrackPoint(
         segCpa.cpaTimeSec,
-        hitGeo.position,
+        cpaTgt.position,
         hitGeo.altitudeMsl,
-        hitEnu,
+        cpaTgt.enuPos,
         speed,
         'impact',
         true,

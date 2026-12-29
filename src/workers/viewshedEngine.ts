@@ -642,6 +642,7 @@ export class ViewshedWorkerEngine {
         request.atmosphere ?? 'standard',
         request.standoffJammer ?? null,
         request.selfProtectionJamming ?? false,
+        request.seed ?? 4242,
       );
       return;
     }
@@ -875,6 +876,7 @@ export class ViewshedWorkerEngine {
     atmosphere: AtmospherePreset,
     standoffJammer: StandoffJammer | null,
     selfProtectionJamming: boolean,
+    seed: number,
   ): Promise<void> {
     if (requestId < this.latestSalvoRequestId || this.cancelledSalvoIds.has(requestId)) {
       this.postMessage({ type: 'CANCELLED', requestId, channel: 'salvo' });
@@ -940,6 +942,7 @@ export class ViewshedWorkerEngine {
           atmosphere,
           standoffJammer,
           selfProtectionJamming,
+          seed,
           shouldCancel: () => this.isSalvoStale(requestId),
         },
       );

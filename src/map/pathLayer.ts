@@ -313,6 +313,11 @@ export class PathLayer {
     string,
     { readonly marker: Marker; readonly root: HTMLElement }
   >();
+  private salvoImpactMarker: {
+    readonly marker: Marker;
+    readonly root: HTMLElement;
+    readonly badgeEl: HTMLElement;
+  } | null = null;
   private lastTrailGeoJsonMs = 0;
   private interceptorMarkers = new Map<
     string,
@@ -682,6 +687,10 @@ export class PathLayer {
       entry.marker.remove();
     }
     this.salvoBurstMarkers.clear();
+    if (this.salvoImpactMarker) {
+      this.salvoImpactMarker.marker.remove();
+      this.salvoImpactMarker = null;
+    }
   }
 
   private rebuildSalvoMarkerPool(): void {
@@ -689,14 +698,29 @@ export class PathLayer {
     const salvo = this.salvoResult;
     if (!salvo) return;
 
+    let defaultTargetEnd: GeoPoint | null = null;
+
     for (const payload of salvo.payloads) {
       const startPt = payload.waypoints[0];
       if (!startPt) continue;
+      const endPt = payload.waypoints[payload.waypoints.length - 1] ?? startPt;
+      if (!defaultTargetEnd) {
+        defaultTargetEnd = endPt;
+      }
 
+      const initSample = interpolatePolylineWithBearing(payload.waypoints, 0);
+      const initBearing = initSample?.bearingDeg ?? 0;
+
+      // MapLibre root element stays strictly clean (position:absolute, zero transforms)
       const root = document.createElement('div');
       root.className = 'salvo-payload-marker';
+      root.dataset['payloadId'] = payload.id;
+      root.dataset['axisId'] = payload.axisId;
       root.dataset['decoy'] = payload.isDecoy ? 'true' : 'false';
       root.dataset['state'] = 'pending';
+
+      const body = document.createElement('div');
+      body.className = 'salvo-marker-body';
 
       const labelEl = document.createElement('span');
       labelEl.className = 'salvo-payload-label font-mono-tabular';
@@ -704,33 +728,70 @@ export class PathLayer {
 
       const iconWrap = document.createElement('div');
       iconWrap.className = 'salvo-payload-icon';
+      iconWrap.style.transform = `rotate(${initBearing.toFixed(1)}deg)`;
       iconWrap.innerHTML = payload.isDecoy
         ? '<svg viewBox="0 0 16 16" class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="8,1.5 14.5,8 8,14.5 1.5,8"/></svg>'
         : '<svg viewBox="0 0 24 24" class="w-4 h-4" fill="currentColor"><path d="M12 2L19 20L12 16L5 20L12 2Z"/></svg>';
 
-      root.append(labelEl, iconWrap);
+      body.append(labelEl, iconWrap);
+      root.append(body);
       const marker = new Marker({ element: root, anchor: 'center' })
         .setLngLat([startPt.lng, startPt.lat])
         .addTo(this.map);
       this.salvoPayloadMarkers.set(payload.id, { marker, root, iconWrap, labelEl });
 
-      const burstPos =
-        payload.interceptPosition ?? payload.waypoints[payload.waypoints.length - 1] ?? startPt;
-      const bRoot = document.createElement('div');
-      bRoot.className = 'salvo-burst-marker';
-      bRoot.dataset['outcome'] = payload.outcome;
-      bRoot.dataset['visible'] = 'false';
-      const bRing = document.createElement('span');
-      bRing.className = 'salvo-burst-ring';
-      const bCore = document.createElement('span');
-      bCore.className = 'salvo-burst-core';
-      bCore.textContent = payload.outcome === 'leaker' ? '!' : '×';
-      bRoot.append(bRing, bCore);
+      // Only create an intercept burst marker for payloads that are actually intercepted
+      if (
+        (payload.outcome === 'intercepted' || payload.outcome === 'late_hit_keepout') &&
+        payload.interceptPosition
+      ) {
+        const bRoot = document.createElement('div');
+        bRoot.className = 'salvo-burst-marker';
+        bRoot.dataset['payloadId'] = payload.id;
+        bRoot.dataset['outcome'] = payload.outcome;
+        bRoot.dataset['visible'] = 'false';
 
-      const bMarker = new Marker({ element: bRoot, anchor: 'center' })
-        .setLngLat([burstPos.lng, burstPos.lat])
+        const bBody = document.createElement('div');
+        bBody.className = 'salvo-burst-body';
+        const bRing = document.createElement('span');
+        bRing.className = 'salvo-burst-ring';
+        const bCore = document.createElement('span');
+        bCore.className = 'salvo-burst-core';
+        bCore.textContent = '×';
+        bBody.append(bRing, bCore);
+        bRoot.append(bBody);
+
+        const bMarker = new Marker({ element: bRoot, anchor: 'center' })
+          .setLngLat([payload.interceptPosition.lng, payload.interceptPosition.lat])
+          .addTo(this.map);
+        this.salvoBurstMarkers.set(payload.id, { marker: bMarker, root: bRoot });
+      }
+    }
+
+    // Single aggregated target-impact pulse marker for surviving real leakers (never stacks!)
+    if (defaultTargetEnd) {
+      const iRoot = document.createElement('div');
+      iRoot.className = 'salvo-impact-marker';
+      iRoot.dataset['visible'] = 'false';
+
+      const iBody = document.createElement('div');
+      iBody.className = 'salvo-impact-body';
+      const iRing = document.createElement('span');
+      iRing.className = 'salvo-impact-ring';
+      const iCore = document.createElement('span');
+      iCore.className = 'salvo-impact-core';
+      iCore.textContent = '!';
+      const iBadge = document.createElement('span');
+      iBadge.className = 'salvo-impact-badge font-mono-tabular';
+      iBadge.textContent = 'IMPACT';
+
+      iBody.append(iRing, iCore, iBadge);
+      iRoot.append(iBody);
+
+      const iMarker = new Marker({ element: iRoot, anchor: 'center' })
+        .setLngLat([defaultTargetEnd.lng, defaultTargetEnd.lat])
         .addTo(this.map);
-      this.salvoBurstMarkers.set(payload.id, { marker: bMarker, root: bRoot });
+      this.salvoImpactMarker = { marker: iMarker, root: iRoot, badgeEl: iBadge };
     }
   }
 
@@ -740,28 +801,20 @@ export class PathLayer {
 
     const currentTimeSec = Math.min(1, Math.max(0, this.progress)) * salvo.totalDurationSec;
     const isInitialPreview = this.progress <= 0.001;
+    let arrivedRealLeakers = 0;
+    let latestImpactPos: GeoPoint | null = null;
 
     for (const payload of salvo.payloads) {
       const entry = this.salvoPayloadMarkers.get(payload.id);
+      if (!entry) continue;
       const burst = this.salvoBurstMarkers.get(payload.id);
-      if (!entry || !burst) continue;
 
       const duration = Math.max(0.1, payload.arrivalTimeSec - payload.launchTimeSec);
       const totalLenM = computeRouteLengthMeters(payload.waypoints);
 
-      if (isInitialPreview) {
-        const startPt = payload.waypoints[0];
-        if (startPt) {
-          entry.marker.setLngLat([startPt.lng, startPt.lat]);
-        }
+      if (isInitialPreview || currentTimeSec < payload.launchTimeSec) {
         entry.root.dataset['state'] = 'pending';
-        burst.root.dataset['visible'] = 'false';
-        continue;
-      }
-
-      if (currentTimeSec < payload.launchTimeSec) {
-        entry.root.dataset['state'] = 'pending';
-        burst.root.dataset['visible'] = 'false';
+        if (burst) burst.root.dataset['visible'] = 'false';
         continue;
       }
 
@@ -772,37 +825,45 @@ export class PathLayer {
         currentTimeSec >= hitTime;
 
       if (wasHit && payload.interceptPosition) {
-        entry.marker.setLngLat([payload.interceptPosition.lng, payload.interceptPosition.lat]);
         entry.root.dataset['state'] = payload.outcome;
-        burst.root.dataset['visible'] = 'true';
+        if (burst) {
+          burst.marker.setLngLat([payload.interceptPosition.lng, payload.interceptPosition.lat]);
+          burst.root.dataset['visible'] = 'true';
+        }
         continue;
       }
 
       if (currentTimeSec >= payload.arrivalTimeSec) {
-        const endPt = payload.waypoints[payload.waypoints.length - 1];
-        if (endPt) {
-          entry.marker.setLngLat([endPt.lng, endPt.lat]);
-        }
+        // Hide individual payload marker at target to prevent overlapping pile-up
         entry.root.dataset['state'] = 'leaker';
-        burst.root.dataset['visible'] = payload.isDecoy ? 'false' : 'true';
+        if (burst) burst.root.dataset['visible'] = 'false';
+        if (!payload.isDecoy) {
+          arrivedRealLeakers += 1;
+          latestImpactPos = payload.waypoints[payload.waypoints.length - 1] ?? latestImpactPos;
+        }
         continue;
       }
 
+      // Strictly on-path geodesic interpolation along multi-segment polyline
       const frac = Math.min(1, Math.max(0, (currentTimeSec - payload.launchTimeSec) / duration));
-      const pos = interpolatePolylineAtMeters(payload.waypoints, frac * totalLenM);
-      const ahead = interpolatePolylineAtMeters(
-        payload.waypoints,
-        Math.min(totalLenM, frac * totalLenM + Math.max(500, totalLenM * 0.01)),
-      );
-      if (pos) {
-        entry.marker.setLngLat([pos.lng, pos.lat]);
-        if (ahead && (ahead.lat !== pos.lat || ahead.lng !== pos.lng)) {
-          const brg = initialBearingDeg(pos, ahead);
-          entry.iconWrap.style.transform = `rotate(${brg.toFixed(1)}deg)`;
-        }
+      const sample = interpolatePolylineWithBearing(payload.waypoints, frac * totalLenM);
+      if (sample) {
+        entry.marker.setLngLat([sample.position.lng, sample.position.lat]);
+        entry.iconWrap.style.transform = `rotate(${sample.bearingDeg.toFixed(1)}deg)`;
       }
       entry.root.dataset['state'] = 'airborne';
-      burst.root.dataset['visible'] = 'false';
+      if (burst) burst.root.dataset['visible'] = 'false';
+    }
+
+    if (this.salvoImpactMarker) {
+      if (!isInitialPreview && arrivedRealLeakers > 0 && latestImpactPos) {
+        this.salvoImpactMarker.marker.setLngLat([latestImpactPos.lng, latestImpactPos.lat]);
+        this.salvoImpactMarker.badgeEl.textContent =
+          arrivedRealLeakers > 1 ? `IMPACT ×${arrivedRealLeakers}` : 'IMPACT ×1';
+        this.salvoImpactMarker.root.dataset['visible'] = 'true';
+      } else {
+        this.salvoImpactMarker.root.dataset['visible'] = 'false';
+      }
     }
   }
 
@@ -834,6 +895,8 @@ export class PathLayer {
         if (!entry) {
           const root = document.createElement('div');
           root.className = 'secondary-threat-marker';
+          const body = document.createElement('div');
+          body.className = 'secondary-threat-body';
           const dot = document.createElement('span');
           dot.className = 'secondary-threat-dot';
           dot.style.backgroundColor = color;
@@ -842,7 +905,8 @@ export class PathLayer {
           badge.style.borderColor = color;
           badge.style.color = color;
           badge.textContent = ax.label.slice(0, 10).toUpperCase();
-          root.append(badge, dot);
+          body.append(badge, dot);
+          root.append(body);
           const marker = new Marker({ element: root, anchor: 'center' })
             .setLngLat([pos.lng, pos.lat])
             .addTo(this.map);
@@ -1187,25 +1251,47 @@ export class PathLayer {
   }
 }
 
-function interpolatePolylineAtMeters(
+function interpolatePolylineWithBearing(
   waypoints: readonly GeoPoint[],
   distM: number,
-): GeoPoint | null {
+): { readonly position: GeoPoint; readonly bearingDeg: number } | null {
   if (waypoints.length === 0) return null;
-  if (waypoints.length === 1 || distM <= 0) return waypoints[0] ?? null;
+  if (waypoints.length === 1) {
+    return { position: waypoints[0]!, bearingDeg: 0 };
+  }
+
   let accum = 0;
+  let lastValidBearing = 0;
+
   for (let i = 0; i < waypoints.length - 1; i++) {
     const a = waypoints[i]!;
     const b = waypoints[i + 1]!;
     const seg = haversineDistanceMeters(a, b);
-    if (accum + seg >= distM && seg > 0) {
-      const f = (distM - accum) / seg;
+    if (seg > 1e-3) {
+      lastValidBearing = initialBearingDeg(a, b);
+    }
+    if (distM <= accum + seg && seg > 1e-3) {
+      const f = Math.min(1, Math.max(0, (distM - accum) / seg));
       return {
-        lat: a.lat + (b.lat - a.lat) * f,
-        lng: a.lng + (b.lng - a.lng) * f,
+        position: {
+          lat: a.lat + (b.lat - a.lat) * f,
+          lng: a.lng + (b.lng - a.lng) * f,
+        },
+        bearingDeg: lastValidBearing,
       };
     }
     accum += seg;
   }
-  return waypoints[waypoints.length - 1] ?? null;
+
+  return {
+    position: waypoints[waypoints.length - 1]!,
+    bearingDeg: lastValidBearing,
+  };
+}
+
+function interpolatePolylineAtMeters(
+  waypoints: readonly GeoPoint[],
+  distM: number,
+): GeoPoint | null {
+  return interpolatePolylineWithBearing(waypoints, distM)?.position ?? null;
 }

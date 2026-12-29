@@ -907,9 +907,10 @@ async function main() {
       const full3 = await readDisplayState();
       assert(full3.mode === 'full' && !full3.pillHidden, `Full HUD did not restore pills: ${JSON.stringify(full3)}`);
 
-      // 3. Live Multi-Payload Salvo Playback in Attack tab (6 payloads on Chabua 3-Tier Pincer)
+      // 3. Live Multi-Payload Salvo Playback in Attack tab (6 staggered payloads on Chabua 3-Tier Pincer)
       await page.click('#desktop-tab-attack');
       await page.waitForSelector('#desktop-salvo-payloads-inc', { state: 'visible', timeout: 10_000 });
+      await page.click('#desktop-salvo-spacing-staggered_8s');
       for (let i = 0; i < 5; i++) {
         await page.click('#desktop-salvo-payloads-inc');
       }
@@ -925,27 +926,129 @@ async function main() {
         { timeout: 25_000 },
       );
 
-      // Scrub playback mid-flight (55%) so multiple payloads & interceptors are simultaneously airborne
-      await page.evaluate(() => {
-        const slider = document.getElementById('desktop-attack-scrub-slider');
-        if (slider instanceof HTMLInputElement) {
-          slider.value = '550';
-          slider.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-      });
-      await page.waitForTimeout(120);
+      const scrubTo = async (thousandths) => {
+        await page.evaluate((v) => {
+          const slider = document.getElementById('desktop-attack-scrub-slider');
+          if (slider instanceof HTMLInputElement) {
+            slider.value = String(v);
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        }, thousandths);
+        await page.waitForTimeout(100);
+      };
 
-      const salvoCheck = await page.evaluate(() => {
-        const telemetry = document.getElementById('desktop-salvo-telemetry')?.textContent?.trim() || '';
-        const payloadMarkers = document.querySelectorAll('.salvo-payload-marker').length;
-        return { telemetry, payloadMarkers };
-      });
+      const readSalvoGeometry = () =>
+        page.evaluate(() => {
+          const telemetry = document.getElementById('desktop-salvo-telemetry')?.textContent?.trim() || '';
+          const visiblePayloads = [];
+          for (const el of document.querySelectorAll('.salvo-payload-marker')) {
+            const cs = getComputedStyle(el);
+            if (cs.display === 'none') continue;
+            const r = el.getBoundingClientRect();
+            const icon = el.querySelector('.salvo-payload-icon');
+            visiblePayloads.push({
+              id: el.getAttribute('data-payload-id') || '',
+              axisId: el.getAttribute('data-axis-id') || '',
+              position: cs.position,
+              cx: r.left + r.width / 2,
+              cy: r.top + r.height / 2,
+              iconTransform: icon instanceof HTMLElement ? icon.style.transform : '',
+            });
+          }
+          const visibleBursts = [];
+          for (const el of document.querySelectorAll('.salvo-burst-marker, .salvo-impact-marker')) {
+            const cs = getComputedStyle(el);
+            if (cs.display === 'none') continue;
+            const r = el.getBoundingClientRect();
+            visibleBursts.push({
+              cls: el.className,
+              position: cs.position,
+              cx: r.left + r.width / 2,
+              cy: r.top + r.height / 2,
+            });
+          }
+          const targetEl = document.querySelector('.target-diamond-marker');
+          const tr = targetEl ? targetEl.getBoundingClientRect() : null;
+          const targetCenter = tr ? { cx: tr.left + tr.width / 2, cy: tr.top + tr.height / 2 } : null;
+          return { telemetry, visiblePayloads, visibleBursts, targetCenter };
+        });
+
+      // (a) At progress = 0, ALL staggered/pending payloads must be hidden (display: none)
+      await scrubTo(0);
+      const at0 = await readSalvoGeometry();
       assert(
-        salvoCheck.payloadMarkers >= 2,
-        `Expected >= 2 salvo payload markers on map, got ${salvoCheck.payloadMarkers} (${salvoCheck.telemetry})`,
+        at0.visiblePayloads.length === 0 && at0.visibleBursts.length === 0,
+        `Expected 0 visible payloads/bursts at progress=0, got ${at0.visiblePayloads.length}p/${at0.visibleBursts.length}b`,
       );
 
-      return `4-tab ? popovers + Esc OK | Display cycle (full/clean/cinematic/full) OK | Salvo (${salvoCheck.payloadMarkers} markers): ${salvoCheck.telemetry}`;
+      // (b) Sample early flight (progress = 0.12) to capture screen anchor near Axis-1 origin
+      await scrubTo(120);
+      const atEarly = await readSalvoGeometry();
+      const earlyAx1 = atEarly.visiblePayloads.find((p) => p.axisId === 'axis-1');
+      assert(Boolean(earlyAx1), `Expected visible Axis-1 lead payload at progress=0.12`);
+
+      // (c) Scrub to mid-flight (progress = 0.50) and assert strict on-path diagonal geometry
+      await scrubTo(500);
+      const atMid = await readSalvoGeometry();
+      assert(
+        atMid.visiblePayloads.length >= 2,
+        `Expected >= 2 visible airborne payloads at mid-flight, got ${atMid.visiblePayloads.length}`,
+      );
+      assert(Boolean(atMid.targetCenter), 'Missing .target-diamond-marker screen center');
+
+      // Every visible payload & burst MUST have computed position === 'absolute' (never 'relative'!)
+      for (const p of atMid.visiblePayloads) {
+        assert(p.position === 'absolute', `Payload ${p.id} has CSS position="${p.position}" (must be "absolute")`);
+        assert(
+          /rotate\((?!0(\.0)?deg\))/.test(p.iconTransform),
+          `Payload ${p.id} chevron not rotated along diagonal route: transform="${p.iconTransform}"`,
+        );
+      }
+      for (const b of atMid.visibleBursts) {
+        assert(b.position === 'absolute', `Burst ${b.cls} has CSS position="${b.position}" (must be "absolute")`);
+      }
+
+      // Compute perpendicular distance from every visible Axis-1 payload to the diagonal line (earlyAx1 -> targetCenter)
+      const ax1Mid = atMid.visiblePayloads.filter((p) => p.axisId === 'axis-1');
+      assert(ax1Mid.length >= 2, `Expected >= 2 visible Axis-1 airborne payloads, got ${ax1Mid.length}`);
+      const xs = ax1Mid.map((p) => p.cx);
+      const xSpread = Math.max(...xs) - Math.min(...xs);
+      assert(
+        xSpread > 2,
+        `Axis-1 payloads stacked in a vertical column! xSpread=${xSpread.toFixed(1)}px (${JSON.stringify(ax1Mid)})`,
+      );
+
+      const lineAx = earlyAx1.cx;
+      const lineAy = earlyAx1.cy;
+      const lineBx = atMid.targetCenter.cx;
+      const lineBy = atMid.targetCenter.cy;
+      const lineLen = Math.hypot(lineBx - lineAx, lineBy - lineAy);
+      assert(lineLen > 40, `Axis-1 projected screen length too short (${lineLen.toFixed(1)}px)`);
+
+      let maxPerpPx = 0;
+      for (const p of ax1Mid) {
+        const perp =
+          Math.abs((lineBy - lineAy) * p.cx - (lineBx - lineAx) * p.cy + lineBx * lineAy - lineBy * lineAx) /
+          lineLen;
+        if (perp > maxPerpPx) maxPerpPx = perp;
+        assert(
+          perp <= 30,
+          `Payload ${p.id} is ${perp.toFixed(1)}px off the Axis-1 route line (max 30px)!`,
+        );
+      }
+
+      // (d) At progress = 1.0, zero airborne payload markers remain (no vertical stacking at target)
+      await scrubTo(1000);
+      const atEnd = await readSalvoGeometry();
+      assert(
+        atEnd.visiblePayloads.length === 0,
+        `Expected 0 airborne payloads at progress=1.0, got ${atEnd.visiblePayloads.length}`,
+      );
+      for (const b of atEnd.visibleBursts) {
+        assert(b.position === 'absolute', `End burst ${b.cls} has CSS position="${b.position}"`);
+      }
+
+      return `4-tab ? popovers + Esc OK | Display cycle OK | Salvo geo OK (pos=absolute, xSpread=${xSpread.toFixed(1)}px, maxOffRoute=${maxPerpPx.toFixed(1)}px, endBursts=${atEnd.visibleBursts.length})`;
     });
 
     // ── Check 11: M13B Global Theaters, Reversed Strikes & Faction-Locked IADS ─

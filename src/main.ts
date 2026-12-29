@@ -309,6 +309,7 @@ function bootstrap(): void {
       s.standoffJammer,
       s.selfProtectionJamming,
       getSecondaryAttackAxes(s),
+      s.simConfig.seed,
     );
   };
 
@@ -1449,7 +1450,10 @@ function bootstrap(): void {
         if (nextMode !== prevMode) {
           syncDefendedTargetLayer();
           schedulePathAnalysis(true);
-        } else if (patch.doctrine !== undefined && patch.doctrine !== prev.doctrine) {
+        } else if (
+          (patch.doctrine !== undefined && patch.doctrine !== prev.doctrine) ||
+          (patch.seed !== undefined && patch.seed !== prev.seed)
+        ) {
           scheduleSalvoPlayback(true);
         }
       },

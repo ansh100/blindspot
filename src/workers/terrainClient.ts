@@ -449,6 +449,7 @@ export class TerrainClient {
     standoffJammer: StandoffJammer | null = null,
     selfProtectionJamming = false,
     secondaryAxes?: readonly AttackAxis[],
+    seed = 4242,
   ): number {
     if (this.latestSalvoRequestId > 0) {
       const cancelMsg: WorkerRequest = {
@@ -479,6 +480,7 @@ export class TerrainClient {
       atmosphere,
       standoffJammer,
       selfProtectionJamming,
+      seed,
     };
     this.worker.postMessage(request);
     return requestId;

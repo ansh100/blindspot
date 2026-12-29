@@ -131,6 +131,7 @@ export type WorkerRequest =
       readonly atmosphere?: AtmospherePreset;
       readonly standoffJammer?: StandoffJammer | null;
       readonly selfProtectionJamming?: boolean;
+      readonly seed?: number;
     }
   | {
       readonly type: 'CANCEL';

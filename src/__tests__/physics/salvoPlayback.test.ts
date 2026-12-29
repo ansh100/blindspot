@@ -9,6 +9,7 @@ import {
 import {
   analyzeAttackPath,
   destinationPoint,
+  haversineDistanceMeters,
   resolveEffectiveKeepOutKm,
   runMultiPayloadPlayback,
   type ElevationSampler,
@@ -208,5 +209,196 @@ describe('Milestone 13A: Deterministic Multi-Payload Salvo Playback & Help Dicti
       expect(entry.summary.trim().length).toBeGreaterThan(25);
       expect(entry.impact.trim().length).toBeGreaterThan(20);
     }
+  });
+
+  it('places interceptPosition strictly on-route (< 350 m) with monotonic SAM tracks starting at battery (< 50 m) and ending at intercept (< 500 m)', () => {
+    const basePos: GeoPoint = { lat: 27.46, lng: 95.12 };
+    // Diagonal NE->SW route (225°)
+    const startPos = destinationPoint(basePos, 45, 130_000);
+    const midPos = destinationPoint(basePos, 45, 65_000);
+    const waypoints: readonly GeoPoint[] = [startPos, midPos, basePos];
+    const barak = createRadarFromPreset('barak_8', destinationPoint(basePos, 110, 8_000), 'barak-geo');
+    const threat = THREAT_PRESETS.cruise_missile;
+    const target = makeTarget(1500, threat.defaultRcsM2);
+
+    const salvo = runMultiPayloadPlayback(
+      waypoints,
+      [barak],
+      target,
+      threat,
+      { payloadCount: 4, decoyCount: 0, spacingMode: 'staggered_8s' },
+      FLAT_TERRAIN,
+      { doctrine: 'shoot_shoot_look', seed: 4242, useSeededPk: false },
+    );
+
+    expect(salvo).not.toBeNull();
+    if (!salvo) return;
+    expect(salvo.interceptedRealCount).toBe(4);
+
+    // Helper: geodesic interpolation along waypoints at elapsed fraction
+    const routePointAt = (wps: readonly GeoPoint[], frac: number): GeoPoint => {
+      const segs = [haversineDistanceMeters(wps[0]!, wps[1]!), haversineDistanceMeters(wps[1]!, wps[2]!)];
+      const total = segs[0]! + segs[1]!;
+      const d = Math.max(0, Math.min(total, frac * total));
+      if (d <= segs[0]!) {
+        const f = d / segs[0]!;
+        return {
+          lat: wps[0]!.lat + (wps[1]!.lat - wps[0]!.lat) * f,
+          lng: wps[0]!.lng + (wps[1]!.lng - wps[0]!.lng) * f,
+        };
+      }
+      const f = (d - segs[0]!) / segs[1]!;
+      return {
+        lat: wps[1]!.lat + (wps[2]!.lat - wps[1]!.lat) * f,
+        lng: wps[1]!.lng + (wps[2]!.lng - wps[1]!.lng) * f,
+      };
+    };
+
+    for (const p of salvo.payloads) {
+      expect(p.outcome).toBe('intercepted');
+      expect(p.interceptPosition).not.toBeNull();
+      expect(p.interceptTimeSec).not.toBeNull();
+      const frac = (p.interceptTimeSec! - p.launchTimeSec) / (p.arrivalTimeSec - p.launchTimeSec);
+      const expectedRoutePos = routePointAt(p.waypoints, frac);
+      const errM = haversineDistanceMeters(p.interceptPosition!, expectedRoutePos);
+      expect(errM).toBeLessThan(350);
+    }
+
+    for (const fl of salvo.interceptorFlights) {
+      expect(fl.track.length).toBeGreaterThanOrEqual(2);
+      // Starts strictly at firing battery (< 50 m)
+      expect(haversineDistanceMeters(fl.track[0]!.position, barak.position)).toBeLessThan(50);
+      // Monotonic timestamps
+      for (let i = 1; i < fl.track.length; i++) {
+        expect(fl.track[i]!.timeSec).toBeGreaterThanOrEqual(fl.track[i - 1]!.timeSec);
+      }
+      if (fl.outcome === 'hit') {
+        const payload = salvo.payloads.find((p) => p.id === fl.targetPayloadId)!;
+        const lastPt = fl.track[fl.track.length - 1]!;
+        expect(haversineDistanceMeters(lastPt.position, payload.interceptPosition!)).toBeLessThan(500);
+      }
+    }
+  });
+
+  it('releases ARH Pitbull channels earlier than TVM, enabling higher salvo throughput', () => {
+    const basePos: GeoPoint = { lat: 27.46, lng: 95.12 };
+    const startPos = destinationPoint(basePos, 0, 120_000);
+    const threat = THREAT_PRESETS.supersonic_cruise;
+    const target = makeTarget(3000, threat.defaultRcsM2);
+
+    // Two otherwise identical 1-channel batteries: one active_arh (25 km Pitbull) vs one tvm (holds until impact)
+    const arhBat = createRadarFromPreset('kusha_m2', basePos, 'arh-1ch', {
+      maxChannels: 1,
+      magazineSize: 12,
+      activeSeekerRangeKm: 25,
+      guidanceType: 'active_arh',
+    });
+    const tvmBat = createRadarFromPreset('kusha_m2', basePos, 'tvm-1ch', {
+      maxChannels: 1,
+      magazineSize: 12,
+      activeSeekerRangeKm: 0,
+      guidanceType: 'tvm',
+    });
+
+    const arhSalvo = runMultiPayloadPlayback(
+      [startPos, basePos],
+      [arhBat],
+      target,
+      threat,
+      { payloadCount: 8, decoyCount: 0, spacingMode: 'tight_3s' },
+      FLAT_TERRAIN,
+      { doctrine: '1_shot', useSeededPk: false },
+    );
+    const tvmSalvo = runMultiPayloadPlayback(
+      [startPos, basePos],
+      [tvmBat],
+      target,
+      threat,
+      { payloadCount: 8, decoyCount: 0, spacingMode: 'tight_3s' },
+      FLAT_TERRAIN,
+      { doctrine: '1_shot', useSeededPk: false },
+    );
+
+    expect(arhSalvo).not.toBeNull();
+    expect(tvmSalvo).not.toBeNull();
+    if (!arhSalvo || !tvmSalvo) return;
+
+    // ARH battery triggers Pitbull handover and engages >= as many (strictly more under tight contention) payloads
+    expect(arhSalvo.interceptorFlights.some((f) => f.pitbullTimeSec !== null)).toBe(true);
+    expect(tvmSalvo.interceptorFlights.every((f) => f.pitbullTimeSec === null)).toBe(true);
+    expect(arhSalvo.totalInterceptorsFired).toBeGreaterThanOrEqual(tvmSalvo.totalInterceptorsFired);
+    expect(arhSalvo.interceptedRealCount).toBeGreaterThanOrEqual(tvmSalvo.interceptedRealCount);
+  });
+
+  it('falls back seamlessly from exhausted outer-tier battery to inner-tier SHORAD battery', () => {
+    const basePos: GeoPoint = { lat: 27.46, lng: 95.12 };
+    const startPos = destinationPoint(basePos, 0, 110_000);
+    const threat = THREAT_PRESETS.cruise_missile;
+    const target = makeTarget(1500, threat.defaultRcsM2);
+
+    // Outer-tier battery has only 2 missiles; inner-tier QRSAM has 24 missiles to catch the remaining 4 payloads!
+    const outerLimited = createRadarFromPreset('kusha_m2', basePos, 'outer-2rds', {
+      magazineSize: 2,
+      maxChannels: 2,
+    });
+    const innerShorad = createRadarFromPreset('qrsam', basePos, 'inner-qrsam');
+
+    const salvo = runMultiPayloadPlayback(
+      [startPos, basePos],
+      [outerLimited, innerShorad],
+      target,
+      threat,
+      { payloadCount: 6, decoyCount: 0, spacingMode: 'staggered_8s' },
+      FLAT_TERRAIN,
+      { doctrine: '1_shot', useSeededPk: false },
+    );
+
+    expect(salvo).not.toBeNull();
+    if (!salvo) return;
+
+    const outerKills = salvo.payloads.filter((p) => p.interceptedByRadarId === 'outer-2rds').length;
+    const innerKills = salvo.payloads.filter((p) => p.interceptedByRadarId === 'inner-qrsam').length;
+    expect(outerKills).toBe(2);
+    expect(innerKills).toBe(4);
+    expect(salvo.interceptedRealCount).toBe(6);
+    expect(salvo.leakerRealCount).toBe(0);
+  });
+
+  it('uses deterministic seeded Mulberry32 Pk rolls on multi-payload salvos (reproducible for same seed)', () => {
+    const basePos: GeoPoint = { lat: 27.46, lng: 95.12 };
+    const startPos = destinationPoint(basePos, 0, 110_000);
+    const threat = THREAT_PRESETS.supersonic_cruise;
+    const target = makeTarget(1200, threat.defaultRcsM2);
+    const barak = createRadarFromPreset('barak_8', basePos, 'barak-pk', { basePk: 0.65 });
+
+    const runA = runMultiPayloadPlayback(
+      [startPos, basePos],
+      [barak],
+      target,
+      threat,
+      { payloadCount: 8, decoyCount: 0, spacingMode: 'staggered_8s' },
+      FLAT_TERRAIN,
+      { doctrine: 'shoot_look_shoot', seed: 1337, useSeededPk: true },
+    );
+    const runB = runMultiPayloadPlayback(
+      [startPos, basePos],
+      [barak],
+      target,
+      threat,
+      { payloadCount: 8, decoyCount: 0, spacingMode: 'staggered_8s' },
+      FLAT_TERRAIN,
+      { doctrine: 'shoot_look_shoot', seed: 1337, useSeededPk: true },
+    );
+
+    expect(runA).not.toBeNull();
+    expect(runB).not.toBeNull();
+    if (!runA || !runB) return;
+
+    // Identical seed produces 100% identical outcomes
+    expect(runA.interceptedRealCount).toBe(runB.interceptedRealCount);
+    expect(runA.leakerRealCount).toBe(runB.leakerRealCount);
+    expect(runA.totalInterceptorsFired).toBe(runB.totalInterceptorsFired);
+    // With Pk ~0.52 (0.65 * 0.8 supersonic) across 8 payloads under SLS, at least one miss triggers > 8 SAMs fired!
+    expect(runA.totalInterceptorsFired).toBeGreaterThan(8);
   });
 });

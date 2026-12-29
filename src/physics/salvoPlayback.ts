@@ -25,9 +25,11 @@ import {
   precomputeRouteKinematics,
   SCAN_REVISIT_SEC,
   simulateInterceptorFlyout,
+  type FlyoutSimulationResult,
 } from './engagementEngine';
 import { EMCON_AMBUSH_RANGE_FRAC, EMCON_WARMUP_SEC } from './ewMath';
 import { analyzeAttackPath } from './intercept';
+import { createMulberry32 } from './monteCarlo';
 import {
   computeDopplerNotchFactor,
   computePeakEffectiveRangeKm,
@@ -58,6 +60,14 @@ export interface SalvoPlaybackOptions {
   readonly atmosphere?: AtmospherePreset;
   readonly standoffJammer?: StandoffJammer | null;
   readonly selfProtectionJamming?: boolean;
+  readonly seed?: number;
+  /**
+   * When true, applies seeded Mulberry32 Pk + common-mode failure rolls per interceptor round.
+   * Defaults to true for multi-payload salvos (`payloadCount > 1 || decoyCount > 0`) and
+   * false for single-payload (`1w + 0d`) so 1-shot mode preserves 1:1 kinematic parity with
+   * deterministic `analyzeAttackPath`.
+   */
+  readonly useSeededPk?: boolean;
   readonly shouldCancel?: () => boolean;
 }
 
@@ -76,6 +86,14 @@ interface BatteryPoolEntry {
   readonly engagementRangeM: number;
   remainingAmmo: number;
   readonly channelBusyUntil: number[];
+}
+
+interface BatteryLockWindow {
+  readonly startTimeSec: number;
+  readonly endTimeSec: number;
+  readonly launchRelTimeSec: number;
+  readonly isRemoteCued: boolean;
+  readonly cueingLabel: string | null;
 }
 
 interface PayloadScheduleItem {
@@ -118,25 +136,45 @@ function reserveChannelAt(
   return chosen;
 }
 
-function findFirstLockWindowForBattery(
+/**
+ * Finds ALL valid lock windows along a route for a specific battery (supporting
+ * mountain ridge re-masking and re-acquisition closer to the defended asset).
+ */
+function findLockWindowsForBattery(
   samples: readonly PathSample[],
   battery: BatteryPoolEntry,
   allRadarsById: ReadonlyMap<string, RadarSite>,
   c2Conn: ReturnType<typeof evaluateIaccsConnectivity>,
   networkedIaccs: boolean,
   threatSpeedMps: number,
-): {
-  readonly startTimeSec: number;
-  readonly endTimeSec: number;
-  readonly launchRelTimeSec: number;
-  readonly isRemoteCued: boolean;
-  readonly cueingLabel: string | null;
-} | null {
+): readonly BatteryLockWindow[] {
+  const windows: BatteryLockWindow[] = [];
   let winStart: number | null = null;
   let winEnd = 0;
   let firstIsRemote = false;
   let firstCueLabel: string | null = null;
   let ambushPopup = false;
+
+  const flushWindow = (): void => {
+    if (winStart === null) return;
+    const waitSec = Math.max(
+      2.0,
+      battery.radar.reactionTimeSec +
+        (firstIsRemote ? ACTIVE_IACCS_HANDOFF_SEC : 0) +
+        (ambushPopup ? EMCON_WARMUP_SEC : 0),
+    );
+    const launchRel = winStart + waitSec;
+    if (launchRel <= winEnd) {
+      windows.push({
+        startTimeSec: winStart,
+        endTimeSec: winEnd,
+        launchRelTimeSec: launchRel,
+        isRemoteCued: firstIsRemote,
+        cueingLabel: firstCueLabel,
+      });
+    }
+    winStart = null;
+  };
 
   for (let i = 0; i < samples.length; i++) {
     const s = samples[i]!;
@@ -161,7 +199,7 @@ function findFirstLockWindowForBattery(
       !isRemote ||
       (networkedIaccs && canSamReceiveRemoteCue(c2Conn, battery.radar.id, s.detectingRadarIds));
 
-    // Check Doppler notch for organic locks
+    // Check Pulse-Doppler ground-clutter notch for organic locks
     let notched = false;
     if (locked && !isRemote) {
       const aglM = Math.max(0, s.targetAltitudeMsl - s.terrainElevationM);
@@ -187,55 +225,62 @@ function findFirstLockWindowForBattery(
       }
       winEnd = s.timeSec;
     } else if (winStart !== null) {
-      const waitSec = Math.max(
-        2.0,
-        battery.radar.reactionTimeSec +
-          (firstIsRemote ? ACTIVE_IACCS_HANDOFF_SEC : 0) +
-          (ambushPopup ? EMCON_WARMUP_SEC : 0),
-      );
-      const launchRel = winStart + waitSec;
-      if (launchRel <= winEnd) {
-        return {
-          startTimeSec: winStart,
-          endTimeSec: winEnd,
-          launchRelTimeSec: launchRel,
-          isRemoteCued: firstIsRemote,
-          cueingLabel: firstCueLabel,
-        };
-      }
-      winStart = null;
+      flushWindow();
     }
   }
 
-  if (winStart !== null) {
-    const waitSec = Math.max(
-      2.0,
-      battery.radar.reactionTimeSec +
-        (firstIsRemote ? ACTIVE_IACCS_HANDOFF_SEC : 0) +
-        (ambushPopup ? EMCON_WARMUP_SEC : 0),
-    );
-    const launchRel = winStart + waitSec;
-    if (launchRel <= winEnd) {
-      return {
-        startTimeSec: winStart,
-        endTimeSec: winEnd,
-        launchRelTimeSec: launchRel,
-        isRemoteCued: firstIsRemote,
-        cueingLabel: firstCueLabel,
-      };
-    }
-  }
+  flushWindow();
+  return windows;
+}
 
-  return null;
+function shiftAndConvertFlight(
+  base: FlyoutSimulationResult['flight'],
+  offsetSec: number,
+  targetPayloadId: string,
+  overrideOutcome?: FlyoutSimulationResult['flight']['outcome'],
+  truncateAtAbsTimeSec?: number,
+): SalvoInterceptorFlight {
+  const shiftedLaunch = Number((base.launchTimeSec + offsetSec).toFixed(2));
+  const rawEnd = Number((base.endTimeSec + offsetSec).toFixed(2));
+  const finalEnd =
+    truncateAtAbsTimeSec !== undefined && truncateAtAbsTimeSec < rawEnd
+      ? Number(Math.max(shiftedLaunch + 0.5, truncateAtAbsTimeSec).toFixed(2))
+      : rawEnd;
+
+  const shiftedTrack = base.track
+    .map((tp) => ({
+      ...tp,
+      timeSec: Number((tp.timeSec + offsetSec).toFixed(2)),
+    }))
+    .filter((tp) => tp.timeSec <= finalEnd + 0.05);
+
+  const shiftedPitbull =
+    base.pitbullTimeSec !== null && base.pitbullTimeSec + offsetSec <= finalEnd
+      ? Number((base.pitbullTimeSec + offsetSec).toFixed(2))
+      : null;
+
+  return {
+    ...base,
+    outcome: overrideOutcome ?? base.outcome,
+    launchTimeSec: shiftedLaunch,
+    pitbullTimeSec: shiftedPitbull,
+    endTimeSec: finalEnd,
+    track: shiftedTrack.length >= 2 ? shiftedTrack : base.track.slice(0, 2).map((tp) => ({
+      ...tp,
+      timeSec: Number((tp.timeSec + offsetSec).toFixed(2)),
+    })),
+    targetPayloadId,
+    absLaunchTimeSec: shiftedLaunch,
+    absEndTimeSec: finalEnd,
+  };
 }
 
 /**
- * Pure deterministic multi-payload 3D ENU salvo playback solver.
- *
- * Distributes `payloadCount` real payloads and `decoyCount` decoys across all active `1–4`
- * attack axes with TOT alignment + intra-wave stagger, and resolves real 3D Proportional
- * Navigation interceptor engagements against the shared SAM battery pool (channels, magazines,
- * firing doctrine, IACCS C2 graph, EMCON Ambush, atmosphere, EW burn-through, and Keep-Out).
+ * Pure deterministic multi-payload 3D salvo playback engine.
+ * Distributes `payloadCount` real weapons + `decoyCount` decoys across all active axes with
+ * TOT synchronization, executes real 3D ENU PN flyouts (`dtSec = 0.5`, sub-step CPA) against
+ * the shared SAM battery pool with ARH Pitbull channel release, chronological multi-tier
+ * layered fallback, seeded Mulberry32 Pk + common-mode failure rolls, and threat-aware Keep-Out.
  */
 export function runMultiPayloadPlayback(
   waypoints: readonly GeoPoint[],
@@ -264,6 +309,9 @@ export function runMultiPayloadPlayback(
   const atmosphere: AtmospherePreset = options?.atmosphere ?? 'standard';
   const standoffJammer = options?.standoffJammer ?? null;
   const selfProtectionJamming = options?.selfProtectionJamming ?? false;
+  const seed = (options?.seed ?? 4242) >>> 0;
+  const useSeededPk = options?.useSeededPk ?? (payloadCount > 1 || decoyCount > 0);
+  const rng = createMulberry32(seed);
   const threatSpeedMps = Math.max(1, (threat.speedKmh * 1000) / 3600);
 
   const c2Conn = evaluateIaccsConnectivity(radars);
@@ -348,19 +396,33 @@ export function runMultiPayloadPlayback(
   }
   batteryPool.sort((a, b) => b.engagementRangeM - a.engagementRangeM);
 
-  // Precompute earliest eligible lock window per (axis, battery)
-  const axisBatteryWindows = axes.map((ax) =>
-    batteryPool.map((bat) =>
-      findFirstLockWindowForBattery(
+  // Precompute ALL eligible lock windows per (axis, battery), then flatten chronologically
+  // so outer-tier -> mid-tier -> point-defense SHORAD engage in true spatial/temporal sequence!
+  const axisCandidateEngagements = axes.map((ax) => {
+    const candidates: { readonly bIdx: number; readonly win: BatteryLockWindow }[] = [];
+    for (let bIdx = 0; bIdx < batteryPool.length; bIdx++) {
+      const bat = batteryPool[bIdx]!;
+      const wins = findLockWindowsForBattery(
         ax.path.samples,
         bat,
         radarById,
         c2Conn,
         networkedIaccs,
         threatSpeedMps,
-      ),
-    ),
-  );
+      );
+      for (const win of wins) {
+        candidates.push({ bIdx, win });
+      }
+    }
+    // Sort chronologically by earliest engagement time, breaking ties by outer-tier range first
+    candidates.sort(
+      (a, b) =>
+        a.win.launchRelTimeSec - b.win.launchRelTimeSec ||
+        (batteryPool[b.bIdx]?.engagementRangeM ?? 0) -
+          (batteryPool[a.bIdx]?.engagementRangeM ?? 0),
+    );
+    return candidates;
+  });
 
   // 3. Distribute real payloads + leading decoys across active axes with TOT sync + stagger
   const realPerAxis = allocateEvenly(payloadCount, axes.length);
@@ -408,10 +470,23 @@ export function runMultiPayloadPlayback(
     }
   }
 
-  // Sort chronologically by expected arrival / launch so shared channels contend in real time
-  schedule.sort((a, b) => a.arrivalTimeSec - b.arrivalTimeSec || a.launchTimeSec - b.launchTimeSec);
+  // Sort chronologically by launch / arrival so shared channels contend in real time
+  schedule.sort((a, b) => a.launchTimeSec - b.launchTimeSec || a.arrivalTimeSec - b.arrivalTimeSec);
 
-  // 4. Sequentially resolve 3D ENU interceptor flyouts against the shared SAM pool
+  const resolveShotKill = (fly: FlyoutSimulationResult, commonModeFail: boolean): boolean => {
+    if (fly.flight.outcome !== 'hit' || !fly.interceptPosition) {
+      return false;
+    }
+    if (!useSeededPk) {
+      return true;
+    }
+    if (commonModeFail) {
+      return false;
+    }
+    return rng() < fly.flight.terminalPk;
+  };
+
+  // 4. Sequentially resolve 3D ENU interceptor flyouts across all tiers against the shared SAM pool
   const resolvedPayloads: SalvoPayloadTrack[] = [];
   const allFlights: SalvoInterceptorFlight[] = [];
   let flightSeq = 1;
@@ -424,7 +499,7 @@ export function runMultiPayloadPlayback(
     if (shouldCancel?.()) return null;
 
     const ax = axes[item.axisIndex]!;
-    const winList = axisBatteryWindows[item.axisIndex] ?? [];
+    const candidates = axisCandidateEngagements[item.axisIndex] ?? [];
 
     let outcome: SalvoPayloadOutcome = 'leaker';
     let interceptTimeSec: number | null = null;
@@ -433,11 +508,17 @@ export function runMultiPayloadPlayback(
     let interceptedByRadarLabel: string | null = null;
     let decoyEngaged = false;
 
-    for (let bIdx = 0; bIdx < batteryPool.length; bIdx++) {
+    for (const { bIdx, win } of candidates) {
       const bat = batteryPool[bIdx]!;
-      const win = winList[bIdx];
-      if (!win) continue;
       if (bat.remainingAmmo <= 0) continue;
+
+      // If we already have a late hit inside Keep-Out, do not engage AFTER that late hit time
+      if (
+        interceptTimeSec !== null &&
+        item.launchTimeSec + win.launchRelTimeSec >= interceptTimeSec
+      ) {
+        continue;
+      }
 
       // Advance launch time if all channels are currently busy, as long as we stay inside lock window
       let launchRelSec = win.launchRelTimeSec;
@@ -451,6 +532,7 @@ export function runMultiPayloadPlayback(
         launchRelSec = shiftedRel;
       }
 
+      // 3D ENU PN flyout at high-precision dtSec = 0.5 s with continuous sub-step CPA
       const fly1 = simulateInterceptorFlyout({
         interceptorId: `salvo-flt-${flightSeq}`,
         battery: bat.radar,
@@ -463,12 +545,14 @@ export function runMultiPayloadPlayback(
         kin: ax.kin,
         sampleElevation,
         atmosphere,
-        dtSec: 1.0,
+        dtSec: 0.5,
         recordTrack: true,
       });
 
       const absLaunch1 = item.launchTimeSec + launchRelSec;
-      const absRelease1 = item.launchTimeSec + fly1.channelReleaseTimeSec + CHANNEL_RESET_BUFFER_SEC;
+      // ARH Pitbull releases fire-control channel at pitbullTimeSec; TVM/SARH/Command holds until endTimeSec
+      const absRelease1 =
+        item.launchTimeSec + fly1.channelReleaseTimeSec + CHANNEL_RESET_BUFFER_SEC;
       const chIdx = reserveChannelAt(bat.channelBusyUntil, absLaunch1, absRelease1);
       if (chIdx < 0) {
         continue;
@@ -478,28 +562,22 @@ export function runMultiPayloadPlayback(
       flightSeq += 1;
       if (item.isDecoy) decoyEngaged = true;
 
-      const shiftFlight = (
-        base: typeof fly1.flight,
-        offsetSec: number,
-      ): SalvoInterceptorFlight => ({
-        ...base,
-        launchTimeSec: base.launchTimeSec + offsetSec,
-        pitbullTimeSec: base.pitbullTimeSec !== null ? base.pitbullTimeSec + offsetSec : null,
-        endTimeSec: base.endTimeSec + offsetSec,
-        track: base.track.map((tp) => ({
-          ...tp,
-          timeSec: tp.timeSec + offsetSec,
-        })),
-        targetPayloadId: item.id,
-        absLaunchTimeSec: base.launchTimeSec + offsetSec,
-        absEndTimeSec: base.endTimeSec + offsetSec,
-      });
+      // Correlated common-mode failure draw for this battery's salvo (matches monteCarlo.ts)
+      const commonModeFail = useSeededPk && rng() < bat.radar.commonModeFailureRate;
+      const hit1 = resolveShotKill(fly1, commonModeFail);
 
-      allFlights.push(shiftFlight(fly1.flight, item.launchTimeSec));
+      const shifted1 = shiftAndConvertFlight(
+        fly1.flight,
+        item.launchTimeSec,
+        item.id,
+        fly1.flight.outcome === 'hit' && !hit1 ? 'missed' : undefined,
+      );
+      allFlights.push(shifted1);
 
-      // Doctrine: SSL launches a paired 2nd staggered round (+1.5 s) if ammo allows
-      let bestHitFly = fly1.flight.outcome === 'hit' ? fly1 : null;
+      let winningFly: FlyoutSimulationResult | null = hit1 ? fly1 : null;
+
       if (doctrine === 'shoot_shoot_look' && bat.remainingAmmo > 0) {
+        // Paired 2nd staggered round (+1.5 s) launched before Shot 1 arrives
         const launchRel2 = launchRelSec + SSL_SECOND_ROUND_STAGGER_SEC;
         if (launchRel2 <= win.endTimeSec) {
           const fly2 = simulateInterceptorFlyout({
@@ -514,19 +592,43 @@ export function runMultiPayloadPlayback(
             kin: ax.kin,
             sampleElevation,
             atmosphere,
-            dtSec: 1.0,
+            dtSec: 0.5,
             recordTrack: true,
           });
           bat.remainingAmmo -= 1;
           flightSeq += 1;
-          const absRelease2 = item.launchTimeSec + fly2.channelReleaseTimeSec + CHANNEL_RESET_BUFFER_SEC;
+          const absRelease2 =
+            item.launchTimeSec + fly2.channelReleaseTimeSec + CHANNEL_RESET_BUFFER_SEC;
           bat.channelBusyUntil[chIdx] = Math.max(bat.channelBusyUntil[chIdx] ?? 0, absRelease2);
-          allFlights.push(shiftFlight(fly2.flight, item.launchTimeSec));
-          if (!bestHitFly && fly2.flight.outcome === 'hit') {
-            bestHitFly = fly2;
+
+          if (winningFly) {
+            // Shot 1 already destroyed the payload: truncate Shot 2 cleanly at Shot 1's intercept time
+            allFlights.push(
+              shiftAndConvertFlight(
+                fly2.flight,
+                item.launchTimeSec,
+                item.id,
+                'missed',
+                shifted1.absEndTimeSec,
+              ),
+            );
+          } else {
+            const hit2 = resolveShotKill(fly2, commonModeFail);
+            allFlights.push(
+              shiftAndConvertFlight(
+                fly2.flight,
+                item.launchTimeSec,
+                item.id,
+                fly2.flight.outcome === 'hit' && !hit2 ? 'missed' : undefined,
+              ),
+            );
+            if (hit2) {
+              winningFly = fly2;
+            }
           }
         }
-      } else if (doctrine === 'shoot_look_shoot' && !bestHitFly && bat.remainingAmmo > 0) {
+      } else if (doctrine === 'shoot_look_shoot' && !winningFly && bat.remainingAmmo > 0) {
+        // Shoot-Look-Shoot: re-engage after Shot 1 outcome + BDA delay if still in lock window
         const launchRel2 = fly1.flight.endTimeSec + BDA_DELAY_SEC;
         if (launchRel2 <= win.endTimeSec) {
           const fly2 = simulateInterceptorFlyout({
@@ -541,41 +643,52 @@ export function runMultiPayloadPlayback(
             kin: ax.kin,
             sampleElevation,
             atmosphere,
-            dtSec: 1.0,
+            dtSec: 0.5,
             recordTrack: true,
           });
           bat.remainingAmmo -= 1;
           flightSeq += 1;
-          const absRelease2 = item.launchTimeSec + fly2.channelReleaseTimeSec + CHANNEL_RESET_BUFFER_SEC;
+          const absRelease2 =
+            item.launchTimeSec + fly2.channelReleaseTimeSec + CHANNEL_RESET_BUFFER_SEC;
           bat.channelBusyUntil[chIdx] = Math.max(bat.channelBusyUntil[chIdx] ?? 0, absRelease2);
-          allFlights.push(shiftFlight(fly2.flight, item.launchTimeSec));
-          if (fly2.flight.outcome === 'hit') {
-            bestHitFly = fly2;
+
+          const slsCommonModeFail = useSeededPk && rng() < bat.radar.commonModeFailureRate;
+          const hit2 = resolveShotKill(fly2, slsCommonModeFail);
+          allFlights.push(
+            shiftAndConvertFlight(
+              fly2.flight,
+              item.launchTimeSec,
+              item.id,
+              fly2.flight.outcome === 'hit' && !hit2 ? 'missed' : undefined,
+            ),
+          );
+          if (hit2) {
+            winningFly = fly2;
           }
         }
       }
 
-      if (bestHitFly && bestHitFly.interceptPosition) {
-        const absHitTime = item.launchTimeSec + bestHitFly.flight.endTimeSec;
+      if (winningFly && winningFly.interceptPosition) {
+        const absHitTime = Number((item.launchTimeSec + winningFly.flight.endTimeSec).toFixed(2));
         const insideKeepOut =
           keepOutM > 0 &&
           defendedTarget !== null &&
-          haversineDistanceMeters(bestHitFly.interceptPosition, defendedTarget.position) <= keepOutM;
+          haversineDistanceMeters(winningFly.interceptPosition, defendedTarget.position) <=
+            keepOutM;
 
         if (!insideKeepOut) {
           outcome = 'intercepted';
           interceptTimeSec = absHitTime;
-          interceptPosition = bestHitFly.interceptPosition;
+          interceptPosition = winningFly.interceptPosition;
           interceptedByRadarId = bat.radar.id;
           interceptedByRadarLabel = bat.radar.label;
           break;
-        } else if (outcome !== 'late_hit_keepout') {
+        } else if (outcome !== 'late_hit_keepout' || (interceptTimeSec !== null && absHitTime < interceptTimeSec)) {
           outcome = 'late_hit_keepout';
           interceptTimeSec = absHitTime;
-          interceptPosition = bestHitFly.interceptPosition;
+          interceptPosition = winningFly.interceptPosition;
           interceptedByRadarId = bat.radar.id;
           interceptedByRadarLabel = bat.radar.label;
-          // Continue checking if another battery achieved an outer-keep-out intercept; otherwise keep late hit
         }
       }
     }

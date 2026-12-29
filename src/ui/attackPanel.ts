@@ -499,11 +499,13 @@ export class AttackPanel {
         } else if (salvo) {
           const tNow = state.playbackProgress * salvo.totalDurationSec;
           const isInitial = state.playbackProgress <= 0.001;
+          const finalSummary =
+            `Final: ${salvo.interceptedRealCount}/${salvo.totalRealPayloads} Intercepted` +
+            (salvo.lateKeepOutRealCount > 0 ? ` · ${salvo.lateKeepOutRealCount} Late KO` : '') +
+            ` · ${salvo.leakerRealCount} Leakers · ${salvo.totalInterceptorsFired} SAMs Fired`;
+
           if (isInitial) {
-            this.salvoTelemetryEl.textContent =
-              `Salvo Ready: ${salvo.interceptedRealCount}/${salvo.totalRealPayloads} Intercepted` +
-              (salvo.lateKeepOutRealCount > 0 ? ` · ${salvo.lateKeepOutRealCount} Late KO` : '') +
-              ` · ${salvo.leakerRealCount} Leakers · ${salvo.totalInterceptorsFired} SAMs Fired`;
+            this.salvoTelemetryEl.textContent = `Salvo Ready · ${finalSummary}`;
           } else {
             let interceptedNow = 0;
             let airborneNow = 0;
@@ -524,7 +526,7 @@ export class AttackPanel {
             }
             const firedNow = salvo.interceptorFlights.filter((f) => tNow >= f.absLaunchTimeSec).length;
             this.salvoTelemetryEl.textContent =
-              `T+${formatDuration(tNow)} · Intercepted ${interceptedNow}/${salvo.totalRealPayloads} · Airborne ${airborneNow} · Leakers ${leakersNow} · SAMs Fired ${firedNow}`;
+              `T+${formatDuration(tNow)} · Airborne ${airborneNow} · Intercepted ${interceptedNow}/${salvo.totalRealPayloads} · Leakers ${leakersNow} · SAMs Fired ${firedNow} | ${finalSummary}`;
           }
         } else {
           this.salvoTelemetryEl.textContent = 'Plot route to compute salvo playback';
