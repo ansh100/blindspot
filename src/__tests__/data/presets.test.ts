@@ -25,13 +25,14 @@ import {
 } from '../../data';
 
 describe('radar presets', () => {
-  it('defines all 14 unique radar & C2 presets with valid specifications', () => {
-    expect(RADAR_PRESET_LIST).toHaveLength(14);
+  it('defines all 22 unique radar & C2 presets with valid specifications', () => {
+    expect(RADAR_PRESET_LIST).toHaveLength(22);
     const ids = new Set(RADAR_PRESET_LIST.map((p) => p.id));
-    expect(ids.size).toBe(14);
+    expect(ids.size).toBe(22);
 
     for (const preset of RADAR_PRESET_LIST) {
       expect(validateRadarPreset(preset)).toBe(true);
+      expect(preset.operators.length).toBeGreaterThan(0);
     }
     expect(RADAR_PRESETS.iaccs_c2.category).toBe('c2');
     expect(RADAR_PRESETS.iaccs_c2.datalinkRangeKm).toBe(280);
@@ -97,10 +98,10 @@ describe('RCS and threat presets', () => {
 });
 
 describe('hotspot presets', () => {
-  it('defines 4 curated real-world hotspots with valid radar sites and waypoints', () => {
-    expect(HOTSPOTS).toHaveLength(4);
+  it('defines 11 curated regional and global hotspots with valid radar sites and waypoints', () => {
+    expect(HOTSPOTS).toHaveLength(11);
     const ids = new Set(HOTSPOTS.map((h) => h.id));
-    expect(ids.size).toBe(4);
+    expect(ids.size).toBe(11);
 
     for (const hotspot of HOTSPOTS) {
       expect(validateHotspotPreset(hotspot)).toBe(true);

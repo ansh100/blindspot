@@ -3,6 +3,7 @@ import {
   buildAttackRouteToTarget,
   DEFAULT_HOTSPOT,
   DEFENDED_TARGET_MAP,
+  DEFENSE_TEMPLATES,
   findNearestOpposingOrigin,
   HOTSPOT_MAP,
   HOTSPOTS,
@@ -50,6 +51,7 @@ import {
   setPrimaryWaypointsInState,
   switchTargetToAgl,
   toggleNetworkedIaccsInState,
+  toggleSandboxUnlockFactionsInState,
   toggleSelfProtectionJammingInState,
   undoWaypointInState,
   updateRadarInState,
@@ -636,6 +638,7 @@ function bootstrap(): void {
       seadArmCount: s.simConfig.seadArmCount,
       secondaryAxes: getSecondaryAttackAxes(s),
       totWindowSec: s.simConfig.totWindowSec,
+      sandboxUnlockFactions: s.sandboxUnlockFactions,
     });
     lastWrittenHash = hash;
     window.history.replaceState(null, '', hash);
@@ -1145,6 +1148,16 @@ function bootstrap(): void {
         store.setState(switchTargetToAgl(store.getState()));
         scheduleViewshed('full');
       },
+      onToggleSandboxUnlock: () => {
+        const next = toggleSandboxUnlockFactionsInState(store.getState());
+        store.setState(next);
+        toast.show(
+          next.sandboxUnlockFactions
+            ? 'Sandbox Unlock ON — all faction SAM presets unlocked'
+            : 'Faction Lock ON — SAM placement restricted to defending operator',
+          { tone: 'info', durationMs: 3200 },
+        );
+      },
       onSelectThreat: (threatId: ThreatPresetId) => {
         stopPlaybackLoop();
         store.setState(selectThreatPresetInState(store.getState(), threatId));
@@ -1268,7 +1281,8 @@ function bootstrap(): void {
         terrainClient.cancelChannel('rose');
         terrainClient.cancelChannel('optimizer');
         terrainClient.cancelChannel('sweep');
-        store.setState({
+        const prevRadars = store.getState().radars;
+        const nextState = {
           ...selectDefendedTargetInState(store.getState(), targetId),
           simRunning: false,
           simProgressText: null,
@@ -1278,9 +1292,14 @@ function bootstrap(): void {
           roseProgressText: null,
           optimizerRunning: false,
           optimizerProgressText: null,
-        });
-        syncDefendedTargetLayer();
-        schedulePathAnalysis(true);
+        };
+        store.setState(nextState);
+        syncMapVectors();
+        if (nextState.radars !== prevRadars) {
+          scheduleViewshed('full');
+        } else {
+          schedulePathAnalysis(true);
+        }
         const selected = resolveDefendedTarget(targetId);
         if (selected) {
           mapController.flyToPoint(selected.position, 7.2);
@@ -1329,13 +1348,11 @@ function bootstrap(): void {
         });
       },
       onQuickDeployDefense: (target: DefendedTarget, templateId: DefenseTemplateId) => {
-        store.setState(quickDeployDefenseForTarget(store.getState(), target, templateId));
+        const nextState = quickDeployDefenseForTarget(store.getState(), target, templateId);
+        store.setState(nextState);
         syncMapVectors();
         scheduleViewshed('full');
-        const label =
-          templateId === 'indigenous_3_tier'
-            ? 'Kusha-M2 + Barak-8 + QRSAM'
-            : 'S-400 + Akash-NG';
+        const label = DEFENSE_TEMPLATES[nextState.defenseTemplate].toastLabel;
         toast.show(`Deployed ${label} defending ${target.name}`, {
           tone: 'success',
           durationMs: 3800,

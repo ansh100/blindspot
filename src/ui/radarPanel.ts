@@ -1,7 +1,11 @@
-import { RADAR_PRESET_LIST, RADAR_PRESETS } from '../data';
+import { RADAR_PRESETS } from '../data';
 import {
   effectiveStaticRadarRangeKm,
   evaluateUndergroundMslHint,
+  FACTION_META,
+  getAllowedPresetsForFaction,
+  getLockedPresetsForFaction,
+  isPresetAllowedForFaction,
 } from '../physics';
 import {
   MAX_AWACS_ALT_M,
@@ -21,6 +25,7 @@ import {
 } from '../state/store';
 import type {
   AtmospherePreset,
+  OperatorFaction,
   RadarPresetId,
   RadarSite,
   TargetProfile,
@@ -38,6 +43,8 @@ export interface RadarPanelState {
   readonly stats: ViewshedStats | null;
   readonly atmosphere?: AtmospherePreset;
   readonly threat?: ThreatProfile;
+  readonly defenderFaction: OperatorFaction;
+  readonly sandboxUnlockFactions: boolean;
 }
 
 export interface RadarPanelCallbacks {
@@ -53,6 +60,7 @@ export interface RadarPanelCallbacks {
   ) => void;
   readonly onDeleteRadar: (radarId: string) => void;
   readonly onSwitchToAgl: () => void;
+  readonly onToggleSandboxUnlock: () => void;
 }
 
 interface EditorRefs {
@@ -146,6 +154,8 @@ export class RadarPanel {
       selected ? `${selected.presetId}:${selected.sectorEnabled ? 1 : 0}:${selected.mountReference}` : 'no-sel',
       this.pickerOpen ? 'picker-open' : 'picker-closed',
       state.interactionMode.kind,
+      state.defenderFaction,
+      state.sandboxUnlockFactions ? 'sb1' : 'sb0',
     ].join('|');
   }
 
@@ -178,6 +188,7 @@ export class RadarPanel {
     section.append(this.buildMythVsRealityCard());
     section.append(this.buildLegendStrip());
     section.append(this.buildMslHintBanner());
+    section.append(this.buildFactionLockBar(state));
     section.append(this.buildAddRadarSection(state));
 
     // Active site header
@@ -305,6 +316,40 @@ export class RadarPanel {
     return wrap;
   }
 
+  private buildFactionLockBar(state: RadarPanelState): HTMLElement {
+    const meta = FACTION_META[state.defenderFaction];
+    const bar = document.createElement('div');
+    bar.id = `${this.scope}-faction-bar`;
+    bar.className =
+      'rounded-xl bg-slate-900/75 border border-slate-700/50 px-2.5 py-2 flex items-center justify-between gap-2';
+
+    const left = document.createElement('div');
+    left.className = 'flex items-center gap-1.5 min-w-0';
+
+    const badge = document.createElement('span');
+    badge.id = `${this.scope}-faction-badge`;
+    badge.dataset['faction'] = state.defenderFaction;
+    badge.className = `font-mono-tabular text-[10px] font-bold px-2 py-0.5 rounded-md border truncate ${meta.badgeClass}`;
+    badge.textContent = meta.iadsLabel;
+
+    left.append(badge, createHelpButton('faction_lock', this.scope));
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.id = `${this.scope}-sandbox-unlock-toggle`;
+    toggleBtn.type = 'button';
+    toggleBtn.setAttribute('aria-pressed', state.sandboxUnlockFactions ? 'true' : 'false');
+    toggleBtn.textContent = state.sandboxUnlockFactions ? 'Sandbox: UNLOCKED' : 'Sandbox: Unlock All';
+    toggleBtn.className = state.sandboxUnlockFactions
+      ? 'min-h-[34px] px-2.5 rounded-lg text-[10px] font-semibold bg-amber-500/20 text-amber-200 border border-amber-400/55 cursor-pointer shrink-0 transition-colors'
+      : 'min-h-[34px] px-2.5 rounded-lg text-[10px] font-medium bg-slate-800/85 text-slate-300 border border-slate-600/50 hover:text-white cursor-pointer shrink-0 transition-colors';
+    toggleBtn.addEventListener('click', () => {
+      this.callbacks.onToggleSandboxUnlock();
+    });
+
+    bar.append(left, toggleBtn);
+    return bar;
+  }
+
   private buildAddRadarSection(state: RadarPanelState): HTMLElement {
     const wrap = document.createElement('div');
     wrap.className = 'space-y-2';
@@ -336,19 +381,46 @@ export class RadarPanel {
     wrap.append(toggleBtn);
 
     if (this.pickerOpen && !atCap) {
+      const factionMeta = FACTION_META[state.defenderFaction];
+      const allowedPresets = getAllowedPresetsForFaction(
+        state.defenderFaction,
+        state.sandboxUnlockFactions,
+      );
+      const lockedPresets = getLockedPresetsForFaction(
+        state.defenderFaction,
+        state.sandboxUnlockFactions,
+      );
+
       const pickerHead = document.createElement('div');
       pickerHead.className = 'flex items-center justify-between px-0.5';
       const pickerLbl = document.createElement('span');
       pickerLbl.className = 'text-[10px] font-semibold uppercase tracking-wider text-slate-400';
-      pickerLbl.textContent = 'Select Radar, EWR, or C2 Node';
+      pickerLbl.textContent = state.sandboxUnlockFactions
+        ? 'All Presets (Sandbox Unlocked)'
+        : `${factionMeta.shortName} & Support Systems`;
       pickerHead.append(pickerLbl, createHelpButton('iaccs_c2', this.scope));
       wrap.append(pickerHead);
+
+      const formatPresetSpec = (preset: (typeof allowedPresets)[number]): string => {
+        const bandTag = preset.radarBand.toUpperCase();
+        return preset.category === 'c2'
+          ? `${preset.datalinkRangeKm ?? 280}km · C2 Relay`
+          : preset.category === 'ewr'
+            ? `${preset.refRangeKm}km · ${bandTag} Sensor`
+            : preset.mountReference === 'msl'
+              ? `${preset.refRangeKm}km · ${bandTag} Air`
+              : preset.engagementRangeKm > 0 && preset.engagementRangeKm < preset.refRangeKm
+                ? `Eng ${preset.engagementRangeKm}k · ${bandTag}`
+                : preset.defaultSectorWidthDeg < 360
+                  ? `${preset.refRangeKm}km · ${bandTag} ${preset.defaultSectorWidthDeg}°`
+                  : `${preset.refRangeKm}km · ${bandTag}-band`;
+      };
 
       const grid = document.createElement('div');
       grid.id = `${this.scope}-add-radar-grid`;
       grid.className = 'grid grid-cols-2 gap-1.5';
 
-      for (const preset of RADAR_PRESET_LIST) {
+      for (const preset of allowedPresets) {
         const itemBtn = document.createElement('button');
         itemBtn.id = `${this.scope}-add-preset-${preset.id}`;
         itemBtn.type = 'button';
@@ -361,19 +433,7 @@ export class RadarPanel {
 
         const specEl = document.createElement('div');
         specEl.className = 'font-mono-tabular text-[10px] text-slate-400 truncate';
-        const bandTag = preset.radarBand.toUpperCase();
-        specEl.textContent =
-          preset.category === 'c2'
-            ? `${preset.datalinkRangeKm ?? 280}km · C2 Relay`
-            : preset.category === 'ewr'
-              ? `${preset.refRangeKm}km · ${bandTag} Sensor`
-              : preset.mountReference === 'msl'
-                ? `${preset.refRangeKm}km · ${bandTag} Air`
-                : preset.engagementRangeKm > 0 && preset.engagementRangeKm < preset.refRangeKm
-                  ? `Eng ${preset.engagementRangeKm}k · ${bandTag}`
-                  : preset.defaultSectorWidthDeg < 360
-                    ? `${preset.refRangeKm}km · ${bandTag} ${preset.defaultSectorWidthDeg}°`
-                    : `${preset.refRangeKm}km · ${bandTag}-band`;
+        specEl.textContent = formatPresetSpec(preset);
 
         itemBtn.append(nameEl, specEl);
         itemBtn.addEventListener('click', () => {
@@ -384,6 +444,42 @@ export class RadarPanel {
       }
 
       wrap.append(grid);
+
+      if (lockedPresets.length > 0) {
+        const lockedHead = document.createElement('div');
+        lockedHead.className =
+          'text-[10px] font-semibold uppercase tracking-wider text-slate-500 pt-1 px-0.5';
+        lockedHead.textContent = `Locked — Other Factions (${lockedPresets.length})`;
+        wrap.append(lockedHead);
+
+        const lockedGrid = document.createElement('div');
+        lockedGrid.id = `${this.scope}-locked-radar-grid`;
+        lockedGrid.className = 'grid grid-cols-2 gap-1.5';
+
+        for (const preset of lockedPresets) {
+          const itemBtn = document.createElement('button');
+          itemBtn.id = `${this.scope}-add-preset-${preset.id}`;
+          itemBtn.type = 'button';
+          itemBtn.disabled = true;
+          itemBtn.dataset['factionLocked'] = 'true';
+          itemBtn.title = `Blocked under ${factionMeta.iadsLabel} lock — enable Sandbox Unlock to place`;
+          itemBtn.className =
+            'min-h-[40px] text-left px-2.5 py-1.5 rounded-xl bg-slate-950/60 border border-slate-800/70 opacity-50 cursor-not-allowed';
+
+          const nameEl = document.createElement('div');
+          nameEl.className = 'text-[11px] font-medium text-slate-400 truncate';
+          nameEl.textContent = `🔒 ${preset.shortName}`;
+
+          const specEl = document.createElement('div');
+          specEl.className = 'font-mono-tabular text-[9px] text-slate-500 truncate uppercase';
+          specEl.textContent = `${preset.operators.join(' / ')} only`;
+
+          itemBtn.append(nameEl, specEl);
+          lockedGrid.append(itemBtn);
+        }
+
+        wrap.append(lockedGrid);
+      }
     }
 
     return wrap;
@@ -957,15 +1053,33 @@ export class RadarPanel {
             ? `${groundElev.toLocaleString()}m DEM`
             : 'DEM …';
 
+      const factionAllowed = isPresetAllowedForFaction(
+        radar.presetId,
+        state.defenderFaction,
+        state.sandboxUnlockFactions,
+      );
+      const lockedOutOfFaction = !radar.enabled && !factionAllowed;
+
       ref.eyeBtn.innerHTML = eyeSvg(radar.enabled);
+      ref.eyeBtn.disabled = lockedOutOfFaction;
+      ref.eyeBtn.title = lockedOutOfFaction
+        ? `Out of faction for ${FACTION_META[state.defenderFaction].iadsLabel} — enable Sandbox Unlock to re-enable`
+        : radar.enabled
+          ? 'Disable radar'
+          : 'Enable radar';
       ref.eyeBtn.setAttribute('aria-pressed', radar.enabled ? 'true' : 'false');
-      ref.eyeBtn.className = radar.enabled
-        ? 'w-11 shrink-0 flex items-center justify-center border-l panel-divider cursor-pointer text-emerald-400 hover:bg-white/8 transition-colors'
-        : 'w-11 shrink-0 flex items-center justify-center border-l panel-divider cursor-pointer text-slate-500 hover:text-slate-300 hover:bg-white/8 transition-colors';
+      ref.eyeBtn.className = lockedOutOfFaction
+        ? 'w-11 shrink-0 flex items-center justify-center border-l panel-divider cursor-not-allowed text-rose-400/50 opacity-60'
+        : radar.enabled
+          ? 'w-11 shrink-0 flex items-center justify-center border-l panel-divider cursor-pointer text-emerald-400 hover:bg-white/8 transition-colors'
+          : 'w-11 shrink-0 flex items-center justify-center border-l panel-divider cursor-pointer text-slate-500 hover:text-slate-300 hover:bg-white/8 transition-colors';
 
       const tags: string[] = isC2
         ? ['C2 RELAY']
         : [radar.radarBand === 'vhf' ? 'VHF' : `${radar.radarBand.toUpperCase()}-Band`];
+      if (!factionAllowed) {
+        tags.push('OUT OF FACTION');
+      }
       if (radar.emconMode === 'ambush' && !isEwr && !isC2 && radar.presetId !== 'awacs') {
         tags.push('AMBUSH');
       }
@@ -974,15 +1088,17 @@ export class RadarPanel {
         tags.push(`${radar.sectorWidthDeg}° @ ${radar.sectorAzimuthDeg}°`);
       }
       ref.tagsEl.textContent = tags.join(' · ');
-      ref.tagsEl.className = isC2
-        ? 'text-indigo-300'
-        : isEwr
-          ? 'text-violet-300'
-          : radar.emconMode === 'ambush'
-            ? 'text-fuchsia-300'
-            : radar.mastExtended40V6M
-              ? 'text-amber-300'
-              : 'text-cyan-300';
+      ref.tagsEl.className = !factionAllowed
+        ? 'text-rose-300 font-semibold'
+        : isC2
+          ? 'text-indigo-300'
+          : isEwr
+            ? 'text-violet-300'
+            : radar.emconMode === 'ambush'
+              ? 'text-fuchsia-300'
+              : radar.mastExtended40V6M
+                ? 'text-amber-300'
+                : 'text-cyan-300';
     }
 
     if (this.editorRefs) {

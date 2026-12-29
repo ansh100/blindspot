@@ -44,9 +44,9 @@ function createMemoryStorage(throwQuota = false): Storage {
 }
 
 describe('Zero-Backend Local Scenario Library', () => {
-  it('provides 3 valid built-in Starter Studies covering Ladakh, Chabua 2-Axis Pincer + C2, and Arabian Sea Ducting', () => {
+  it('provides 5 valid built-in Starter Studies including India->Sargodha and Eastern Europe Shield', () => {
     const studies = buildStarterStudies();
-    expect(studies).toHaveLength(3);
+    expect(studies).toHaveLength(5);
 
     for (const study of studies) {
       expect(study.builtIn).toBe(true);

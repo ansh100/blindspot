@@ -53,9 +53,9 @@ const BASE_CONFIG: MonteCarloConfig = {
   keepOutMode: 'off',
 };
 
-describe('Indian Subcontinent Defended Target Catalog', () => {
-  it('contains 34 valid verified sites across all 5 categories and 4 sectors', () => {
-    expect(DEFENDED_TARGET_CATALOG).toHaveLength(34);
+describe('Global & Indian Subcontinent Defended Target Catalog', () => {
+  it('contains 54 valid verified sites across all 5 categories and 7 sectors', () => {
+    expect(DEFENDED_TARGET_CATALOG).toHaveLength(54);
 
     const ids = new Set<string>();
     const categories = new Set<string>();
@@ -72,7 +72,7 @@ describe('Indian Subcontinent Defended Target Catalog', () => {
     }
 
     expect(categories.size).toBe(5);
-    expect(sectors.size).toBe(4);
+    expect(sectors.size).toBe(7);
     expect(DEFENDED_TARGET_MAP['leh_afs']?.position).toEqual({ lat: 34.1353, lng: 77.5462 });
     expect(DEFENDED_TARGET_MAP['ambala_afs']?.leakersToNeutralize).toBe(4);
     expect(DEFENDED_TARGET_MAP['jamnagar_refinery']?.leakersToNeutralize).toBe(1);

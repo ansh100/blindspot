@@ -1,4 +1,11 @@
 export {
+  DEFENSE_TEMPLATES,
+  FACTION_DEFENSE_TEMPLATES,
+  getDefaultDefenseTemplateForFaction,
+  getDefenseTemplatesForFaction,
+} from './defenseTemplates';
+export type { DefenseTemplateSiteSpec, DefenseTemplateSpec } from './defenseTemplates';
+export {
   HELP_TOPIC_IDS,
   HELP_TOPICS,
 } from './helpContent';
@@ -8,6 +15,8 @@ export {
   HOTSPOT_MAP,
   HOTSPOTS,
   isHotspotId,
+  THEATER_REGION_LABELS,
+  THEATER_REGION_ORDER,
 } from './hotspots';
 export {
   createRadarFromPreset,
@@ -25,6 +34,7 @@ export {
   DEFENDED_TARGET_MAP,
   findNearestOpposingOrigin,
   findNearestRegionalOrigin,
+  findOpposingOriginsForTarget,
   MAX_AUTO_ROUTE_KM,
   TARGET_SECTOR_LABELS,
   TARGET_SECTOR_ORDER,

@@ -1,7 +1,11 @@
 import {
   DEFENDED_TARGET_CATALOG,
   DEFENDED_TARGET_MAP,
+  DEFENSE_TEMPLATES,
   findNearestOpposingOrigin,
+  findOpposingOriginsForTarget,
+  getDefaultDefenseTemplateForFaction,
+  getDefenseTemplatesForFaction,
   RADAR_PRESETS,
   TARGET_SECTOR_LABELS,
   TARGET_SECTOR_ORDER,
@@ -9,10 +13,13 @@ import {
 } from '../data';
 import {
   computeAbComparisonDelta,
+  FACTION_META,
+  getOptimizerPresetsForFaction,
   resolveEffectiveKeepOutKm,
   resolveKeepOutMode,
 } from '../physics';
 import {
+  getActiveDefenderFaction,
   hasNearbyGroundSam,
   QUICK_DEFENSE_RADIUS_KM,
   type ScenarioState,
@@ -75,14 +82,6 @@ export interface SimPanelCallbacks {
 
 const TRIAL_OPTIONS: readonly MonteCarloTrialCount[] = [100, 250, 500, 1000];
 const ROSE_CORRIDOR_OPTIONS: readonly number[] = [120, 160, 250];
-const OPTIMIZER_PRESET_OPTIONS: readonly RadarPresetId[] = [
-  'qrsam',
-  'akash_ng',
-  'barak_8',
-  'kusha_m1',
-  'kusha_m2',
-  's400',
-];
 
 const DOCTRINE_OPTIONS: readonly {
   readonly id: FiringDoctrine;
@@ -256,12 +255,17 @@ export class SimPanel {
         'px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600/50 text-slate-300 uppercase';
       hardPill.textContent = selected.hardening;
 
+      const factionMeta = FACTION_META[selected.defenderFaction];
+      const factionPill = document.createElement('span');
+      factionPill.className = `px-1.5 py-0.5 rounded border font-semibold ${factionMeta.badgeClass}`;
+      factionPill.textContent = factionMeta.iadsLabel;
+
       const killPill = document.createElement('span');
       killPill.className =
         'px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600/50 text-cyan-300';
       killPill.textContent = `Mission-Kill ≥ ${selected.leakersToNeutralize} leaker${selected.leakersToNeutralize === 1 ? '' : 's'}`;
 
-      metaRow.append(catPill, hardPill, killPill);
+      metaRow.append(factionPill, catPill, hardPill, killPill);
 
       const notes = document.createElement('p');
       notes.className = 'text-[11px] leading-snug text-slate-400';
@@ -323,6 +327,7 @@ export class SimPanel {
       originRow.className = 'flex items-center gap-1.5';
 
       const nearestOrigin = findNearestOpposingOrigin(selected);
+      const theaterOrigins = findOpposingOriginsForTarget(selected);
       const originSelect = document.createElement('select');
       originSelect.id = `${this.scope}-sim-origin-select`;
       originSelect.setAttribute('aria-label', 'Attack route origin');
@@ -343,19 +348,52 @@ export class SimPanel {
       optWorst.className = 'bg-[#0f141b]';
       originSelect.append(optWorst);
 
-      const regionalGroup = document.createElement('optgroup');
-      regionalGroup.label = 'Specific Regional Bases';
-      regionalGroup.className = 'bg-[#0f141b] text-slate-300';
-      for (const base of DEFENDED_TARGET_CATALOG) {
-        if (base.sector !== 'regional_launch' || base.id === selected.id) continue;
+      const opposingGroup = document.createElement('optgroup');
+      opposingGroup.label = 'Opposing Theater Launch Bases';
+      opposingGroup.className = 'bg-[#0f141b] text-slate-300';
+      const listedIds = new Set<string>();
+      for (const base of theaterOrigins) {
+        if (base.id === selected.id) continue;
+        listedIds.add(base.id);
         const opt = document.createElement('option');
         opt.value = `base:${base.id}`;
         opt.textContent = base.name;
         opt.className = 'bg-[#0f141b] text-slate-100';
-        regionalGroup.append(opt);
+        opposingGroup.append(opt);
       }
-      originSelect.append(regionalGroup);
+      if (opposingGroup.children.length > 0) {
+        originSelect.append(opposingGroup);
+      }
 
+      const otherRegionalGroup = document.createElement('optgroup');
+      otherRegionalGroup.label = 'Other Regional Bases';
+      otherRegionalGroup.className = 'bg-[#0f141b] text-slate-300';
+      for (const base of DEFENDED_TARGET_CATALOG) {
+        if (base.id === selected.id || listedIds.has(base.id)) continue;
+        if (
+          base.sector !== 'regional_launch' &&
+          base.sector !== 'pakistan_targets' &&
+          base.sector !== 'china_tibet_targets'
+        ) {
+          continue;
+        }
+        const opt = document.createElement('option');
+        opt.value = `base:${base.id}`;
+        opt.textContent = base.name;
+        opt.className = 'bg-[#0f141b] text-slate-100';
+        otherRegionalGroup.append(opt);
+      }
+      if (otherRegionalGroup.children.length > 0) {
+        originSelect.append(otherRegionalGroup);
+      }
+
+      const validOptionValues = new Set<string>(['nearest_opposing', 'worst_blind']);
+      for (const base of DEFENDED_TARGET_CATALOG) {
+        validOptionValues.add(`base:${base.id}`);
+      }
+      if (!validOptionValues.has(this.selectedOriginValue)) {
+        this.selectedOriginValue = 'nearest_opposing';
+      }
       originSelect.value = this.selectedOriginValue;
       originSelect.addEventListener('change', () => {
         this.selectedOriginValue = originSelect.value;
@@ -391,28 +429,30 @@ export class SimPanel {
         ? 'rounded-lg bg-black/25 border border-slate-700/45 p-2 space-y-1.5'
         : 'rounded-lg bg-amber-500/12 border border-amber-500/45 p-2.5 space-y-2';
 
+      const factionTemplates = getDefenseTemplatesForFaction(selected.defenderFaction);
+      const activeTemplateId = factionTemplates.some((t) => t.id === state.defenseTemplate)
+        ? state.defenseTemplate
+        : getDefaultDefenseTemplateForFaction(selected.defenderFaction);
+      const activeTemplateSpec = DEFENSE_TEMPLATES[activeTemplateId];
+
       const deployTitle = document.createElement('div');
       deployTitle.className = hasSam
         ? 'text-[10px] font-semibold uppercase tracking-wider text-slate-400'
         : 'text-[11px] leading-snug text-amber-200';
       deployTitle.textContent = hasSam
-        ? 'Quick-Deploy IADS Template'
-        : `No enabled ground SAM within ${QUICK_DEFENSE_RADIUS_KM} km of ${selected.name}. Deploy a layered defense:`;
+        ? `Quick-Deploy ${factionMeta.iadsLabel} Template`
+        : `No enabled ground SAM within ${QUICK_DEFENSE_RADIUS_KM} km of ${selected.name}. Deploy ${factionMeta.iadsLabel}:`;
 
       const tmplRow = document.createElement('div');
-      tmplRow.className = 'grid grid-cols-2 gap-1';
+      tmplRow.className = factionTemplates.length > 1 ? 'grid grid-cols-2 gap-1' : 'grid grid-cols-1 gap-1';
 
-      const templates: readonly { readonly id: DefenseTemplateId; readonly label: string }[] = [
-        { id: 'standard_2_tier', label: '2-Tier (S-400 + Akash)' },
-        { id: 'indigenous_3_tier', label: '3-Tier (Kusha+Barak+QR)' },
-      ];
-      for (const tmpl of templates) {
+      for (const tmpl of factionTemplates) {
         const btn = document.createElement('button');
         btn.id = `${this.scope}-sim-tmpl-${tmpl.id}`;
         btn.type = 'button';
-        const active = state.defenseTemplate === tmpl.id;
+        const active = activeTemplateId === tmpl.id;
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-        btn.textContent = tmpl.label;
+        btn.textContent = tmpl.shortLabel;
         btn.className = active
           ? 'min-h-[34px] px-1.5 rounded-lg text-[10px] font-semibold bg-emerald-500/18 text-emerald-200 border border-emerald-500/45 cursor-pointer truncate'
           : 'min-h-[34px] px-1.5 rounded-lg text-[10px] font-medium bg-slate-800/80 text-slate-400 border border-slate-700/50 hover:text-slate-200 cursor-pointer truncate';
@@ -425,16 +465,14 @@ export class SimPanel {
       const deployBtn = document.createElement('button');
       deployBtn.id = `${this.scope}-sim-quickdeploy-btn`;
       deployBtn.type = 'button';
-      deployBtn.textContent =
-        state.defenseTemplate === 'indigenous_3_tier'
-          ? 'Deploy Indigenous 3-Tier (Kusha-M2 + Barak-8 + QRSAM)'
-          : 'Quick-Deploy Defense (S-400 + Akash-NG)';
+      deployBtn.textContent = activeTemplateSpec.buttonLabel;
       deployBtn.className = hasSam
         ? 'w-full min-h-[38px] rounded-lg text-[11px] font-semibold bg-emerald-500/16 text-emerald-200 border border-emerald-500/40 hover:bg-emerald-500/26 cursor-pointer transition-colors'
         : 'w-full min-h-[40px] rounded-lg text-[11px] font-semibold bg-amber-500/22 text-amber-100 border border-amber-400/55 hover:bg-amber-500/32 cursor-pointer transition-colors';
       deployBtn.addEventListener('click', () => {
-        const activeTmpl = this.latestState?.defenseTemplate ?? 'standard_2_tier';
-        this.callbacks.onQuickDeployDefense(selected, activeTmpl);
+        const curState = this.latestState;
+        const chosen = curState?.defenseTemplate ?? activeTemplateId;
+        this.callbacks.onQuickDeployDefense(selected, chosen);
       });
 
       deployBox.append(deployTitle, tmplRow, deployBtn);
@@ -618,19 +656,27 @@ export class SimPanel {
     const row = document.createElement('div');
     row.className = 'flex items-center gap-1.5';
 
+    const defenderFaction = getActiveDefenderFaction(state);
+    const optimizerOptions = getOptimizerPresetsForFaction(
+      defenderFaction,
+      state.sandboxUnlockFactions,
+    );
+
     const presetSelect = document.createElement('select');
     presetSelect.id = `${this.scope}-opt-preset-select`;
     presetSelect.setAttribute('aria-label', 'Gap-filler SAM preset');
     presetSelect.className =
       'min-h-[40px] rounded-lg bg-[#0b0f14] border border-slate-600/50 px-2 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-400/70 cursor-pointer shrink-0';
-    for (const pid of OPTIMIZER_PRESET_OPTIONS) {
+    for (const pid of optimizerOptions) {
       const opt = document.createElement('option');
       opt.value = pid;
       opt.textContent = RADAR_PRESETS[pid].shortName;
       opt.className = 'bg-[#0f141b]';
       presetSelect.append(opt);
     }
-    presetSelect.value = state.optimizerPresetId;
+    presetSelect.value = optimizerOptions.includes(state.optimizerPresetId)
+      ? state.optimizerPresetId
+      : (optimizerOptions[0] ?? state.optimizerPresetId);
     presetSelect.addEventListener('change', () => {
       const val = presetSelect.value as RadarPresetId;
       this.callbacks.onSetOptimizerPreset(val);

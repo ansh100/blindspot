@@ -64,6 +64,7 @@ export interface CompactScenarioV1 {
   readonly sa?: number;
   readonly ax?: readonly CompactSecondaryAxisV1[];
   readonly tw?: number;
+  readonly sb?: 0 | 1;
   readonly t: readonly [altM: number, ref: 'a' | 'm', rcs: number];
   readonly r: readonly CompactRadarV1[];
   readonly p?: {
@@ -96,6 +97,7 @@ export interface ShareableScenarioInput {
   readonly waypoints: readonly GeoPoint[];
   readonly secondaryAxes?: readonly AttackAxis[];
   readonly totWindowSec?: number;
+  readonly sandboxUnlockFactions?: boolean;
 }
 
 export interface DecodedScenario {
@@ -114,6 +116,7 @@ export interface DecodedScenario {
   readonly waypoints: readonly GeoPoint[];
   readonly secondaryAxes: readonly AttackAxis[];
   readonly totWindowSec: number;
+  readonly sandboxUnlockFactions: boolean;
 }
 
 export type DecodeUrlStateResult =

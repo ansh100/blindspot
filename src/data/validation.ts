@@ -98,8 +98,15 @@ export function validateHotspotPreset(hotspot: HotspotPreset): boolean {
     if (!(radar.presetId in RADAR_PRESETS)) {
       return false;
     }
+    const preset = RADAR_PRESETS[radar.presetId];
     if (!isValidGeoPoint(radar.position)) {
       return false;
+    }
+    if (preset.category === 'c2') {
+      if ((radar.datalinkRangeKm ?? 0) <= 0 || radar.mountHeightMeters <= 0) {
+        return false;
+      }
+      continue;
     }
     if (
       radar.refRangeKm <= 0 ||

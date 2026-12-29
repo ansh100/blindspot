@@ -11,6 +11,7 @@ export type HelpTopicId =
   | 'emcon_ambush'
   | 'iaccs_c2'
   | 'radar_sectors'
+  | 'faction_lock'
   // Attack Tab
   | 'multi_axis_pincer'
   | 'salvo_playback'
@@ -112,6 +113,14 @@ export const HELP_TOPICS: Readonly<Record<HelpTopicId, HelpTopic>> = {
       'Phased-array fire-control radars like Patriot PAC-3 scan a fixed directional sector (e.g. 120° azimuth) rather than 360° omni-directionally.',
     impact:
       'Leaves a blind rear arc that multi-axis 180° pincer raids can exploit unless overlapping batteries or omni-directional sensors cover the flank.',
+  },
+  faction_lock: {
+    id: 'faction_lock',
+    title: 'Defender Faction Lock & Sandbox Mode',
+    summary:
+      'By default, SAM placement, Quick-Deploy templates, and Gap-Filler optimization lock to the real-world operator arsenal of the active defended theater (India, Pakistan, PLA, NATO, or Russia). Universal support nodes (VHF EWR, AWACS, IACCS C2, Custom) stay available to every faction.',
+    impact:
+      'Prevents cross-border arsenal mismatches (e.g., Indian SAMs defending Pakistani bases). Toggle Sandbox Unlock ON anytime to mix any systems freely for hypothetical studies.',
   },
   multi_axis_pincer: {
     id: 'multi_axis_pincer',

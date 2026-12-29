@@ -45,6 +45,8 @@ const TEST_ASSET: DefendedTarget = {
   category: 'airbase',
   side: 'blue',
   sector: 'northern_western',
+  defenderFaction: 'india',
+  region: 'india_defense',
   position: ORIGIN,
   keepOutRadiusKm: 15,
   hardening: 'hardened',

@@ -1,4 +1,4 @@
-import type { GeoPoint, RadarCategory, RadarPresetId } from './domain';
+import type { GeoPoint, OperatorFaction, RadarCategory, RadarPresetId, TheaterRegion } from './domain';
 
 export type TargetCategory =
   | 'airbase'
@@ -13,6 +13,9 @@ export type TargetSector =
   | 'northern_western'
   | 'eastern_lac'
   | 'c2_naval_infra'
+  | 'pakistan_targets'
+  | 'china_tibet_targets'
+  | 'global_targets'
   | 'regional_launch';
 
 export type TargetHardening = 'soft' | 'moderate' | 'hardened';
@@ -23,6 +26,9 @@ export interface DefendedTarget {
   readonly category: TargetCategory;
   readonly side: TargetSide;
   readonly sector: TargetSector;
+  readonly defenderFaction: OperatorFaction;
+  readonly region: TheaterRegion;
+  readonly opposingOriginIds?: readonly string[];
   readonly position: GeoPoint;
   readonly keepOutRadiusKm: number;
   readonly hardening: TargetHardening;
@@ -30,7 +36,16 @@ export interface DefendedTarget {
   readonly notes: string;
 }
 
-export type DefenseTemplateId = 'standard_2_tier' | 'indigenous_3_tier';
+export type DefenseTemplateId =
+  | 'standard_2_tier'
+  | 'indigenous_3_tier'
+  | 'pak_3_tier'
+  | 'pak_airbase_shield'
+  | 'pla_western_iads'
+  | 'pla_plateau_layered'
+  | 'nato_layered_shield'
+  | 'nato_point_defense'
+  | 'russia_coastal_iads';
 
 export type FiringDoctrine = '1_shot' | 'shoot_look_shoot' | 'shoot_shoot_look';
 

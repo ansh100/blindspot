@@ -43,6 +43,19 @@ export type {
 } from './terrarium';
 
 export {
+  ALL_OPERATOR_FACTIONS,
+  FACTION_META,
+  getAllowedPresetsForFaction,
+  getDefaultOptimizerPresetForFaction,
+  getFactionLabel,
+  getLockedPresetsForFaction,
+  getOptimizerPresetsForFaction,
+  isPresetAllowedForFaction,
+  isRadarCompatibleWithFaction,
+} from './factions';
+export type { FactionDisplayMeta } from './factions';
+
+export {
   computeDopplerNotchFactor,
   computeEffectiveRcsM2,
   computeKnifeEdgeRangeFactor,

@@ -1,4 +1,4 @@
-import { isHotspotId } from '../data';
+import { isHotspotId, THEATER_REGION_LABELS, THEATER_REGION_ORDER } from '../data';
 import { getAtmosphereParams } from '../physics';
 import type { AtmospherePreset, HotspotId, HotspotPreset, MapDisplayMode } from '../types';
 
@@ -18,7 +18,6 @@ export class TopBar {
   readonly element: HTMLElement;
   readonly controlsBar: HTMLElement;
   private readonly selectEl: HTMLSelectElement;
-  private readonly pillButtons = new Map<HotspotId, HTMLButtonElement>();
   private readonly sidebarToggleBtn: HTMLButtonElement;
   private readonly brochureBtn: HTMLButtonElement;
   private readonly terrain3dBtn: HTMLButtonElement;
@@ -89,42 +88,32 @@ export class TopBar {
 
     leftGroup.append(logoWrap, divider, this.sidebarToggleBtn);
 
-    // Right cluster: desktop hotspot quick buttons + mobile select + Share / Export / Info actions
+    // Right cluster: grouped global theater selector + Library / Share / Export / Info actions
     const rightGroup = document.createElement('div');
     rightGroup.className =
       'tactical-surface pointer-events-auto flex items-center gap-0.5 sm:gap-1 rounded-xl p-1 h-11 shadow-lg shadow-black/40 min-w-0';
-
-    const pillsRow = document.createElement('div');
-    pillsRow.className = 'hidden lg:flex items-center gap-1';
-    pillsRow.setAttribute('role', 'group');
-    pillsRow.setAttribute('aria-label', 'Hotspot presets');
-
-    for (const hotspot of hotspots) {
-      const btn = document.createElement('button');
-      btn.id = `hotspot-btn-${hotspot.id}`;
-      btn.type = 'button';
-      btn.textContent = hotspot.shortName;
-      btn.className =
-        'px-3 h-9 rounded-lg text-xs font-medium tracking-wide transition-colors cursor-pointer whitespace-nowrap';
-      btn.addEventListener('click', () => {
-        callbacks.onSelectHotspot(hotspot.id);
-      });
-      this.pillButtons.set(hotspot.id, btn);
-      pillsRow.append(btn);
-    }
 
     this.selectEl = document.createElement('select');
     this.selectEl.id = 'hotspot-select';
     this.selectEl.setAttribute('aria-label', 'Select theater hotspot');
     this.selectEl.className =
-      'hotspot-select lg:hidden bg-transparent text-slate-100 text-[11px] sm:text-xs font-medium h-9 pl-2 pr-6 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500/60 cursor-pointer max-w-[100px] sm:max-w-[150px] truncate';
+      'hotspot-select bg-transparent text-slate-100 text-[11px] sm:text-xs font-medium h-9 pl-2 pr-6 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500/60 cursor-pointer max-w-[104px] sm:max-w-[180px] lg:max-w-[220px] truncate';
 
-    for (const hotspot of hotspots) {
-      const opt = document.createElement('option');
-      opt.value = hotspot.id;
-      opt.textContent = hotspot.shortName;
-      opt.className = 'bg-[#0f141b] text-slate-100';
-      this.selectEl.append(opt);
+    for (const region of THEATER_REGION_ORDER) {
+      const group = document.createElement('optgroup');
+      group.label = THEATER_REGION_LABELS[region];
+      group.className = 'bg-[#0f141b] text-slate-300';
+      for (const hotspot of hotspots) {
+        if (hotspot.region !== region) continue;
+        const opt = document.createElement('option');
+        opt.value = hotspot.id;
+        opt.textContent = hotspot.shortName;
+        opt.className = 'bg-[#0f141b] text-slate-100';
+        group.append(opt);
+      }
+      if (group.children.length > 0) {
+        this.selectEl.append(group);
+      }
     }
 
     this.selectEl.addEventListener('change', () => {
@@ -207,7 +196,7 @@ export class TopBar {
       callbacks.onOpenInfo();
     });
 
-    rightGroup.append(pillsRow, this.selectEl, actionDivider, this.libraryBtn, this.shareBtn, this.exportBtn, this.infoBtn);
+    rightGroup.append(this.selectEl, actionDivider, this.libraryBtn, this.shareBtn, this.exportBtn, this.infoBtn);
     this.element.append(leftGroup, rightGroup);
 
     // Floating single-instance map controls strip (Brochure Rings, 2D/3D Terrain, DEM status)
@@ -292,13 +281,6 @@ export class TopBar {
 
   setActiveHotspot(hotspotId: HotspotId): void {
     this.selectEl.value = hotspotId;
-    for (const [id, btn] of this.pillButtons.entries()) {
-      const active = id === hotspotId;
-      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      btn.className = active
-        ? 'px-3 h-9 rounded-lg text-xs font-medium tracking-wide transition-colors cursor-pointer whitespace-nowrap bg-emerald-500/18 text-emerald-300 border border-emerald-500/35'
-        : 'px-3 h-9 rounded-lg text-xs font-medium tracking-wide transition-colors cursor-pointer whitespace-nowrap text-slate-300 hover:text-white hover:bg-white/8 border border-transparent';
-    }
   }
 
   setSidebarExpanded(expanded: boolean): void {

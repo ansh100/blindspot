@@ -335,6 +335,8 @@ describe('ViewshedWorkerEngine', () => {
       category: 'airbase' as const,
       side: 'blue' as const,
       sector: 'northern_western' as const,
+      defenderFaction: 'india' as const,
+      region: 'india_defense' as const,
       position: targetPos,
       keepOutRadiusKm: 15,
       hardening: 'hardened' as const,

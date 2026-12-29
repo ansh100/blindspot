@@ -38,14 +38,14 @@ describe('scenario store radar CRUD and clamping', () => {
     let state = createInitialScenarioState(DEFAULT_HOTSPOT);
     expect(state.radars).toHaveLength(3);
 
-    state = addRadarToState(state, 'patriot_pac3', { lat: 34.0, lng: 78.0 }, 'p-new');
+    state = addRadarToState(state, 'barak_8', { lat: 34.0, lng: 78.0 }, 'p-new');
     expect(state.radars).toHaveLength(4);
     expect(state.selectedRadarId).toBe('p-new');
     expect(state.interactionMode.kind).toBe('idle');
 
     // Fill up to MAX_RADARS and confirm cap holds.
     while (state.radars.length < MAX_RADARS) {
-      state = addRadarToState(state, 'pantsir_shorad', { lat: 34.0, lng: 78.0 });
+      state = addRadarToState(state, 'qrsam', { lat: 34.0, lng: 78.0 });
     }
     const capped = addRadarToState(state, 's400', { lat: 34.2, lng: 78.2 });
     expect(capped.radars).toHaveLength(MAX_RADARS);

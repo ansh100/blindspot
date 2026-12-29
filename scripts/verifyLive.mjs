@@ -265,8 +265,8 @@ async function main() {
 
       const bandsText = await page.locator('#desktop-panel-content').textContent();
       assert(
-        bandsText?.includes('S-Band') && bandsText?.includes('C-Band') && bandsText?.includes('X-Band'),
-        'Expected S-Band, C-Band, and X-Band badges on deployed radar cards',
+        bandsText?.includes('S-Band') && bandsText?.includes('X-Band'),
+        'Expected S-Band and X-Band badges on deployed Indian IADS radar cards',
       );
 
       // Add VHF EWR at map center
@@ -300,7 +300,7 @@ async function main() {
       await page.click('#desktop-sim-run-btn');
       await waitForSimResults(page);
 
-      return `Bands S/C/X + VHF EWR (${ewrBg}) + IACCS ON verified`;
+      return `Bands S/X + VHF EWR (${ewrBg}) + IACCS ON verified`;
     });
 
     // ── Check 3: M10A.1 Atmospheric Regimes & Stale Badges ────────────────────
@@ -946,6 +946,100 @@ async function main() {
       );
 
       return `4-tab ? popovers + Esc OK | Display cycle (full/clean/cinematic/full) OK | Salvo (${salvoCheck.payloadMarkers} markers): ${salvoCheck.telemetry}`;
+    });
+
+    // ── Check 11: M13B Global Theaters, Reversed Strikes & Faction-Locked IADS ─
+    await runCheck(11, 'M13B Global Theaters & Faction-Locked IADS', async () => {
+      const page = desktopPage;
+
+      // 1. Switch to India -> PAF Sargodha (Pakistan defended) via grouped #hotspot-select
+      await page.selectOption('#hotspot-select', 'strike_sargodha');
+      await waitForAppReady(page);
+
+      // Verify PAKISTAN IADS badge & strict faction lock blocking Kusha-M2 & Akash-NG
+      await page.click('#desktop-tab-radars');
+      await page.waitForSelector('#desktop-faction-badge', { state: 'visible', timeout: 10_000 });
+      const pakBadge = (await page.locator('#desktop-faction-badge').textContent())?.trim() || '';
+      assert(pakBadge === 'PAKISTAN IADS', `Expected PAKISTAN IADS badge, got "${pakBadge}"`);
+
+      await page.click('#desktop-add-radar-btn');
+      await page.waitForSelector('#desktop-add-preset-hq9be', { state: 'visible', timeout: 10_000 });
+      const lockCheck = await page.evaluate(() => {
+        const kusha = document.getElementById('desktop-add-preset-kusha_m2');
+        const akash = document.getElementById('desktop-add-preset-akash_ng');
+        const hq9be = document.getElementById('desktop-add-preset-hq9be');
+        return {
+          kushaDisabled: kusha instanceof HTMLButtonElement && kusha.disabled,
+          akashDisabled: akash instanceof HTMLButtonElement && akash.disabled,
+          hq9beEnabled: hq9be instanceof HTMLButtonElement && !hq9be.disabled,
+        };
+      });
+      assert(
+        lockCheck.kushaDisabled && lockCheck.akashDisabled && lockCheck.hq9beEnabled,
+        `Faction lock failed on Pakistan: ${JSON.stringify(lockCheck)}`,
+      );
+
+      // Toggle Sandbox Unlock ON -> confirm Kusha-M2 unlocks, then re-lock
+      await page.click('#desktop-sandbox-unlock-toggle');
+      const unlockedKusha = await page.evaluate(() => {
+        const kusha = document.getElementById('desktop-add-preset-kusha_m2');
+        return kusha instanceof HTMLButtonElement && !kusha.disabled;
+      });
+      assert(unlockedKusha, 'Expected Kusha-M2 to unlock when Sandbox Unlock is enabled');
+      await page.click('#desktop-sandbox-unlock-toggle');
+      await page.click('#desktop-add-radar-btn'); // close picker
+
+      // 2. Sim tab -> verify Pakistan Quick-Deploy & Indian AFS opposing origin + Monte Carlo
+      await page.click('#desktop-tab-simulate');
+      await page.waitForSelector('#desktop-sim-tmpl-pak_3_tier', { state: 'visible', timeout: 10_000 });
+      const originText = (await page.locator('#desktop-sim-origin-select').textContent()) || '';
+      assert(
+        originText.includes('Adampur AFS') || originText.includes('Ambala AFS'),
+        `Expected Indian AFS launch origins for PAF Sargodha, got "${originText.slice(0, 120)}"`,
+      );
+
+      await page.click('#desktop-sim-quickdeploy-btn');
+      await page.click('#desktop-sim-autoplot-btn');
+      await page.click('#desktop-sim-run-btn');
+      await waitForSimResults(page);
+
+      // Verify Pakistani SAMs deployed in Radars tab
+      await page.click('#desktop-tab-radars');
+      const pakRadarText = (await page.locator('#desktop-panel-content').textContent()) || '';
+      for (const sys of ['HQ-9BE', 'HQ-9/P', 'LY-80', 'FM-90']) {
+        assert(pakRadarText.includes(sys), `Expected Pakistani "${sys}" deployed, missing in Radars tab`);
+      }
+
+      // 3. Attack tab -> 4-payload salvo playback on PAF Sargodha
+      await page.click('#desktop-tab-attack');
+      await page.waitForSelector('#desktop-salvo-payloads-inc', { state: 'visible', timeout: 10_000 });
+      for (let i = 0; i < 3; i++) {
+        await page.click('#desktop-salvo-payloads-inc');
+      }
+      await page.waitForFunction(
+        () => {
+          const el = document.getElementById('desktop-salvo-telemetry');
+          const txt = el?.textContent || '';
+          return Boolean(el && !el.hidden && txt.includes('Intercepted') && txt.includes('SAMs Fired'));
+        },
+        { timeout: 25_000 },
+      );
+
+      // 4. Jump to Eastern Europe (Kyiv) -> verify NATO IADS lock & Quick-Deploy (Patriot + SAMP/T + NASAMS)
+      await page.selectOption('#hotspot-select', 'eastern_europe');
+      await waitForAppReady(page);
+      await page.click('#desktop-tab-simulate');
+      await page.waitForSelector('#desktop-sim-tmpl-nato_layered_shield', { state: 'visible', timeout: 10_000 });
+      await page.click('#desktop-sim-quickdeploy-btn');
+      await page.click('#desktop-tab-radars');
+      const natoBadge = (await page.locator('#desktop-faction-badge').textContent())?.trim() || '';
+      const natoRadarText = (await page.locator('#desktop-panel-content').textContent()) || '';
+      assert(natoBadge === 'NATO IADS', `Expected NATO IADS badge on Kyiv, got "${natoBadge}"`);
+      for (const sys of ['Patriot PAC-3', 'SAMP/T NG', 'NASAMS-3']) {
+        assert(natoRadarText.includes(sys), `Expected NATO "${sys}" deployed on Kyiv`);
+      }
+
+      return `PAF Sargodha (PAKISTAN IADS lock + Sandbox unlock + HQ-9BE/9P/LY-80/FM-90 + Indian AFS Auto-Plot + 4w salvo) | Kyiv NATO (PAC-3+SAMP/T+NASAMS) OK`;
     });
   } finally {
     if (desktopContext) {

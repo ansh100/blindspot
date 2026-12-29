@@ -6,7 +6,12 @@ import {
 } from '../data';
 import type { CameraViewState } from '../map/mapController';
 import { evaluateUndergroundMslHint } from '../physics';
-import type { PlaybackSpeed, RadarPatch, ScenarioState } from '../state/store';
+import {
+  getActiveDefenderFaction,
+  type PlaybackSpeed,
+  type RadarPatch,
+  type ScenarioState,
+} from '../state/store';
 import type {
   AltitudeReference,
   AtmospherePreset,
@@ -111,6 +116,7 @@ export interface TacticalShellCallbacks {
   ) => void;
   readonly onDeleteRadar: (radarId: string) => void;
   readonly onSwitchToAgl: () => void;
+  readonly onToggleSandboxUnlock: () => void;
   readonly onSelectThreat: (threatId: ThreatPresetId) => void;
   readonly onTogglePlay: () => void;
   readonly onRestartPlayback: () => void;
@@ -241,6 +247,7 @@ export class TacticalShell {
       onUpdateRadar: callbacks.onUpdateRadar,
       onDeleteRadar: callbacks.onDeleteRadar,
       onSwitchToAgl: callbacks.onSwitchToAgl,
+      onToggleSandboxUnlock: callbacks.onToggleSandboxUnlock,
     };
 
     const attackCallbacks = {
@@ -561,6 +568,8 @@ export class TacticalShell {
         stats: next.stats,
         atmosphere: next.atmosphere,
         threat: THREAT_PRESETS[next.threatId],
+        defenderFaction: getActiveDefenderFaction(next),
+        sandboxUnlockFactions: next.sandboxUnlockFactions,
       };
       this.desktopRadarPanel.renderOrPatch(
         this.desktopContent,
@@ -650,6 +659,8 @@ export class TacticalShell {
         stats: this.state.stats,
         atmosphere: this.state.atmosphere,
         threat: THREAT_PRESETS[this.state.threatId],
+        defenderFaction: getActiveDefenderFaction(this.state),
+        sandboxUnlockFactions: this.state.sandboxUnlockFactions,
       };
       this.desktopRadarPanel.renderOrPatch(
         this.desktopContent,

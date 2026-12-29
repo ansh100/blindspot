@@ -236,6 +236,7 @@ export function encodeScenarioToCompact(input: ShareableScenarioInput): CompactS
     ...(seadArmCount > 0 ? { sa: seadArmCount } : {}),
     ...(secondaryAxesEncoded.length > 0 ? { ax: secondaryAxesEncoded } : {}),
     ...(totWindowSec !== undefined ? { tw: totWindowSec } : {}),
+    ...(input.sandboxUnlockFactions ? { sb: 1 as const } : {}),
     t: [targetAltM, targetRef, targetRcs],
     r: radars,
     p: {
@@ -464,6 +465,7 @@ export function decodeCompactScenario(parsed: unknown): DecodeUrlStateResult {
   const totWindowSec = isFiniteNumber(parsed['tw'])
     ? Math.round(clamp(parsed['tw'], 0, 60))
     : 10;
+  const sandboxUnlockFactions = parsed['sb'] === 1;
 
   let threatId: ThreatPresetId = hotspot.defaultThreatId;
   let waypoints: readonly GeoPoint[] = hotspot.sampleWaypoints.map((wp) => ({ ...wp }));
@@ -536,6 +538,7 @@ export function decodeCompactScenario(parsed: unknown): DecodeUrlStateResult {
     waypoints,
     secondaryAxes,
     totWindowSec,
+    sandboxUnlockFactions,
   };
 
   return { kind: 'ok', scenario };

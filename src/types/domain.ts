@@ -19,6 +19,14 @@ export type EmconMode = 'always_on' | 'ambush';
 
 export type MapDisplayMode = 'full' | 'clean_labels' | 'cinematic';
 
+export type OperatorFaction = 'india' | 'pakistan' | 'china' | 'nato' | 'russia';
+
+export type TheaterRegion =
+  | 'india_defense'
+  | 'india_vs_pakistan'
+  | 'india_vs_china'
+  | 'global';
+
 export interface StandoffJammer {
   readonly enabled: boolean;
   readonly position: GeoPoint;
@@ -47,10 +55,18 @@ export type RadarPresetId =
   | 'kusha_m2'
   | 'kusha_m3'
   | 'patriot_pac3'
+  | 'sampt_ng'
+  | 'nasams3'
   | 'barak_8'
   | 'akash_ng'
   | 'qrsam'
+  | 'hq9p'
+  | 'hq9be'
+  | 'ly80'
+  | 'fm90'
   | 'hq9b'
+  | 'hq22'
+  | 'hq16b'
   | 'pantsir_shorad'
   | 'ewr_vhf'
   | 'awacs'
@@ -73,6 +89,7 @@ export interface RadarPreset {
   readonly name: string;
   readonly shortName: string;
   readonly category: RadarCategory;
+  readonly operators: readonly OperatorFaction[];
   readonly refRangeKm: number; // Search detection range at 1.0 m² RCS
   readonly engagementRangeKm: number; // Kinematic SAM engagement envelope (0 for airborne sensors)
   readonly maxInstrumentalRangeKm: number;
@@ -177,13 +194,28 @@ export interface ThreatProfile {
   readonly description: string;
 }
 
-export type HotspotId = 'ladakh' | 'taiwan_strait' | 'black_sea' | 'persian_gulf';
+export type HotspotId =
+  | 'ladakh'
+  | 'arunachal'
+  | 'western_sector'
+  | 'karwar_coast'
+  | 'delhi_ncr'
+  | 'strike_sargodha'
+  | 'strike_lhasa'
+  | 'taiwan_strait'
+  | 'eastern_europe'
+  | 'black_sea'
+  | 'persian_gulf';
 
 export interface HotspotPreset {
   readonly id: HotspotId;
   readonly name: string;
   readonly shortName: string;
   readonly regionTag: string;
+  readonly region: TheaterRegion;
+  readonly defenderFaction: OperatorFaction;
+  readonly defaultDefendedTargetId?: string;
+  readonly defaultAtmosphere?: AtmospherePreset;
   readonly description: string;
   readonly camera: {
     readonly center: LngLatTuple;

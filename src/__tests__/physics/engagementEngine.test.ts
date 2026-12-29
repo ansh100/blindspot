@@ -89,10 +89,14 @@ describe('Milestone 9 Part A — Audit Fixes & Catalog Upgrades', () => {
     expect(next.target.altitudeMeters).toBe(50);
   });
 
-  it('disables opposing-side default radars across hotspots and auto-disables far radars (>400 km) on quick-deploy', () => {
-    expect(HOTSPOT_MAP.ladakh.radars.find((r) => r.label === 'HQ-9B East Ridge')?.enabled).toBe(false);
-    expect(HOTSPOT_MAP.taiwan_strait.radars.find((r) => r.label === 'HQ-9B Fujian Coast')?.enabled).toBe(false);
-    expect(HOTSPOT_MAP.black_sea.radars.find((r) => r.label === 'Patriot West Sector')?.enabled).toBe(false);
+  it('ensures no enabled opposing-side default radars across hotspots and auto-disables far radars (>400 km) on quick-deploy', () => {
+    for (const hs of Object.values(HOTSPOT_MAP)) {
+      for (const r of hs.radars) {
+        if (r.enabled) {
+          expect(RADAR_PRESETS[r.presetId].operators).toContain(hs.defenderFaction);
+        }
+      }
+    }
 
     const ladakhState = createInitialScenarioState(DEFAULT_HOTSPOT);
     const karwar = DEFENDED_TARGET_MAP['ins_kadamba_karwar']!;

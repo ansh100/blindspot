@@ -275,6 +275,100 @@ export function buildStarterStudies(): readonly SavedScenarioRecord[] {
     waypoints: karwarRoute,
   });
 
+  // 4. India Strike on PAF Sargodha (2-Axis Supersonic Cruise + Decoys vs. Pakistan 3-Tier IADS)
+  const sargodha = DEFENDED_TARGET_MAP['paf_mushaf_sargodha']!;
+  const adampur = DEFENDED_TARGET_MAP['adampur_afs']!;
+  const ambala = DEFENDED_TARGET_MAP['ambala_afs']!;
+  const sargodhaAx1 = buildAttackRouteToTarget(adampur, sargodha);
+  const sargodhaAx2 = buildAttackRouteToTarget(ambala, sargodha);
+  const study4Compact = encodeScenarioToCompact({
+    hotspotId: 'strike_sargodha',
+    customTitle: 'India Strike on PAF Sargodha',
+    camera: {
+      center: { lat: 31.85, lng: 73.9 },
+      zoom: 6.9,
+      pitch: 0,
+      bearing: 0,
+      is3D: false,
+    },
+    showBrochure: true,
+    networkedIaccs: true,
+    atmosphere: 'standard',
+    seadArmCount: 2,
+    totWindowSec: 10,
+    target: {
+      altitudeMeters: THREAT_PRESETS.supersonic_cruise.defaultAltitudeMeters,
+      altitudeReference: THREAT_PRESETS.supersonic_cruise.defaultAltitudeReference,
+      rcsM2: THREAT_PRESETS.supersonic_cruise.defaultRcsM2,
+      rcsPresetId: THREAT_PRESETS.supersonic_cruise.defaultRcsPresetId,
+    },
+    radars: [
+      createRadarFromPreset('hq9be', destinationPoint(sargodha.position, 270, 14_000), 'st4-hq9be', {
+        label: 'HQ-9BE Sargodha',
+      }),
+      createRadarFromPreset('hq9p', destinationPoint(sargodha.position, 60, 10_000), 'st4-hq9p', {
+        label: 'HQ-9/P Kirana',
+      }),
+      createRadarFromPreset('ly80', destinationPoint(sargodha.position, 140, 6_000), 'st4-ly80', {
+        label: 'LY-80 Mushaf',
+      }),
+      createRadarFromPreset('fm90', destinationPoint(sargodha.position, 20, 2_500), 'st4-fm90', {
+        label: 'FM-90 Point Guard',
+      }),
+    ],
+    threatId: 'supersonic_cruise',
+    waypoints: sargodhaAx1,
+    secondaryAxes: [{ id: 'axis-2', label: 'Axis 2 (Ambala)', waypoints: sargodhaAx2 }],
+  });
+
+  // 5. Eastern Europe Layered Shield (Kyiv Patriot PAC-3 + SAMP/T NG + NASAMS-3 + IACCS C2)
+  const kyiv = DEFENDED_TARGET_MAP['kyiv_metro']!;
+  const kursk = DEFENDED_TARGET_MAP['ru_kursk']!;
+  const bryansk = DEFENDED_TARGET_MAP['ru_bryansk']!;
+  const kyivAx1 = buildAttackRouteToTarget(bryansk, kyiv);
+  const kyivAx2 = buildAttackRouteToTarget(kursk, kyiv);
+  const study5Compact = encodeScenarioToCompact({
+    hotspotId: 'eastern_europe',
+    customTitle: 'Eastern Europe Layered Shield',
+    camera: {
+      center: { lat: 50.85, lng: 31.55 },
+      zoom: 6.7,
+      pitch: 0,
+      bearing: 0,
+      is3D: false,
+    },
+    showBrochure: true,
+    networkedIaccs: true,
+    atmosphere: 'standard',
+    totWindowSec: 12,
+    target: {
+      altitudeMeters: 100,
+      altitudeReference: 'agl',
+      rcsM2: THREAT_PRESETS.cruise_missile.defaultRcsM2,
+      rcsPresetId: THREAT_PRESETS.cruise_missile.defaultRcsPresetId,
+    },
+    radars: [
+      createRadarFromPreset('patriot_pac3', destinationPoint(kyiv.position, 230, 10_000), 'st5-pac3', {
+        label: 'Patriot PAC-3 Kyiv',
+        sectorEnabled: true,
+        sectorWidthDeg: 120,
+        sectorAzimuthDeg: 45,
+      }),
+      createRadarFromPreset('sampt_ng', destinationPoint(kyiv.position, 45, 9_000), 'st5-sampt', {
+        label: 'SAMP/T NG Dnieper',
+      }),
+      createRadarFromPreset('nasams3', destinationPoint(kyiv.position, 130, 5_000), 'st5-nasams', {
+        label: 'NASAMS-3 Metro',
+      }),
+      createRadarFromPreset('iaccs_c2', destinationPoint(kyiv.position, 290, 12_000), 'st5-c2', {
+        label: 'NATO C2 Relay',
+      }),
+    ],
+    threatId: 'cruise_missile',
+    waypoints: kyivAx1,
+    secondaryAxes: [{ id: 'axis-2', label: 'Axis 2 (Kursk)', waypoints: kyivAx2 }],
+  });
+
   return [
     {
       id: 'starter-ladakh-masking',
@@ -312,6 +406,30 @@ export function buildStarterStudies(): readonly SavedScenarioRecord[] {
       compact: study3Compact,
       simOverrides: { raidSize: 4, decoyCount: 0, seadArmCount: 3, doctrine: 'shoot_look_shoot' },
     },
+    {
+      id: 'starter-india-strike-sargodha',
+      title: 'India Strike on PAF Sargodha',
+      notes: '2-Axis Supersonic Cruise + Decoys from Adampur & Ambala AFS vs. Pakistan HQ-9BE, HQ-9/P, LY-80 & FM-90.',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+      builtIn: true,
+      badge: 'Starter · Reversed Strike',
+      defendedTargetId: 'paf_mushaf_sargodha',
+      compact: study4Compact,
+      simOverrides: { raidSize: 6, decoyCount: 2, seadArmCount: 2, totWindowSec: 10, doctrine: 'shoot_shoot_look' },
+    },
+    {
+      id: 'starter-eastern-europe-shield',
+      title: 'Eastern Europe Layered Shield',
+      notes: 'Kyiv Metro NATO IADS (Patriot PAC-3 + SAMP/T NG + NASAMS-3 + C2) vs. multi-axis Cruise Missile salvo.',
+      createdAtIso: nowIso,
+      updatedAtIso: nowIso,
+      builtIn: true,
+      badge: 'Starter · Global NATO IADS',
+      defendedTargetId: 'kyiv_metro',
+      compact: study5Compact,
+      simOverrides: { raidSize: 8, decoyCount: 2, seadArmCount: 0, totWindowSec: 12, doctrine: 'shoot_shoot_look' },
+    },
   ];
 }
 
@@ -335,6 +453,7 @@ export function createLibraryRecordFromState(
     selfProtectionJamming: state.selfProtectionJamming,
     seadArmCount: state.simConfig.seadArmCount ?? 0,
     totWindowSec: state.simConfig.totWindowSec ?? 10,
+    sandboxUnlockFactions: state.sandboxUnlockFactions,
     target: state.target,
     radars: state.radars,
     threatId: state.threatId,

@@ -1,7 +1,9 @@
 import {
   createRadarFromPreset,
   DEFENDED_TARGET_MAP,
+  DEFENSE_TEMPLATES,
   findNearestOpposingOrigin,
+  getDefaultDefenseTemplateForFaction,
   HOTSPOT_MAP,
   MAX_LAT,
   MIN_LAT,
@@ -18,6 +20,11 @@ import {
   MAX_SOJ_POWER_KW,
   MIN_SOJ_POWER_KW,
 } from '../physics/ewMath';
+import {
+  getDefaultOptimizerPresetForFaction,
+  isPresetAllowedForFaction,
+  isRadarCompatibleWithFaction,
+} from '../physics/factions';
 import {
   destinationPoint,
   haversineDistanceMeters,
@@ -48,6 +55,7 @@ import type {
   MapDisplayMode,
   MonteCarloConfig,
   MonteCarloResult,
+  OperatorFaction,
   OptimizedSiteCandidate,
   PathAnalysisResult,
   RadarPresetId,
@@ -104,6 +112,7 @@ export type MapInteractionMode =
   | { readonly kind: 'plot_route' };
 
 export interface RadarPatch {
+  readonly presetId?: RadarPresetId;
   readonly label?: string;
   readonly position?: GeoPoint;
   readonly enabled?: boolean;
@@ -130,6 +139,7 @@ export interface ScenarioState {
   readonly standoffJammer: StandoffJammer;
   readonly selfProtectionJamming: boolean;
   readonly defenseTemplate: DefenseTemplateId;
+  readonly sandboxUnlockFactions: boolean;
   readonly selectedRadarId: string | null;
   readonly interactionMode: MapInteractionMode;
   readonly stats: ViewshedStats | null;
@@ -217,6 +227,9 @@ export function createDefaultStandoffJammer(hotspot: HotspotPreset): StandoffJam
 
 export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioState {
   const radars = instantiateHotspotRadars(hotspot);
+  const defaultTargetId =
+    hotspot.defaultDefendedTargetId ?? (hotspot.id === 'ladakh' ? 'leh_afs' : null);
+  const faction = hotspot.defenderFaction;
   return {
     hotspot,
     customTitle: null,
@@ -226,10 +239,11 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     terrain3d: false,
     mapDisplayMode: 'full',
     networkedIaccs: false,
-    atmosphere: 'standard',
+    atmosphere: hotspot.defaultAtmosphere ?? 'standard',
     standoffJammer: createDefaultStandoffJammer(hotspot),
     selfProtectionJamming: false,
-    defenseTemplate: 'standard_2_tier',
+    defenseTemplate: getDefaultDefenseTemplateForFaction(faction),
+    sandboxUnlockFactions: false,
     selectedRadarId: radars[0]?.id ?? null,
     interactionMode: { kind: 'idle' },
     stats: null,
@@ -254,7 +268,7 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     isPlaying: false,
     playbackSpeed: 10,
     profileOpen: false,
-    defendedTargetId: hotspot.id === 'ladakh' ? 'leh_afs' : null,
+    defendedTargetId: defaultTargetId,
     simConfig: { ...DEFAULT_SIM_CONFIG },
     simResult: null,
     simStale: false,
@@ -265,7 +279,7 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
     roseStale: false,
     roseRunning: false,
     roseProgressText: null,
-    optimizerPresetId: 'qrsam',
+    optimizerPresetId: getDefaultOptimizerPresetForFaction(faction),
     optimizerMinRadiusKm: 10,
     optimizerMaxRadiusKm: 45,
     optimizerResult: null,
@@ -283,6 +297,7 @@ export function createInitialScenarioState(hotspot: HotspotPreset): ScenarioStat
 
 export function createScenarioStateFromDecoded(decoded: DecodedScenario): ScenarioState {
   const hotspot = HOTSPOT_MAP[decoded.hotspotId];
+  const faction = hotspot.defenderFaction;
   return {
     hotspot,
     customTitle: decoded.customTitle,
@@ -295,7 +310,8 @@ export function createScenarioStateFromDecoded(decoded: DecodedScenario): Scenar
     atmosphere: decoded.atmosphere,
     standoffJammer: decoded.standoffJammer ?? createDefaultStandoffJammer(hotspot),
     selfProtectionJamming: decoded.selfProtectionJamming,
-    defenseTemplate: 'standard_2_tier',
+    defenseTemplate: getDefaultDefenseTemplateForFaction(faction),
+    sandboxUnlockFactions: decoded.sandboxUnlockFactions,
     selectedRadarId: decoded.radars[0]?.id ?? null,
     interactionMode: { kind: 'idle' },
     stats: null,
@@ -505,12 +521,48 @@ export function invalidateRoseAndOptimizer(state: ScenarioState): ScenarioState 
   };
 }
 
+/**
+ * Pure selector resolving the active defending operator faction from the selected
+ * Defended Target (when set) or falling back to the active Hotspot theater.
+ */
+export function getActiveDefenderFaction(state: ScenarioState): OperatorFaction {
+  if (state.defendedTargetId) {
+    const target = DEFENDED_TARGET_MAP[state.defendedTargetId];
+    if (target) {
+      return target.defenderFaction;
+    }
+  }
+  return state.hotspot.defenderFaction;
+}
+
+export function toggleSandboxUnlockFactionsInState(
+  state: ScenarioState,
+  enabled?: boolean,
+): ScenarioState {
+  const nextVal = enabled ?? !state.sandboxUnlockFactions;
+  if (nextVal === state.sandboxUnlockFactions) {
+    return state;
+  }
+  return {
+    ...state,
+    sandboxUnlockFactions: nextVal,
+  };
+}
+
 export function addRadarToState(
   state: ScenarioState,
   presetId: RadarPresetId,
   position: GeoPoint,
   customId?: string,
 ): ScenarioState {
+  const defenderFaction = getActiveDefenderFaction(state);
+  if (!isPresetAllowedForFaction(presetId, defenderFaction, state.sandboxUnlockFactions)) {
+    return {
+      ...state,
+      interactionMode: { kind: 'idle' },
+    };
+  }
+
   if (state.radars.length >= MAX_RADARS) {
     return {
       ...state,
@@ -538,12 +590,38 @@ export function updateRadarInState(
   radarId: string,
   patch: RadarPatch,
 ): ScenarioState {
+  const defenderFaction = getActiveDefenderFaction(state);
   let changed = false;
   const nextRadars = state.radars.map((radar) => {
     if (radar.id !== radarId) {
       return radar;
     }
+    // Enforce faction lock on preset changes
+    if (
+      patch.presetId !== undefined &&
+      patch.presetId !== radar.presetId &&
+      !isPresetAllowedForFaction(patch.presetId, defenderFaction, state.sandboxUnlockFactions)
+    ) {
+      return radar;
+    }
+    // Enforce faction lock when attempting to re-enable a disabled out-of-faction site
+    const effectivePresetId = patch.presetId ?? radar.presetId;
+    if (
+      patch.enabled === true &&
+      !radar.enabled &&
+      !isPresetAllowedForFaction(effectivePresetId, defenderFaction, state.sandboxUnlockFactions)
+    ) {
+      return radar;
+    }
+
     changed = true;
+    if (patch.presetId !== undefined && patch.presetId !== radar.presetId) {
+      const rebuilt = createRadarFromPreset(patch.presetId, radar.position, radar.id, {
+        label: patch.label ?? RADAR_PRESETS[patch.presetId].shortName,
+        enabled: patch.enabled ?? radar.enabled,
+      });
+      return applyRadarPatch(rebuilt, patch);
+    }
     return applyRadarPatch(radar, patch);
   });
 
@@ -885,9 +963,52 @@ export function selectDefendedTargetInState(
   targetId: string | null,
 ): ScenarioState {
   const safeId = targetId && targetId in DEFENDED_TARGET_MAP ? targetId : null;
+  const prevFaction = getActiveDefenderFaction(state);
+  const nextTarget = safeId ? (DEFENDED_TARGET_MAP[safeId] ?? null) : null;
+  const nextFaction = nextTarget ? nextTarget.defenderFaction : state.hotspot.defenderFaction;
+  const factionChanged = nextFaction !== prevFaction;
+
+  // When crossing defender factions with Sandbox Unlock OFF, disable incompatible SAMs
+  // so out-of-faction arsenals never bleed across borders.
+  const nextRadars =
+    factionChanged && !state.sandboxUnlockFactions
+      ? state.radars.map((radar) =>
+          radar.enabled && !isRadarCompatibleWithFaction(radar, nextFaction)
+            ? { ...radar, enabled: false }
+            : radar,
+        )
+      : state.radars;
+
+  const nextDefenseTemplate =
+    DEFENSE_TEMPLATES[state.defenseTemplate].faction === nextFaction
+      ? state.defenseTemplate
+      : getDefaultDefenseTemplateForFaction(nextFaction);
+
+  const nextOptimizerPresetId = isPresetAllowedForFaction(
+    state.optimizerPresetId,
+    nextFaction,
+    state.sandboxUnlockFactions,
+  )
+    ? state.optimizerPresetId
+    : getDefaultOptimizerPresetForFaction(nextFaction);
+
+  const nextInteractionMode =
+    state.interactionMode.kind === 'place_new' &&
+    !isPresetAllowedForFaction(
+      state.interactionMode.presetId,
+      nextFaction,
+      state.sandboxUnlockFactions,
+    )
+      ? ({ kind: 'idle' } as const)
+      : state.interactionMode;
+
   return {
     ...state,
     defendedTargetId: safeId,
+    radars: nextRadars,
+    defenseTemplate: nextDefenseTemplate,
+    optimizerPresetId: nextOptimizerPresetId,
+    interactionMode: nextInteractionMode,
     simResult: null,
     simStale: false,
     sweepResult: null,
@@ -1257,46 +1378,45 @@ export function hasNearbyGroundSam(
 export const AUTO_DISABLE_FAR_RADAR_KM = 400;
 
 /**
- * Quick-deploys a selectable layered ground SAM template positioned around `target`
- * facing the nearest opposing launch origin, and auto-disables old radars farther
- * than 400 km from the newly chosen target:
- * - `standard_2_tier`: 1 S-400 + 1 Akash-NG
- * - `indigenous_3_tier`: 1 Kusha-M2 + 1 Barak-8 + 1 QRSAM
+ * Quick-deploys a faction-appropriate layered ground SAM template positioned around `target`
+ * facing the nearest opposing launch origin, and auto-disables old radars farther than 400 km
+ * (plus any out-of-faction sites when Sandbox Unlock is OFF).
  */
 export function quickDeployDefenseForTarget(
   state: ScenarioState,
   target: DefendedTarget,
   templateId: DefenseTemplateId = state.defenseTemplate,
 ): ScenarioState {
+  const targetFaction = target.defenderFaction;
+  const requestedSpec = DEFENSE_TEMPLATES[templateId];
+  const resolvedSpec =
+    requestedSpec && (state.sandboxUnlockFactions || requestedSpec.faction === targetFaction)
+      ? requestedSpec
+      : DEFENSE_TEMPLATES[getDefaultDefenseTemplateForFaction(targetFaction)];
+
+  const allowedSites = resolvedSpec.sites.filter((spec) =>
+    isPresetAllowedForFaction(spec.presetId, targetFaction, state.sandboxUnlockFactions),
+  );
+  if (allowedSites.length === 0) {
+    return state;
+  }
+
   const origin = findNearestOpposingOrigin(target);
   const threatBearing = initialBearingDeg(target.position, origin.position);
-  const shortTarget = target.name.replace(/\s+(AFS|Air Command|Rail-Road Bridge)$/i, '').slice(0, 16);
-
-  const specs: readonly {
-    readonly presetId: RadarPresetId;
-    readonly distM: number;
-    readonly bearingOffsetDeg: number;
-    readonly prefix: string;
-  }[] =
-    templateId === 'indigenous_3_tier'
-      ? [
-          { presetId: 'kusha_m2', distM: 18_000, bearingOffsetDeg: 0, prefix: 'Kusha-M2' },
-          { presetId: 'barak_8', distM: 10_000, bearingOffsetDeg: 65, prefix: 'Barak-8' },
-          { presetId: 'qrsam', distM: 4_500, bearingOffsetDeg: -65, prefix: 'QRSAM' },
-        ]
-      : [
-          { presetId: 's400', distM: 12_000, bearingOffsetDeg: 0, prefix: 'S-400' },
-          { presetId: 'akash_ng', distM: 6_000, bearingOffsetDeg: 75, prefix: 'Akash-NG' },
-        ];
+  const shortTarget = target.name
+    .replace(/\s+(AFS|Air Command|Rail-Road Bridge|IADS Sector|Airbase.*)$/i, '')
+    .slice(0, 16);
 
   const farThresholdM = AUTO_DISABLE_FAR_RADAR_KM * 1000;
-  const baseRadars: RadarSite[] = state.radars.map((radar) =>
-    radar.enabled && haversineDistanceMeters(radar.position, target.position) > farThresholdM
-      ? { ...radar, enabled: false }
-      : radar,
-  );
+  const baseRadars: RadarSite[] = state.radars.map((radar) => {
+    if (!radar.enabled) return radar;
+    const tooFar = haversineDistanceMeters(radar.position, target.position) > farThresholdM;
+    const wrongFaction =
+      !state.sandboxUnlockFactions && !isRadarCompatibleWithFaction(radar, targetFaction);
+    return tooFar || wrongFaction ? { ...radar, enabled: false } : radar;
+  });
 
-  while (baseRadars.length > MAX_RADARS - specs.length) {
+  while (baseRadars.length > MAX_RADARS - allowedSites.length) {
     let farthestIdx = -1;
     let farthestDist = -1;
     for (let i = 0; i < baseRadars.length; i++) {
@@ -1315,19 +1435,19 @@ export function quickDeployDefenseForTarget(
     }
   }
 
-  const deployed: RadarSite[] = specs.map((spec) => {
+  const deployed: RadarSite[] = allowedSites.map((spec) => {
     const az = ((threatBearing + spec.bearingOffsetDeg) % 360 + 360) % 360;
-    const pos = sanitizePosition(destinationPoint(target.position, az, spec.distM));
+    const pos = sanitizePosition(destinationPoint(target.position, az, spec.offsetDistM));
     const id = `qd-${target.id}-${spec.presetId}-${Date.now().toString(36)}-${uniqueCounter++}`;
     return createRadarFromPreset(spec.presetId, pos, id, {
-      label: `${spec.prefix} ${shortTarget}`.slice(0, MAX_RADAR_LABEL_LEN),
+      label: `${spec.labelPrefix} ${shortTarget}`.slice(0, MAX_RADAR_LABEL_LEN),
       sectorAzimuthDeg: Math.round(threatBearing) % 360,
     });
   });
 
   return invalidateRoseAndOptimizer({
     ...state,
-    defenseTemplate: templateId,
+    defenseTemplate: resolvedSpec.id,
     radars: [...baseRadars, ...deployed],
     selectedRadarId: deployed[0]?.id ?? state.selectedRadarId,
     interactionMode: { kind: 'idle' },
